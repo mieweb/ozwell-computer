@@ -6,10 +6,11 @@ Implement the product contract in [README.md](README.md): a self-hosted control
 plane for authenticated people and agents, outbound device connections, WebAuthn
 approval for individual devices and enforced resource coordination.
 
-Support independent installations on operator-selected servers with public HTTPS
-addresses and existing identity management. Preserve the current managed
-Linux-computer service throughout the transition. This change supplies
-documentation only; unchecked items below are not implemented by this commit.
+Support a laptop installation with SQLite and no external services, and a cluster
+installation with PostgreSQL. Both run with or without opensource-server. Preserve
+the current managed Linux-computer service throughout the transition. This change
+supplies documentation only; unchecked items below are not implemented by this
+commit.
 
 ## Starting point
 
@@ -20,6 +21,7 @@ documentation only; unchecked items below are not implemented by this commit.
 | Transport | Direct HTTP to `Computer.internalUrl` | Outbound authenticated reverse channels and replica routing |
 | State | Provider metadata plus local caches/MCP sessions | Durable enrollment, WebAuthn, grants, revocation, runs and receipts |
 | Lifecycle | Docker/opensource-server create/start/destroy | Separate register/connect/disconnect/revoke device lifecycle |
+| Startup | `PROVIDER_URI` is required | Registered-device mode works with provisioning disabled |
 | Desktop | Linux/X11 and opt-in macOS pilot | Native Windows worker and capability negotiation |
 | Coordination | Individual input-operation queues | Workflow leases, local fencing and operator takeover |
 
@@ -29,10 +31,43 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 [`../src/backend.ts`](../src/backend.ts). Runnable deployment instructions are in
 [OPERATIONS.md](OPERATIONS.md).
 
+## Deployment profiles and integration boundaries
+
+| Setting | Laptop/local profile | Cluster profile |
+|---|---|---|
+| `DEPLOYMENT_MODE` | `local` by default | Explicitly `cluster` |
+| Control-state database | SQLite at an administrator-selected local path | PostgreSQL through explicit `DATABASE_URL` |
+| Identity | Built-in passkey identity and protected first-admin setup | Built-in passkeys or configured OIDC/trusted-proxy identity |
+| Listener | Loopback/local IPC by default | HTTPS ingress plus authenticated internal routing |
+| Provisioning | Disabled by default; optional Docker/opensource-server | Optional Docker/opensource-server |
+| Required external services | None | PostgreSQL and HTTPS ingress; external IdP optional |
+
+Identity, provisioning and storage are independent configuration boundaries.
+Choosing opensource-server must not switch database, replace identity or enroll
+users implicitly. Cluster mode initially requires the PostgreSQL adapter and
+shared connection routing; it never infers configuration or migrates data merely
+because multiple processes or an opensource-server installation are detected.
+
+| Authoritative system | Records it owns |
+|---|---|
+| Orchestrator database | Local users/identity bindings, enrolled devices, WebAuthn credentials, grants/revocations, leases/runs/receipts and provider references |
+| Provisioning provider | Container allocations, infrastructure owner, site/node placement and provisioning jobs |
+| Device broker | Actual session availability, final local resource fencing and execution state |
+
+Use the opensource-server manager API to create/list/start/destroy computers and
+read their allocation state. Its production PostgreSQL allocation database stays
+behind that API. The orchestrator must not query manager tables, duplicate its
+placement scheduler or treat its own records as authoritative for provider
+resources. Sharing a PostgreSQL service is optional and uses separate application
+databases and credentials. Cache and reconcile provider references after outages
+or out-of-band changes.
+
 ## Design decisions
 
-- Keep identity-provider login in the existing server infrastructure. The
-  orchestrator owns device policy and WebAuthn step-up, not another password DB.
+- Provide local passkey identity without an external service or password database.
+  Generic OIDC and trusted-proxy integrations can reuse existing identity systems.
+  Keep fresh WebAuthn device approval in every mode; local passkey login plus
+  another passkey assertion is not automatically two independent factors.
 - Identify a person by configured issuer plus stable subject. Emails, labels and
   agent names are metadata. Each installation is a separate trust domain.
 - Give connectors their own machine keys. WebAuthn authenticates the approving
@@ -41,12 +76,15 @@ Current code anchors: [`src/server.ts`](src/server.ts),
   a grant automatically owns a desktop or instrument.
 - Preserve direct managed-computer transport and lifecycle. Add registered-device
   targets without making physical machines implement destructive provider APIs.
+- Make provisioning optional. Default standalone startup requires neither
+  `PROVIDER_URI`, opensource-server credentials nor a Docker socket. Expose
+  provisioning tools only when their provider is enabled and authorized.
 - Put durable security and operation state behind a generic database layer with
-  SQLite as the default. Administrators select a persistent local path or a
-  supported backend through `DATABASE_URL`; no database service is required for
-  the default single-container deployment. Add PostgreSQL as an optional adapter
-  for shared storage. Keep one replica by default; a supported shared database
-  and channel routing are prerequisites for multiple replicas.
+  SQLite as the local default and PostgreSQL for cluster mode. Administrators
+  explicitly select the profile and storage location; no database service is
+  required locally. Cluster startup rejects missing PostgreSQL configuration or
+  a SQLite URL. Moving profiles requires explicit data migration, preserving
+  issuer/RP compatibility or renewed approvals where those identities change.
 - Reuse maintained WebAuthn/OAuth implementations and native desktop drivers.
   Compare Cua with open-computer-use before taking on a long-lived fork.
 - Default to separate RP IDs, origin allowlists, enrollments, credentials and
@@ -64,10 +102,12 @@ Current code anchors: [`src/server.ts`](src/server.ts),
   maintained SQL abstraction with SQLite support and an adapter path for other
   engines. Keep dialect-specific queries, errors and migration details inside
   adapters. No ORM or particular database service is a domain-layer dependency.
-- [ ] Implement SQLite first. Default `DATABASE_URL` to
-  `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite`; support an
-  administrator-selected absolute file path, directory creation/ownership and
-  a persistent directory volume. Reject inaccessible storage; never silently
+- [ ] Implement SQLite first. With no `DATABASE_URL`, create `orchestrator.sqlite`
+  in `ORCHESTRATOR_DATA_DIR`: the container uses `/var/lib/ozwell-orchestrator`,
+  while native macOS/Linux/Windows processes use their platform user-data
+  directory. Support an administrator-selected directory or database URL,
+  correct creation/ownership and persistent directory volumes. Native local
+  startup must work without root. Reject inaccessible storage; never silently
   fall back to memory or a temporary database.
 - [ ] Define adapter conformance tests for transactions that atomically consume
   approvals and issue grants, uniqueness, revocation, conditional generation updates,
@@ -77,16 +117,29 @@ Current code anchors: [`src/server.ts`](src/server.ts),
   existing installation. Provide consistent backup/restore and an explicit
   cross-backend data-transfer procedure; changing the connection URL alone must
   not be described as moving existing data.
-- [ ] Add explicit authentication modes: legacy workspace PSK, trusted nginx
-  browser identity, verified agent credentials and enrolled connector identity.
+- [ ] Add explicit `local`/`cluster` profiles. Local mode starts one process or
+  application container plus its SQLite directory, with no external service.
+  Cluster mode validates its PostgreSQL URL, public origin, identity and internal
+  routing configuration and fails rather than falling back to SQLite.
+- [ ] Implement protected first-run local setup with a single-use operator-held
+  bootstrap credential, fixed loopback origin, local administrator/passkey
+  registration and authenticated browser sessions. Consume bootstrap authority
+  once; keep it out of URLs/logs and never expose an open first-user-wins endpoint.
+- [ ] Add explicit authentication modes: local passkey identity, generic OIDC,
+  legacy workspace PSK, trusted nginx browser identity, verified agent credentials
+  and enrolled connector identity.
   Bind each route to its allowed mode; reject ambiguous mixed credentials.
 - [ ] Map `X-User`, `X-Preferred-Username`, `X-Email` and `X-Groups` to a configured
   issuer. Require a stable upstream subject and explicit group-to-role policies.
   Do not automatically consume `X-Access-Token` or equate manager API keys with
   device access.
-- [ ] Restrict the backend to the trusted proxy/internal service path. Validate
-  canonical origin and forwarded-header trust, browser CSRF and WebSocket origin.
-  Strip or overwrite incoming identity headers on every public route.
+- [ ] Bind the local profile to loopback and protect all control routes. In proxy
+  mode restrict the backend to the trusted proxy/internal path. Validate origin,
+  forwarded-header trust, CSRF and WebSocket origin per mode; ignore proxy identity
+  headers in local/OIDC mode and overwrite them at trusted ingress.
+- [ ] Make provider dependencies optional in startup, MCP discovery and readiness.
+  A missing/disabled provider leaves enrollment, grants, reverse channels and
+  registered-device tools available. Preserve legacy provider tool semantics.
 - [ ] Define deny-by-default permission/resource manifests and immutable approval
   request schemas. Classify observation by actual side effects, not tool names.
 - [ ] Scope current statelessness claims and caches to managed-computer mode;
@@ -95,7 +148,8 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 **Acceptance:** spoofed identity and a direct backend bypass cannot authenticate;
 the same subject under different issuers remains distinct; user A cannot list or
 operate user B's ungranted targets; legacy provider tests continue passing. A
-single container starts with SQLite and no database service. An administrator's
+single container starts with SQLite, local identity and provisioning disabled,
+without opensource-server, Docker, an IdP or a database service. An administrator's
 chosen volume/path retains enrollment and revocation across container replacement;
 concurrent challenge redemption creates at most one grant. Unsupported or
 inaccessible storage fails explicitly. Every added adapter passes the same
@@ -103,11 +157,40 @@ security-state transaction tests.
 
 ## Phase 2 — Reference integration: opensource-server and nginx
 
-For deployments using opensource-server, coordinate the following integration
-changes in `mieweb/opensource-server` before enabling device mode. Other proxy
-integrations must satisfy the same identity and route-authentication contract.
+This is an optional integration workstream. It does not block the standalone
+profile or require installation of opensource-server for the core phases.
+
+The manager API can supply optional allocation without hosting orchestrator
+ingress. Only deployments serving ingress through opensource-server's generated
+nginx need the proxy changes below. Other proxy integrations must satisfy the
+same identity and route-authentication contract.
 The reference source was inspected at commit
 `9356491825733fe118c67e0294b78eb289c44f53`; recheck deployed versions during rollout.
+
+### Allocation API setup
+
+- [ ] Add a setup wizard/CLI accepting manager URL and credentials, then discover
+  accessible sites, domains and templates. Validate version/capabilities and
+  actual account permissions; do not assume API keys offer granular scopes.
+  Keep credentials in the configured secret store and redact diagnostic output.
+- [ ] Preview required configuration and apply only approved integration-owned
+  resources idempotently. Offer targeted repair steps for missing proxy features
+  or permissions; never silently modify global identity policy or unrelated nginx
+  routes. Repeated setup must not duplicate services, domains or allocations.
+- [ ] Default to a dedicated integration account and `owner=tag`, avoiding per-user
+  manager provisioning. Make `owner=email` an explicit optional attribution mode,
+  requiring applicable admin permission and existing matching accounts or an
+  explicit `default_owner`. Attribution never replaces Ozwell access checks.
+- [ ] Keep the manager API authoritative for allocations and provisioning jobs.
+  Persist only provider references and orchestrator-specific authority locally.
+  Reconcile missing/changed resources and ambiguous create responses without
+  blindly allocating another computer or importing unrelated containers.
+- [ ] Supply a diagnostics command for storage, provider connectivity, claims,
+  permissions, route errors, WebSocket/SSE and enrollment. Report readiness per
+  capability, with specific repair instructions. Run disposable create/control/
+  cleanup checks only when the operator explicitly selects that diagnostic.
+
+### Hosting through the generated nginx proxy
 
 - [ ] Keep browser console/approval routes behind existing oauth2-proxy login.
   Confirm configured user-claim mapping, identity issuer and trusted proxy path
@@ -129,20 +212,29 @@ The reference source was inspected at commit
 - [ ] Verify the auth-unavailable path remains fail-closed and machine routes
   cannot supply browser identities through headers.
 
-**Acceptance:** a real test deployment redirects a signed-out browser to login,
-returns protocol authentication errors to an unsigned agent/device, accepts valid
+**Acceptance:** standalone remains usable with the integration disabled. A fresh
+integration discovers settings, previews changes and succeeds on a repeated run
+without duplicates. A new Ozwell user can allocate in tag mode without a manager
+account. Provider outage does not disable unrelated enrolled devices. Using only
+the allocation API succeeds without changing provider-side nginx or identity
+settings. When using the generated nginx proxy, a real test deployment redirects
+a signed-out browser to login, returns protocol errors to an unsigned agent/device, accepts valid
 credentials on the intended route only, and keeps an active reverse channel
 healthy past the proxy's idle interval. Changes to generated nginx configuration
 are reproducible and covered by upstream template tests.
 
 ## Phase 3 — WebAuthn and device-bound access approval
 
-- [ ] Configure fixed HTTPS origins and exact-host RP IDs per installation.
+- [ ] Configure fixed HTTPS origins and exact-host RP IDs for remote installations,
+  and a supported localhost origin/RP for the local profile. Verify the browser's
+  secure-context requirements; loopback exceptions never extend to arbitrary LAN
+  HTTP. Changing hostname/RP or identity issuer requires explicit migration and
+  re-registration/reapproval where necessary.
   Maintain separate credential stores and opaque user handles; reject a credential
   or assertion from another realm.
-- [ ] Implement registration with recent upstream reauthentication, single-use
-  challenges and required user verification. Support a backup authenticator;
-  document registration, deletion and lost-credential recovery. Recovery revokes
+- [ ] Implement registration with recent local or upstream reauthentication,
+  single-use challenges and required user verification. Support a backup
+  authenticator; document registration, deletion and lost-credential recovery. Recovery revokes
   dependent authority and never silently turns off step-up.
 - [ ] Implement assertion verification with a maintained library: expected
   challenge, signature, credential ownership, exact origin/RP, user presence and
@@ -231,7 +323,8 @@ application-specific limits without claiming desktop parity.
 - [ ] Add MCP OAuth protected-resource metadata, authorization-server discovery,
   audience validation, applicable PKCE and token/revocation endpoints using a
   maintained implementation or compatible authorization service. Resolve the
-  existing SSO identity in browser authorization before WebAuthn approval.
+  configured local/OIDC/proxy identity in browser authorization before WebAuthn
+  approval.
 - [ ] Issue short-lived delegated agent grants; support sender-constrained tokens
   only through a negotiated standard such as DPoP. Keep the agent key distinct
   from the target device key. Device flow is optional and client-capability gated.
@@ -260,14 +353,14 @@ blocks new work; refresh or reconnection cannot enlarge it.
 
 ## Phase 7 — Replication, recovery and deployment
 
-- [ ] Add and validate the optional PostgreSQL adapter through the database
+- [ ] Add and validate the cluster PostgreSQL adapter through the database
   interface, including migrations, rollback behavior and adapter conformance
   tests. Document connection configuration, explicit data migration from SQLite
   and a tested backup/restore procedure for each supported backend.
 - [ ] Keep SQLite mode single-replica and reject unsupported replica topology.
-  Gate multi-replica mode on a supported shared-authority backend and live-channel
-  routing. Do not use independent SQLite files or network-mounted WAL as a
-  substitute for that shared authority.
+  Require PostgreSQL in the initial cluster profile and gate multiple replicas on
+  shared authority and live-channel routing. Do not use independent SQLite files
+  or network-mounted WAL as a substitute for that shared authority.
 - [ ] Add shared connection ownership/routing with expiring replica presence and
   generation checks. Route calls to the replica owning the channel and support
   rolling drain/reconnect without replaying uncertain actions.
@@ -282,38 +375,51 @@ blocks new work; refresh or reconnection cannot enlarge it.
   existing observability can contain full arguments and needs an explicit policy.
 - [ ] Package migrations, secrets, backups, trust-key rotation and restore drills.
   Provide a minimal single-container profile with SQLite and a persistent data
-  directory; external database and observability services remain optional.
+  directory. Cluster mode uses PostgreSQL; observability services remain optional.
   Verify volume ownership and include SQLite journal/WAL files in consistent
   backup handling. Document drain, upgrade, rollback compatibility and incident
   revocation for each supported storage mode.
 - [ ] Deploy a staging installation, then a limited pilot on an operator-selected
   production origin. Test another installation separately, including cross-origin
-  assertion/token rejection. Audit actual nginx configuration before widening access.
+  assertion/token rejection. Audit the selected ingress and, when applicable,
+  actual nginx configuration before widening access.
 - [ ] Keep legacy PSK/provider mode isolated and opt-in during migration. Reuse
   existing Compose/admin/observability flows where compatible; do not perform a
   fleet-wide credential or viewer migration implicitly.
 
 **Acceptance:** the default SQLite profile needs no database service and retains
 security state after restart/restore. Unsupported SQLite replication is rejected.
-With a validated shared backend, a connected device remains usable through a
-replica rollout; revocation reaches all live routes within the documented bound;
+Cluster mode rejects missing PostgreSQL configuration and never changes storage
+implicitly. With a validated shared backend, a connected device remains usable
+through a replica rollout; revocation reaches all live routes within the documented
+bound;
 restart or restore cannot resurrect revoked authority or stale fencing; independent
 installations cannot use each other's credentials. Operators can restore the
 registry and reconcile jobs before accepting new control work.
 
+Test a localhost-to-HTTPS move with explicit principal mapping, new passkey
+registration and replacement of incompatible grants/tokens. Matching email alone
+must never link identities or preserve cross-realm authority.
+
 ## First pilot and review gates
 
 The first usable pilot contains one installation and replica, SQLite on a
-persistent volume with no database service, nginx browser identity, WebAuthn
+persistent volume, built-in local identity, provisioning disabled, WebAuthn
 enrollment/access approval, one outbound Linux connector, a scoped agent, one
 desktop lease and durable operation receipts. It uses test accounts and a
 disposable desktop. Public device control waits for all of those gates, including
-machine-route nginx integration.
+the selected profile's authentication and route checks. No opensource-server,
+external IdP, Docker daemon, PostgreSQL or separate message broker is required for
+this local pilot.
 
-Add a second agent to demonstrate contention, then a laptop/Windows session and a
-second installation. Application/equipment adapters, mobile automation and model
-workflow sophistication follow the same contracts rather than expanding the
-initial transport milestone.
+Repeat the same enrollment, agent approval, lease and operation workflow in a
+cluster profile using PostgreSQL, first without and then with opensource-server.
+For the integration path, add an API-backed allocation and prove provider failure
+does not disable an independently enrolled device. Startup tests must not reach
+unconfigured services. Then add a second agent to demonstrate contention, a
+laptop/Windows session and another installation. Application/equipment adapters,
+mobile automation and model workflow sophistication follow the same contracts
+rather than expanding the initial transport milestone.
 
 ### Example pilot deployments
 
@@ -355,7 +461,9 @@ their respective phase rather than relying on documentation-only acceptance.
 - [Existing server auth consumption guide](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/mie-opensource-landing/docs/users/consuming-auth.md).
 - [Existing nginx template: auth, caching, redirects, headers and upgrades](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/agent/templates/nginx.conf.ejs#L275).
 - [Existing authentik identity/MFA deployment](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/authentik/README.md).
+- [Manager allocation database and deployment](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/create-a-container/README.md).
 - [WebAuthn assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
+- [Secure contexts and localhost](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy).
 - [MCP HTTP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
 - [OAuth device authorization, when supported](https://www.rfc-editor.org/rfc/rfc8628.html), [DPoP](https://www.rfc-editor.org/rfc/rfc9449.html).
 

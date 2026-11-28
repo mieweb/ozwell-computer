@@ -11,12 +11,27 @@ work through that connection. Resource leases coordinate agents and local users.
 
 ## Self-hosted installations
 
-An installation runs behind an authenticating reverse proxy on a server with a
-public HTTPS address. It uses the operator's existing identity management for
-sign-in and adds device enrollment, WebAuthn approval, delegated permissions and
-coordination. The public origin and identity integration are deployment settings.
-For example, `https://ozwell.example.org` uses the WebAuthn relying-party ID
-`ozwell.example.org`.
+The same orchestrator runs locally on a laptop or as a shared cluster service.
+`DEPLOYMENT_MODE` selects an explicit profile; it does not infer topology from a
+hostname, installed software or the presence of opensource-server.
+
+| Profile | Storage | Runtime services |
+|---|---|---|
+| `local` (default) | SQLite in a persistent directory | One process/container; built-in local sign-in; no external services |
+| `cluster` | PostgreSQL configured by `DATABASE_URL` | Shared database and authenticated replica routing; built-in or existing identity |
+
+Local mode binds to loopback. First-run setup creates the first administrator
+through a single-use bootstrap credential available only to the operator, then
+registers a passkey. It requires no external identity provider, allocation service,
+Docker daemon or opensource-server. Optional providers add computer provisioning;
+registered-device enrollment and control work without them.
+
+Cluster mode uses a public HTTPS origin and can reuse an existing identity
+provider or authenticating reverse proxy. For example,
+`https://ozwell.example.org` uses the WebAuthn relying-party ID `ozwell.example.org`.
+Local mode uses a fixed localhost origin/RP supported by the browser's secure-
+context rules. Remote access requires a configured HTTPS endpoint; local mode
+does not expose an unauthenticated LAN listener.
 
 Each installation has its own issuer, database, signing keys, enrolled devices,
 WebAuthn credentials and grants. DNS names are normalized to lowercase. Matching
@@ -25,13 +40,15 @@ Federation and cross-origin passkey sharing are off by default.
 
 ## Connect and work
 
-1. Open the installation's console and sign in through its existing identity
-   provider. Register a passkey or security key for device-access approval.
+1. Open the installation's console. Complete local setup or sign in through the
+   configured identity integration. Register a passkey or security key for
+   device-access approval.
 2. Choose **Add device**. A local connector creates its machine key, then presents
    a short-lived pairing request. Confirm the device and key fingerprint in the
    console and approve enrollment with WebAuthn. The connector proves possession
    of that key before registration completes.
-3. The connector maintains an outbound encrypted connection. Its inventory lists
+3. The connector maintains an authenticated channel, using TLS for remote
+   connections or private IPC/loopback for the local connector. Its inventory lists
    authorized OS sessions, applications, resources and supported operations.
    An offline device remains registered and is shown as unavailable.
 4. Connect an MCP client or agent. Review its requested device, session,
@@ -50,9 +67,9 @@ revoked enrollment.
 flowchart TB
     human["People: console and approvals"] --> edge
     agents["Agents and MCP clients"] --> edge
-    edge["Reverse proxy: TLS and route-specific authentication"] --> orch
+    edge["Local listener or reverse proxy: route authentication"] --> orch
     orch["Orchestrator: identity, grants, discovery, routing, runs"] --> db
-    db[("Database layer: SQLite by default; optional backend adapters")]
+    db[("Database layer: SQLite local / PostgreSQL cluster")]
     connector["Device connector: machine identity and local policy"] -->|"Outbound authenticated channel"| edge
     connector --> workers["Workers in authorized OS sessions"]
     workers --> desktop["Desktop backend: X11, Cua or open-computer-use"]
@@ -61,20 +78,53 @@ flowchart TB
     adapters --> resources
 ```
 
-The channel carries requests, results and events in both directions. Devices need
+The channel carries requests, results and events in both directions. Remote
+channels use TLS; local-only traffic uses authenticated IPC/loopback. Devices need
 no public inbound control port. A connector authenticates its installation as well
 as proving its own identity. It supervises session workers and enforces grants
 and leases immediately before execution.
 
-The orchestrator also manages provisioned Linux computers through the existing
+The orchestrator optionally manages provisioned Linux computers through the
 Docker and opensource-server providers. Registered physical devices and managed
 computers have separate lifecycles: disconnecting a laptop does not delete it,
 and registering a microscope PC does not make it eligible for container teardown.
 
+## Optional computer provisioning
+
+Identity, database storage and computer provisioning are independent settings.
+With provisioning disabled, the orchestrator manages enrolled devices and exposes
+their permitted tools. Enabling Docker or opensource-server adds computer
+creation and lifecycle tools. Startup does not require `PROVIDER_URI` unless a
+provisioning provider is enabled.
+
+The opensource-server integration uses its manager API for allocation and
+provisioning. That manager's database remains authoritative for container owners,
+site/node placement and provisioning jobs. The orchestrator's own SQLite or
+PostgreSQL database stores enrolled devices, grants, approvals, runs and provider
+references. It does not query the manager's SQL tables or maintain a competing
+allocation registry. The two applications can use one PostgreSQL service with
+separate databases and credentials; no shared schema is required.
+
+Setup connects to a manager, discovers accessible sites/domains and existing
+configuration, validates effective account permissions, previews required changes
+and applies only approved integration-owned resources. Repeating setup is
+idempotent. Built-in diagnostics check identity claims, machine routes, streaming,
+storage and provider connectivity before reporting the integration ready.
+
+The default integration uses `owner=tag`: a dedicated integration account owns
+the infrastructure containers while Ozwell user IDs control orchestrator access.
+Individual users need no manager account. Optional `owner=email` attributes
+containers to existing matching accounts and requires the manager's applicable
+administrative permission; an explicit fallback can handle unmatched users.
+Setup never silently provisions users or changes global identity/proxy policy.
+
 ## Identity integration
 
-The orchestrator accepts identity from a configured trusted proxy. Each
-integration defines its verified subject, issuer, group mapping and route policy.
+The orchestrator supports built-in local passkey identities, generic OIDC and
+trusted-proxy identity. Each mode establishes a verified subject and issuer, with
+explicit group mapping and route policy where applicable. Built-in passkey mode
+ignores forwarded identity headers. Selecting an allocation provider does not select an
+identity provider or grant its users access automatically.
 
 ### Reference integration: opensource-server and nginx
 
@@ -106,7 +156,7 @@ logged nor forwarded to device connectors.
 
 | Route | Authentication |
 |---|---|
-| Console, `/api/v1/console/*`, `/api/v1/webauthn/*`, `/api/v1/approvals/*`, `/oauth/authorize` | Configured proxy login; browser mutations also require CSRF protection |
+| Console, `/api/v1/console/*`, `/api/v1/webauthn/*`, `/api/v1/approvals/*`, `/oauth/authorize` | Configured local/OIDC/proxy login; browser mutations also require CSRF protection |
 | `/mcp` | Installation-issued, audience-checked agent credential plus applicable device grant |
 | `/oauth/token`, `/oauth/revoke` | OAuth protocol credentials and validation; no browser-login redirect |
 | `/device/v1/enroll` | Single-use enrollment credential and connector key proof |
@@ -124,6 +174,8 @@ authentication service-wide and redirects unauthenticated requests to sign-in.
 Its existing Require-auth checkbox alone cannot implement the route table above.
 Path-specific nginx rules or a separately authenticated machine-channel hostname
 are part of the deployment work in [plan.md](plan.md).
+These ingress changes apply when hosting through that generated proxy; using the
+manager's allocation API alone does not require them.
 
 The existing proxy supports WebSocket upgrades and unbuffered streaming, with a
 60-second idle timeout. Connectors send heartbeats below that timeout or use an
@@ -133,11 +185,13 @@ checks revocation and authorization throughout the channel's lifetime.
 
 ## WebAuthn approval for individual devices
 
-Existing server login establishes the person. A fresh WebAuthn ceremony approves
+The configured login mode establishes the person. A fresh WebAuthn ceremony approves
 enrollment or a specific device-access grant. This step-up remains required even
 when the identity provider already performs MFA. Its relationship to an
 independent first factor is an installation policy; the WebAuthn user-verification
-flag alone does not describe the upstream login's authentication factors.
+flag alone does not describe the login's authentication factors. Local passkey
+login followed by fresh passkey approval is not presented as two independent
+authentication factors.
 
 Three credentials have separate jobs:
 
@@ -164,7 +218,7 @@ approval record containing:
 - Approval purpose and a single-use nonce.
 
 Verification checks credential ownership, signature, expected challenge, exact
-HTTPS origin, relying-party ID, user presence and required user verification.
+configured origin, relying-party ID, user presence and required user verification.
 Challenge consumption and grant creation are atomic. Changing any approved field
 requires a new approval. The authenticator's standard prompt is not treated as a
 trusted display of the application-specific request details.
@@ -177,7 +231,7 @@ procedures. Recovery does not silently remove step-up or expand access.
 ## Grants and agent access
 
 Remote MCP clients use the MCP HTTP OAuth flow, with resource discovery and PKCE
-for applicable clients. Browser authorization passes through proxy sign-in and
+for applicable clients. Browser authorization passes through configured sign-in and
 WebAuthn approval. The agent receives a scoped credential, never the person's
 passkey or the connector's machine key. Device authorization flow is optional for
 clients that support it; it is not assumed for all MCP clients.
@@ -262,16 +316,33 @@ Registration does not imply unrestricted background control of other iOS apps.
 
 ## Database storage
 
-The orchestrator uses a database layer with SQLite as the default backend. A local
-installation runs in one application container with a persistent data directory;
-it requires no separate database service. Administrators choose the database
-location or a supported alternative backend through `DATABASE_URL`.
+The orchestrator uses a generic database layer. Local mode defaults to SQLite and
+requires no separate database service. Cluster mode requires an explicitly
+configured PostgreSQL connection. Administrators choose the storage location
+through `DATABASE_URL`; additional engines require a supported adapter.
 
 | Configuration | Database location |
 |---|---|
-| Default | `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite` |
+| Native local default | `orchestrator.sqlite` in the platform's user-data directory |
+| Container local default | `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite` |
 | Custom SQLite directory | `sqlite:///data/ozwell/orchestrator.sqlite` |
-| Optional PostgreSQL adapter | `postgresql://<user>:<password>@<host>:5432/<database>` |
+| Cluster PostgreSQL | `postgresql://<user>:<password>@<host>:5432/<database>` |
+
+When `DATABASE_URL` is unset in local mode, SQLite uses
+`<ORCHESTRATOR_DATA_DIR>/orchestrator.sqlite`. The container sets that directory to
+`/var/lib/ozwell-orchestrator`; a native process defaults to its user's application
+data directory: `~/Library/Application Support/ozwell-orchestrator` on macOS,
+`$XDG_DATA_HOME/ozwell-orchestrator` (or `~/.local/share/ozwell-orchestrator`) on
+Linux, and `%LOCALAPPDATA%\ozwell-orchestrator` on Windows. Administrators can
+override the directory or supply a database URL. Native laptop setup requires no
+root-owned system directory.
+
+Cluster startup rejects SQLite or a missing PostgreSQL configuration. Storage
+never changes automatically when the service moves to another machine. Moving a
+local installation to a cluster requires explicit data migration and connection
+configuration; it does not silently create a fresh database or move credentials.
+Changing the origin or identity issuer also requires explicit identity mapping,
+passkey registration and renewed grants where the old bindings are incompatible.
 
 For SQLite, mount the database's parent directory as a persistent volume or bind
 mount writable by the service account. This keeps the database and its journal/WAL
@@ -288,19 +359,20 @@ not make an arbitrary database compatible. Changing backends uses an explicit
 data migration, preserving identities, revocations and operation history.
 
 SQLite mode supports one orchestrator replica serving multiple users, agents and
-devices. Multi-replica deployments use a supported shared backend, such as the
-PostgreSQL adapter, together with shared connection routing. Independent SQLite
-files and a network-mounted SQLite/WAL file are not a replication strategy.
+devices. Cluster replicas share PostgreSQL authority and connection routing.
+Independent SQLite files and a network-mounted SQLite/WAL file are not a
+replication strategy.
 Backups use an adapter-supported consistent snapshot; copying only a live SQLite
 database file can omit journaled state. See [SQLite's deployment guidance](https://www.sqlite.org/whentouse.html),
 [WAL constraints](https://www.sqlite.org/wal.html) and [backup support](https://www.sqlite.org/backup.html).
 
 ## Deployment and operations
 
-Each installation configures a fixed public origin, identity issuer, trusted
-proxy boundary, exact WebAuthn RP ID/origins, persistent database, signing keys
-and connector trust policy. Public origin and RP settings are not inferred from
-untrusted Host or forwarded headers. Nonbrowser routes have no reusable secrets
+Each installation configures its local or cluster profile, fixed origin, identity
+issuer, exact WebAuthn RP ID/origins, persistent database, signing keys and
+connector trust policy. Proxy integrations also configure the trusted proxy
+boundary. Origin and RP settings are not inferred from untrusted Host or
+forwarded headers. Nonbrowser routes have no reusable secrets
 in URLs. Internal listeners are inaccessible from the public internet.
 
 Durable state includes enrollment and key history, WebAuthn public credentials,
@@ -332,7 +404,9 @@ authenticated gateway without distributing a device-wide control secret.
 
 - [opensource-server: consuming nginx authentication](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/mie-opensource-landing/docs/users/consuming-auth.md).
 - [opensource-server: generated nginx auth, headers and streaming](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/agent/templates/nginx.conf.ejs#L275).
+- [opensource-server: manager allocation and storage](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/create-a-container/README.md).
 - [WebAuthn: assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
+- [Secure contexts and localhost](https://www.w3.org/TR/secure-contexts/#is-origin-trustworthy).
 - [MCP HTTP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
 - [Cua: Windows session proxying](https://cua.ai/docs/cua-driver/guides/vms-and-remote).
 - [open-computer-use: Windows architecture](https://github.com/iFurySt/open-computer-use/blob/0da1c69712a64048136419c51aa80b0f68c59104/docs/ARCHITECTURE.md#L130-L147).
