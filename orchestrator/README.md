@@ -11,27 +11,27 @@ work through that connection. Resource leases coordinate agents and local users.
 
 ## Self-hosted installations
 
-The same orchestrator runs locally on a laptop or as a shared cluster service.
+The same orchestrator supports local testing or runs as a shared cluster service.
 `DEPLOYMENT_MODE` selects an explicit profile; it does not infer topology from a
 hostname, installed software or the presence of opensource-server.
 
 | Profile | Storage | Runtime services |
 |---|---|---|
-| `local` (default) | SQLite in a persistent directory | One process/container; built-in local sign-in; no external services |
+| `local` (default; local testing) | SQLite in a persistent directory | One process/container; built-in local sign-in; no external services |
 | `cluster` | PostgreSQL configured by `DATABASE_URL` | Shared database and authenticated replica routing; built-in or existing identity |
 
-Local mode binds to loopback. First-run setup creates the first administrator
-through a single-use bootstrap credential available only to the operator, then
-registers a passkey. It requires no external identity provider, allocation service,
-Docker daemon or opensource-server. Optional providers add computer provisioning;
-registered-device enrollment and control work without them.
+Local testing mode binds to loopback. First-run setup creates the first
+administrator through a single-use bootstrap credential available only to the
+operator, then registers a passkey. It requires no external identity provider,
+allocation service, Docker daemon or opensource-server. Optional providers add
+computer provisioning; registered-device enrollment and control work without them.
 
 Cluster mode uses a public HTTPS origin and can reuse an existing identity
 provider or authenticating reverse proxy. For example,
 `https://ozwell.example.org` uses the WebAuthn relying-party ID `ozwell.example.org`.
-Local mode uses a fixed localhost origin/RP supported by the browser's secure-
-context rules. Remote access requires a configured HTTPS endpoint; local mode
-does not expose an unauthenticated LAN listener.
+Local testing mode uses a fixed localhost origin/RP supported by the browser's
+secure-context rules. Remote access requires a configured HTTPS endpoint; local
+testing mode does not expose an unauthenticated LAN listener.
 
 Each installation has its own issuer, database, signing keys, enrolled devices,
 WebAuthn credentials and grants. DNS names are normalized to lowercase. Matching
@@ -86,7 +86,7 @@ and leases immediately before execution.
 
 The orchestrator optionally manages provisioned Linux computers through the
 Docker and opensource-server providers. Registered physical devices and managed
-computers have separate lifecycles: disconnecting a laptop does not delete it,
+computers have separate lifecycles: disconnecting a device does not delete it,
 and registering a microscope PC does not make it eligible for container teardown.
 
 ## Optional computer provisioning
@@ -316,31 +316,32 @@ Registration does not imply unrestricted background control of other iOS apps.
 
 ## Database storage
 
-The orchestrator uses a generic database layer. Local mode defaults to SQLite and
-requires no separate database service. Cluster mode requires an explicitly
+The orchestrator uses a generic database layer. Local testing defaults to SQLite
+and requires no separate database service. Cluster mode requires an explicitly
 configured PostgreSQL connection. Administrators choose the storage location
 through `DATABASE_URL`; additional engines require a supported adapter.
 
 | Configuration | Database location |
 |---|---|
-| Native local default | `orchestrator.sqlite` in the platform's user-data directory |
-| Container local default | `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite` |
+| Native local testing default | `orchestrator.sqlite` in the platform's user-data directory |
+| Container local testing default | `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite` |
 | Custom SQLite directory | `sqlite:///data/ozwell/orchestrator.sqlite` |
 | Cluster PostgreSQL | `postgresql://<user>:<password>@<host>:5432/<database>` |
 
-When `DATABASE_URL` is unset in local mode, SQLite uses
+When `DATABASE_URL` is unset in local testing mode, SQLite uses
 `<ORCHESTRATOR_DATA_DIR>/orchestrator.sqlite`. The container sets that directory to
 `/var/lib/ozwell-orchestrator`; a native process defaults to its user's application
 data directory: `~/Library/Application Support/ozwell-orchestrator` on macOS,
 `$XDG_DATA_HOME/ozwell-orchestrator` (or `~/.local/share/ozwell-orchestrator`) on
 Linux, and `%LOCALAPPDATA%\ozwell-orchestrator` on Windows. Administrators can
-override the directory or supply a database URL. Native laptop setup requires no
+override the directory or supply a database URL. Native local testing requires no
 root-owned system directory.
 
 Cluster startup rejects SQLite or a missing PostgreSQL configuration. Storage
 never changes automatically when the service moves to another machine. Moving a
-local installation to a cluster requires explicit data migration and connection
-configuration; it does not silently create a fresh database or move credentials.
+local testing installation to a cluster requires explicit data migration and
+connection configuration; it does not silently create a fresh database or move
+credentials.
 Changing the origin or identity issuer also requires explicit identity mapping,
 passkey registration and renewed grants where the old bindings are incompatible.
 
@@ -368,8 +369,8 @@ database file can omit journaled state. See [SQLite's deployment guidance](https
 
 ## Deployment and operations
 
-Each installation configures its local or cluster profile, fixed origin, identity
-issuer, exact WebAuthn RP ID/origins, persistent database, signing keys and
+Each installation configures its local testing or cluster profile, fixed origin,
+identity issuer, exact WebAuthn RP ID/origins, persistent database, signing keys and
 connector trust policy. Proxy integrations also configure the trusted proxy
 boundary. Origin and RP settings are not inferred from untrusted Host or
 forwarded headers. Nonbrowser routes have no reusable secrets

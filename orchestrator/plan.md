@@ -6,7 +6,7 @@ Implement the product contract in [README.md](README.md): a self-hosted control
 plane for authenticated people and agents, outbound device connections, WebAuthn
 approval for individual devices and enforced resource coordination.
 
-Support a laptop installation with SQLite and no external services, and a cluster
+Support local testing with SQLite and no external services, and a cluster
 installation with PostgreSQL. Both run with or without opensource-server. Preserve
 the current managed Linux-computer service throughout the transition. This change
 supplies documentation only; unchecked items below are not implemented by this
@@ -33,7 +33,7 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 
 ## Deployment profiles and integration boundaries
 
-| Setting | Laptop/local profile | Cluster profile |
+| Setting | Local testing profile | Cluster profile |
 |---|---|---|
 | `DEPLOYMENT_MODE` | `local` by default | Explicitly `cluster` |
 | Control-state database | SQLite at an administrator-selected local path | PostgreSQL through explicit `DATABASE_URL` |
@@ -80,11 +80,12 @@ or out-of-band changes.
   `PROVIDER_URI`, opensource-server credentials nor a Docker socket. Expose
   provisioning tools only when their provider is enabled and authorized.
 - Put durable security and operation state behind a generic database layer with
-  SQLite as the local default and PostgreSQL for cluster mode. Administrators
-  explicitly select the profile and storage location; no database service is
-  required locally. Cluster startup rejects missing PostgreSQL configuration or
-  a SQLite URL. Moving profiles requires explicit data migration, preserving
-  issuer/RP compatibility or renewed approvals where those identities change.
+  SQLite as the local testing default and PostgreSQL for cluster mode.
+  Administrators explicitly select the profile and storage location; no database
+  service is required for local testing. Cluster startup rejects missing
+  PostgreSQL configuration or a SQLite URL. Moving profiles requires explicit
+  data migration, preserving issuer/RP compatibility or renewed approvals where
+  those identities change.
 - Reuse maintained WebAuthn/OAuth implementations and native desktop drivers.
   Compare Cua with open-computer-use before taking on a long-lived fork.
 - Default to separate RP IDs, origin allowlists, enrollments, credentials and
@@ -106,7 +107,7 @@ or out-of-band changes.
   in `ORCHESTRATOR_DATA_DIR`: the container uses `/var/lib/ozwell-orchestrator`,
   while native macOS/Linux/Windows processes use their platform user-data
   directory. Support an administrator-selected directory or database URL,
-  correct creation/ownership and persistent directory volumes. Native local
+  correct creation/ownership and persistent directory volumes. Native local testing
   startup must work without root. Reject inaccessible storage; never silently
   fall back to memory or a temporary database.
 - [ ] Define adapter conformance tests for transactions that atomically consume
@@ -117,8 +118,9 @@ or out-of-band changes.
   existing installation. Provide consistent backup/restore and an explicit
   cross-backend data-transfer procedure; changing the connection URL alone must
   not be described as moving existing data.
-- [ ] Add explicit `local`/`cluster` profiles. Local mode starts one process or
-  application container plus its SQLite directory, with no external service.
+- [ ] Add explicit `local` (local testing) and `cluster` profiles. Local testing
+  starts one process or application container plus its SQLite directory, with no
+  external service.
   Cluster mode validates its PostgreSQL URL, public origin, identity and internal
   routing configuration and fails rather than falling back to SQLite.
 - [ ] Implement protected first-run local setup with a single-use operator-held
@@ -133,9 +135,9 @@ or out-of-band changes.
   issuer. Require a stable upstream subject and explicit group-to-role policies.
   Do not automatically consume `X-Access-Token` or equate manager API keys with
   device access.
-- [ ] Bind the local profile to loopback and protect all control routes. In proxy
-  mode restrict the backend to the trusted proxy/internal path. Validate origin,
-  forwarded-header trust, CSRF and WebSocket origin per mode; ignore proxy identity
+- [ ] Bind the local testing profile to loopback and protect all control routes.
+  In proxy mode restrict the backend to the trusted proxy/internal path. Validate
+  origin, forwarded-header trust, CSRF and WebSocket origin per mode; ignore proxy identity
   headers in local/OIDC mode and overwrite them at trusted ingress.
 - [ ] Make provider dependencies optional in startup, MCP discovery and readiness.
   A missing/disabled provider leaves enrollment, grants, reverse channels and
@@ -226,9 +228,9 @@ are reproducible and covered by upstream template tests.
 ## Phase 3 — WebAuthn and device-bound access approval
 
 - [ ] Configure fixed HTTPS origins and exact-host RP IDs for remote installations,
-  and a supported localhost origin/RP for the local profile. Verify the browser's
-  secure-context requirements; loopback exceptions never extend to arbitrary LAN
-  HTTP. Changing hostname/RP or identity issuer requires explicit migration and
+  and a supported localhost origin/RP for the local testing profile. Verify the
+  browser's secure-context requirements; loopback exceptions never extend to
+  arbitrary LAN HTTP. Changing hostname/RP or identity issuer requires explicit migration and
   re-registration/reapproval where necessary.
   Maintain separate credential stores and opaque user handles; reject a credential
   or assertion from another realm.
@@ -410,14 +412,14 @@ desktop lease and durable operation receipts. It uses test accounts and a
 disposable desktop. Public device control waits for all of those gates, including
 the selected profile's authentication and route checks. No opensource-server,
 external IdP, Docker daemon, PostgreSQL or separate message broker is required for
-this local pilot.
+this local testing pilot.
 
 Repeat the same enrollment, agent approval, lease and operation workflow in a
 cluster profile using PostgreSQL, first without and then with opensource-server.
 For the integration path, add an API-backed allocation and prove provider failure
 does not disable an independently enrolled device. Startup tests must not reach
 unconfigured services. Then add a second agent to demonstrate contention, a
-laptop/Windows session and another installation. Application/equipment adapters,
+Windows device session and another installation. Application/equipment adapters,
 mobile automation and model workflow sophistication follow the same contracts
 rather than expanding the initial transport milestone.
 
