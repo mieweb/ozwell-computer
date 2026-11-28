@@ -28,7 +28,7 @@ async function fixture() {
     clipboardRead: vi.fn(async () => ({ text: '' })), clipboardWrite: vi.fn(async () => {}),
     windowState: vi.fn(async () => state), pressElement: vi.fn(async () => ({ effect: 0, route: 0 })),
   } satisfies CuaClient;
-  const desktop = new MacDesktop(log, client);
+  const desktop = new MacDesktop(log, client, async () => ({ state: 'available', session_id: 'macos:501:1', session_generation: 'login-1' }));
   desktops.push(desktop);
   await desktop.start();
   return new MacA11y('auto', log, desktop);

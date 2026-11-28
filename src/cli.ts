@@ -2,6 +2,7 @@
 import pino from 'pino';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, openSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { HELP, loadConfig, sessionEnv, type Config } from './config.js';
 import { resolveToken } from './auth/token.js';
 import { redactUrl } from './auth/plugin.js';
@@ -174,12 +175,18 @@ async function main() {
     const native = new MacDesktop(log);
     desktop = native;
     a11y = config.a11y === 'off' ? null : new MacA11y(config.a11y, log, native);
+  } else if (config.backend === 'windows') {
+    const { WindowsDesktop } = await import('./windows/desktop.js');
+    const { WindowsA11y } = await import('./windows/a11y.js');
+    const native = new WindowsDesktop(log);
+    desktop = native;
+    a11y = config.a11y === 'off' ? null : new WindowsA11y(config.a11y, log, native);
   } else {
     const x11 = new Desktop(config.display, log);
     desktop = x11;
     a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11);
   }
-  const updater = offline || config.backend === 'macos' ? null
+  const updater = offline || config.backend !== 'x11' ? null
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
   // Firefox's extension connects here for the cookie API (exec-gated, like file access).
   const browser = offline || !config.exec || config.backend !== 'x11' ? null : new BrowserBridge(browserSocketPath(), log);
@@ -198,6 +205,14 @@ async function main() {
   void updater?.start();
   if (browser) await browser.listen().catch((e) => log.warn({ err: (e as Error).message, path: browser.path }, 'browser bridge unavailable: cannot listen'));
   await app.listen({ port: config.port, host: config.host });
+
+  const { DeviceConnector } = await import('./device/connector.js');
+  const connector = config.orchestratorUrl ? new DeviceConnector({
+    url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
+    stateFile: config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json'),
+    name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log },
+  }) : null;
+  if (connector) await connector.start();
 
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
@@ -227,6 +242,7 @@ async function main() {
     log.info({ sig }, 'shutting down');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
+    await connector?.stop();
     await app.close().catch(() => undefined);
     updater?.stop();
     await browser?.close();

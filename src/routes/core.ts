@@ -5,6 +5,7 @@ import { parsePrincipal } from '../presence/index.js';
 import type { ImageFormat } from '../image.js';
 import { getTheme, setTheme, type ColorScheme } from '../theme.js';
 import { bounds, errors, feature, inputResult, media, obj, point, prop, record, updateStatus, windowRef } from './schemas.js';
+import { sessionInfo } from '../device/session-info.js';
 
 const themeState = record('The desktop color scheme', {
   scheme: prop('string', 'GTK, window and panel theme in use: light (Adwaita, Greybird) or dark (Adwaita-dark, Greybird-dark)', { enum: ['light', 'dark'] }),
@@ -13,7 +14,7 @@ const themeState = record('The desktop color scheme', {
 
 const capabilities = record('What this server can do right now', {
   version: prop('string', 'Server version'),
-  backend: prop('string', 'Desktop backend', { enum: ['x11', 'macos'] }),
+  backend: prop('string', 'Desktop backend', { enum: ['x11', 'macos', 'windows'] }),
   auth: prop('string', 'Whether requests need a token', { enum: ['token', 'disabled'] }),
   display: obj('The desktop display', {
     name: prop('string', 'Display name, e.g. :99 or macos:primary'),
@@ -81,6 +82,19 @@ export function principalOf(req: FastifyRequest) {
 
 export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) {
   const { desktop, config } = ctx;
+
+  app.get('/api/v1/session', {
+    schema: {
+      tags: ['system'], summary: 'Daemon user, OS session, desktop lock state and independent shell access',
+      response: { 200: obj('Current login session', {
+        state: prop('string', 'Desktop availability', { enum: ['available', 'locked', 'inactive', 'unavailable', 'unknown'] }),
+        session_id: prop('string', 'OS session or display identifier'), session_generation: prop('string', 'Login/daemon generation'),
+        reason: prop('string', 'Why desktop use is unavailable'),
+        user: record('Account running this daemon', { id: prop('string', 'OS account identifier'), name: prop('string', 'OS account name') }),
+        backend: prop('string', 'Backend', { enum: ['x11', 'macos', 'windows'] }), shell_available: prop('boolean', 'Shell/files are enabled for the daemon account, independently of desktop lock'),
+      }, { required: ['state', 'session_id', 'session_generation', 'user', 'backend', 'shell_available'] }), ...errors },
+    },
+  }, async () => sessionInfo(ctx));
 
   // Polled by healthchecks every few seconds: never logged.
   app.get('/health', { schema: { hide: true }, logLevel: 'silent' }, async (_req, reply) => {

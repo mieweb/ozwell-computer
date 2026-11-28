@@ -6,6 +6,7 @@ import { MacDesktop, macWindowId } from '../../src/macos/desktop.js';
 import { MacA11y } from '../../src/macos/a11y.js';
 import { CuaConnectionError } from '../../src/macos/driver.js';
 import type { CuaClient, WindowInfo, WindowStateOutput } from '../../src/macos/driver.js';
+import type { DesktopSessionStatus } from '../../src/session.js';
 import type { PointerRequest } from '../../src/desktop.js';
 
 const log = pino({ level: 'silent' });
@@ -33,10 +34,12 @@ async function fixture() {
     windowState: vi.fn(async (): Promise<WindowStateOutput> => state),
     pressElement: vi.fn(async () => ({ effect: 0, route: 0 })),
   } satisfies CuaClient;
-  const desktop = new MacDesktop(log, client);
+  const session: DesktopSessionStatus = { state: 'available', session_id: 'macos:501:1', session_generation: 'login-1', user: { id: '501', name: 'fixture' } };
+  const probeSession = vi.fn(async () => ({ ...session }));
+  const desktop = new MacDesktop(log, client, probeSession);
   desktops.push(desktop);
   await desktop.start();
-  return { desktop, client, window, state };
+  return { desktop, client, window, state, session, probeSession };
 }
 
 describe('macOS logical display and screenshot coordinates', () => {
@@ -96,6 +99,81 @@ describe('macOS logical display and screenshot coordinates', () => {
 });
 
 describe('macOS native actions', () => {
+  it.each(['locked', 'inactive', 'unknown'] as const)('blocks native desktop access while %s and keeps session diagnostics available', async (state) => {
+    const { desktop, client, session } = await fixture();
+    session.state = state;
+    session.reason = `Fixture desktop is ${state}`;
+    client.capture.mockClear();
+    client.windows.mockClear();
+    client.clipboardRead.mockClear();
+    const a11y = new MacA11y('auto', log, desktop);
+    expect(await desktop.sessionStatus()).toMatchObject({ state, session_id: 'macos:501:1', session_generation: 'login-1' });
+    for (const action of [() => desktop.screenshot(), () => desktop.pointerAction({ action: 'click', x: 1, y: 1 }),
+      () => desktop.keyboardAction({ action: 'type', text: 'blocked' }), () => desktop.ctl().windows.list(),
+      () => desktop.ctl().clipboard.read(), () => desktop.ctl().clipboard.write({ text: 'blocked' }), () => a11y.tree()]) {
+      await expect(action()).rejects.toMatchObject({ reason: 'target_unavailable', feature: 'desktop' });
+    }
+    expect(desktop.status().display.connected).toBe(false);
+    for (const name of ['screenshot', 'input', 'windows', 'clipboard'] as const) expect(desktop.status().features[name].available).toBe(false);
+    for (const operation of [client.capture, client.windows, client.click, client.type, client.clipboardRead, client.clipboardWrite, client.pressElement]) expect(operation).not.toHaveBeenCalled();
+  });
+
+  it('rechecks queued input after a session becomes inactive and does not replay it after recovery', async () => {
+    const { desktop, client, session } = await fixture();
+    let release!: () => void;
+    const blocked = desktop.runInput(() => new Promise<void>((resolve) => { release = resolve; }));
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    const action = desktop.keyboardAction({ action: 'type', text: 'queued' });
+    session.state = 'inactive';
+    release();
+    await blocked;
+    await expect(action).rejects.toMatchObject({ reason: 'target_unavailable' });
+    session.state = 'available';
+    await desktop.sessionStatus();
+    expect(client.type).not.toHaveBeenCalled();
+    await desktop.keyboardAction({ action: 'type', text: 'new request' });
+    expect(client.type).toHaveBeenCalledOnce();
+  });
+
+  it('discards capture results if the session locks during capture and invalidates old observations', async () => {
+    const { desktop, client, session } = await fixture();
+    const previous = await desktop.screenshot();
+    const a11y = new MacA11y('auto', log, desktop);
+    const tree = await a11y.tree({ window: '42' });
+    const capture = await client.capture();
+    client.capture.mockImplementationOnce(async () => { session.state = 'locked'; return capture; });
+    await expect(desktop.screenshot()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    session.state = 'available';
+    await desktop.sessionStatus();
+    await expect(desktop.pointerAction({ action: 'click', x: 1, y: 1, screenshot_id: previous.entry.id })).rejects.toMatchObject({ reason: 'stale_geometry' });
+    await expect(a11y.act(tree.snapshot_id, tree.nodes[1].element_id, 'press')).rejects.toMatchObject({ reason: 'stale_snapshot' });
+    expect(client.click).not.toHaveBeenCalled();
+    expect(client.pressElement).not.toHaveBeenCalled();
+  });
+
+  it('does not start the helper from a locked session and reconnects for a later available session', async () => {
+    const { client, session, probeSession } = await fixture();
+    client.start.mockClear();
+    session.state = 'locked';
+    const desktop = new MacDesktop(log, client, probeSession);
+    desktops.push(desktop);
+    await desktop.start();
+    expect(client.start).not.toHaveBeenCalled();
+    expect((await desktop.sessionStatus()).state).toBe('locked');
+    session.state = 'available';
+    expect((await desktop.sessionStatus()).state).toBe('available');
+    expect(client.start).toHaveBeenCalledOnce();
+  });
+
+  it('reports unavailable when the user is active but the signed helper cannot be reached', async () => {
+    const { client, probeSession } = await fixture();
+    client.start.mockRejectedValue(new ApiError('feature_unsupported', 'signed helper missing'));
+    const desktop = new MacDesktop(log, client, probeSession);
+    desktops.push(desktop);
+    await desktop.start();
+    expect(await desktop.sessionStatus()).toMatchObject({ state: 'unavailable', reason: 'signed helper missing' });
+  });
+
   it('marks a disconnected desktop unavailable and reconnects before the next action without replaying', async () => {
     const { desktop, client } = await fixture();
     const failure = new CuaConnectionError('Daemon connection closed', 'input', { tag: 'Transport' });
@@ -176,9 +254,9 @@ describe('macOS native actions', () => {
   });
 
   it('keeps diagnostics available when native startup fails', async () => {
-    const { client } = await fixture();
+    const { client, probeSession } = await fixture();
     client.start.mockRejectedValue(new ApiError('feature_unsupported', 'signed helper missing'));
-    const desktop = new MacDesktop(log, client);
+    const desktop = new MacDesktop(log, client, probeSession);
     desktops.push(desktop);
     await expect(desktop.start()).resolves.toBeUndefined();
     expect(desktop.status().display).toMatchObject({ connected: false, error: 'signed helper missing' });

@@ -90,13 +90,13 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       body: {
         type: 'object', required: ['cmd'], additionalProperties: false,
         properties: {
-          cmd: prop('string', 'Executable, or a shell command line when args is empty (run through /bin/sh if it contains shell syntax)', { minLength: 1 }),
+          cmd: prop('string', 'Executable, or a shell command line when args is empty (/bin/sh on POSIX, PowerShell on Windows)', { minLength: 1 }),
           args: prop('array', 'Arguments; when given, cmd runs directly without a shell', { items: { type: 'string' } }),
           cwd: prop('string', 'Working directory'),
           env: prop('object', 'Extra environment variables', { additionalProperties: { type: 'string' } }),
           timeout_ms: prop('integer', 'Kill the process group after this long (default 60 s; 1 h for jobs)', { minimum: 1 }),
           stdin: prop('string', 'Text fed to standard input'),
-          shell: prop('boolean', 'Force (true) or prevent (false) running through /bin/sh'),
+          shell: prop('boolean', 'Force or prevent using the platform shell (/bin/sh or PowerShell)'),
           wait_ms: prop('integer', `Run as a background job and wait up to this long for it (max ${MAX_WAIT_MS})`, { minimum: 0, maximum: MAX_WAIT_MS }),
         },
       },
@@ -118,7 +118,7 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     if (body.wait_ms !== undefined && !stream) {
       // Wait, then hand off: 200 with the result if it finished, else 202 with a job to poll.
       const shell = body.shell ?? !body.args?.length;
-      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
+      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], shell, cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
       const v = await jobs.wait(id, body.wait_ms);
       return reply.code(v.state === 'running' ? 202 : 200).send(v);
     }
@@ -271,10 +271,10 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       return;
     }
     const q = req.query as Record<string, string>;
-    const shell = q.shell || process.env.SHELL || '/bin/bash';
+    const shell = q.shell || (process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || '/bin/bash');
     const term = pty.spawn(shell, [], {
       name: 'xterm-256color', cols: Number(q.cols) || 80, rows: Number(q.rows) || 24,
-      cwd: q.cwd || process.env.HOME || '/', env: { ...process.env, ...(display ? { DISPLAY: display } : {}), TERM: 'xterm-256color' },
+      cwd: q.cwd || process.env.HOME || process.env.USERPROFILE || '/', env: { ...process.env, ...(display ? { DISPLAY: display } : {}), TERM: 'xterm-256color' },
     });
     term.onData((d: string) => { if (socket.readyState === 1) socket.send(d); });
     term.onExit(({ exitCode }: { exitCode: number }) => {

@@ -35,7 +35,7 @@ const origins = z
   .pipe(z.array(z.string().regex(ORIGIN, 'must be an origin such as https://app.example.com')));
 
 export const ConfigSchema = z.object({
-  backend: z.enum(['x11', 'macos']),
+  backend: z.enum(['x11', 'macos', 'windows']),
   port: z.coerce.number().int().min(0).max(65535),
   host: z.string(),
   token: z.string().min(1).optional(),
@@ -63,6 +63,10 @@ export const ConfigSchema = z.object({
   strictResponses: bool,
   /** CPU capacity to report, for limits the container can't see (e.g. on an LXC around a Docker host). */
   cpus: z.coerce.number().positive().optional(),
+  orchestratorUrl: z.string().url().optional(),
+  enrollmentTokenFile: z.string().optional(),
+  connectorStateFile: z.string().optional(),
+  deviceName: z.string().min(1).max(128).optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -116,6 +120,10 @@ const ENV_MAP: Record<string, keyof Config> = {
   OZWELL_COMPUTER_FRAME_ANCESTORS: 'frameAncestors',
   OZWELL_COMPUTER_STRICT_RESPONSES: 'strictResponses',
   OZWELL_COMPUTER_CPUS: 'cpus',
+  OZWELL_COMPUTER_ORCHESTRATOR_URL: 'orchestratorUrl',
+  OZWELL_COMPUTER_ENROLLMENT_TOKEN_FILE: 'enrollmentTokenFile',
+  OZWELL_COMPUTER_CONNECTOR_STATE_FILE: 'connectorStateFile',
+  OZWELL_COMPUTER_DEVICE_NAME: 'deviceName',
 };
 
 const FLAG_MAP: Record<string, keyof Config> = {
@@ -141,6 +149,10 @@ const FLAG_MAP: Record<string, keyof Config> = {
   open: 'open',
   'frame-ancestors': 'frameAncestors',
   cpus: 'cpus',
+  orchestrator: 'orchestratorUrl',
+  'enrollment-token-file': 'enrollmentTokenFile',
+  'connector-state-file': 'connectorStateFile',
+  'device-name': 'deviceName',
 };
 
 const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-only', 'exec', 'no-exec', 'open']);
@@ -188,14 +200,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
     if (v !== undefined && v !== '') merged[key] = v;
   }
   Object.assign(merged, args.overrides);
-  if (merged.backend === 'macos') {
-    // Native mode controls the user's Mac. Enabling host shell/files is a separate opt-in.
+  if (merged.backend !== 'x11') {
+    // Native mode controls the daemon user's host. Shell/files are a separate opt-in.
     if (!env.OZWELL_COMPUTER_EXEC && args.overrides.exec === undefined) merged.exec = false;
     if (!env.OZWELL_COMPUTER_TOKEN_FILE && args.overrides.tokenFile === undefined)
-      merged.tokenFile = join(homedir(), '.config', 'ozwell-computer', 'macos', 'token');
+      merged.tokenFile = join(homedir(), '.config', 'ozwell-computer', String(merged.backend), 'token');
+    if (merged.backend === 'windows' && !env.OZWELL_COMPUTER_FS_ROOT && args.overrides.fsRoot === undefined)
+      merged.fsRoot = homedir();
   }
   const config = ConfigSchema.parse(merged);
-  if (config.backend === 'macos') {
+  if (config.backend !== 'x11') {
     if (config.spawnXvfb) throw new Error('--spawn-xvfb is only supported with --backend x11');
     if (config.vncBackend !== 'builtin') throw new Error('--vnc-backend is only supported with --backend x11');
   }
@@ -206,7 +220,7 @@ export const HELP = `ozwell-computer — desktop over HTTP (API + MCP; noVNC on 
 
 Usage: ozwell-computer [flags]
 
-  --backend <x11|macos>   OZWELL_COMPUTER_BACKEND (x11; macos is the native Cua pilot)
+  --backend <x11|macos|windows>  OZWELL_COMPUTER_BACKEND (default x11)
   --port <n>              OZWELL_COMPUTER_PORT (8080)
   --host <addr>           OZWELL_COMPUTER_HOST (127.0.0.1 on host, 0.0.0.0 in container)
   --token <psk>           OZWELL_COMPUTER_TOKEN
@@ -218,7 +232,7 @@ Usage: ozwell-computer [flags]
   --view-only             OZWELL_COMPUTER_VIEW_ONLY=true
   --a11y <auto|on|off>    OZWELL_COMPUTER_A11Y
   --no-exec               OZWELL_COMPUTER_EXEC=false
-  --exec                  OZWELL_COMPUTER_EXEC=true (native macOS defaults to false)
+  --exec                  OZWELL_COMPUTER_EXEC=true (native backends default to false)
   --vnc-backend <b>       OZWELL_COMPUTER_VNC_BACKEND (builtin | external:[host:]port)
   --log-level <lvl>       OZWELL_COMPUTER_LOG_LEVEL (info)
   --fs-root <dir>         OZWELL_COMPUTER_FS_ROOT (/)
@@ -228,4 +242,8 @@ Usage: ozwell-computer [flags]
   --frame-ancestors <o>   OZWELL_COMPUTER_FRAME_ANCESTORS: origins (space/comma separated) allowed to embed the viewer
   --cpus <n>              OZWELL_COMPUTER_CPUS: CPU capacity for the CPU % readout when a limit isn't visible in the container
   --print-mcp-tools       Print the MCP tool catalog (name, description, input schema) and exit
+  --orchestrator <url>    OZWELL_COMPUTER_ORCHESTRATOR_URL: outbound device connection
+  --enrollment-token-file <file>  Single-use device enrollment token file
+  --connector-state-file <file>  Private persistent connector identity (one per daemon)
+  --device-name <name>    Human-readable registered device/session label
 `;

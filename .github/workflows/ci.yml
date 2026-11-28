@@ -54,6 +54,9 @@ jobs:
           cache: npm
           cache-dependency-path: orchestrator/package-lock.json
       - run: npm ci
+      # The reverse-channel integration test runs the real computer MCP backend.
+      - run: npm ci
+        working-directory: .
       - run: npm run typecheck
       - run: npm test
 

@@ -6,6 +6,11 @@ orchestrator contract is in [README.md](README.md); implementation work is track
 in [plan.md](plan.md). The device enrollment, reverse channels and WebAuthn flows
 described there are not enabled by the commands in this guide.
 
+The opt-in registered-device pilot has separate startup, enrollment and lease
+instructions in [README.md](README.md#runnable-reverse-channel-pilot). Its
+`compose.device.yml` is a single-container SQLite deployment; the commands below
+continue to describe legacy provider-backed managed computers.
+
 One MCP endpoint for a whole Ozwell workspace that gives every user their own
 ozwell-computers. It creates, lists and destroys computers through a pluggable
 provider, and proxies every ozwell-computer tool with an extra `instance_id` argument.

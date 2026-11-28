@@ -5,9 +5,143 @@ and shared equipment through one authenticated endpoint. Devices connect outward
 to a self-hosted server; authorized clients discover their capabilities and run
 work through that connection. Resource leases coordinate agents and local users.
 
-> This README is the target product contract, written as if the system exists.
-> [plan.md](plan.md) identifies the implementation work. For the currently runnable
-> container orchestrator, use [OPERATIONS.md](OPERATIONS.md).
+> The reverse-channel pilot below is runnable. The product contract following it
+> describes the broader target; [plan.md](plan.md) tracks unfinished work. Existing
+> managed-computer deployment instructions remain in [OPERATIONS.md](OPERATIONS.md).
+
+## Runnable reverse-channel pilot
+
+Wave one adds a standalone SQLite registry, single-use device enrollment,
+Ed25519-authenticated outbound WebSocket connections, per-user inventory, session
+and lock status, and desktop leases enforced by the connector before MCP calls.
+It starts without opensource-server, a provisioning provider or a database service.
+Existing provider mode remains available; setting `PROVIDER_URI` in device mode
+also exposes the managed-computer tools.
+
+This pilot uses an operator-managed bearer token and trusted
+`X-Ozwell-User-Id`/`X-Ozwell-Agent-Name` headers. Any holder of that management token
+can assert those labels; they are not independently authenticated user or agent
+identities. Give the token only to a trusted operator or gateway. WebAuthn approval,
+local passkey sign-in, OIDC/MCP OAuth, PostgreSQL, replica routing and instrument
+adapters are not implemented by this pilot. There is one desktop lease per
+connector, rather than a host-wide arbiter spanning independent daemons or OS
+users. It coordinates reverse-channel callers; direct local API/VNC clients and
+physical operator input do not participate in that lease. Cross-user instrument
+arbitration remains future work.
+
+Use Node.js 24 or newer. From a checkout, build the computer and install the
+orchestrator dependencies. The full orchestrator test suite also needs both
+dependency installs because its connector integration tests exercise the computer
+package:
+
+```bash
+npm ci
+npm run build
+cd orchestrator
+npm ci
+node -e "require('node:fs').writeFileSync('/tmp/ozwell-orchestrator-token', require('node:crypto').randomBytes(32).toString('base64url'), {mode:0o600})"
+ORCHESTRATOR_TOKEN="$(cat /tmp/ozwell-orchestrator-token)" ORCHESTRATOR_DEVICE_MODE=true npm start
+```
+
+The default listener is `127.0.0.1:8090`. SQLite is stored in
+`ORCHESTRATOR_DATA_DIR/orchestrator.sqlite`, using the platform's user-data
+directory by default. `DATABASE_URL=sqlite:///absolute/path/registry.sqlite`
+overrides the file. A configured unsupported backend/profile fails startup;
+`DEPLOYMENT_MODE=cluster` is not yet implemented. Device mode cannot disable
+authentication. For a remote deployment, set a fixed HTTPS
+`ORCHESTRATOR_PUBLIC_URL` and use a streaming/WebSocket-capable TLS ingress.
+
+In a second terminal in `orchestrator/`, issue an enrollment credential for the
+owner who will use the device. The command writes the credential to a private file:
+
+```bash
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice enroll --out /tmp/ozwell-device-enrollment
+```
+
+Run the computer daemon in the OS user/session that should be controlled. For
+example, from the repository root on a configured Mac:
+
+```bash
+node dist/cli.js --backend macos --port 8081 --update-url off \
+  --orchestrator http://127.0.0.1:8090 \
+  --enrollment-token-file /tmp/ozwell-device-enrollment \
+  --connector-state-file "$HOME/.config/ozwell-computer/mac-device.json" \
+  --device-name "My Mac session"
+```
+
+Use `--backend windows` in an interactive Windows login or `--backend x11` with
+the appropriate display on Linux. Follow the platform's native driver setup
+first. Use a distinct persistent connector state file for each daemon/user.
+It contains the private device key; keep it local. Once enrolled, subsequent
+starts use that identity and need no enrollment credential. The enrollment
+credential expires after five minutes and can be used once; remove its file
+after successful registration. Native shell/filesystem access requires `--exec`.
+
+From `orchestrator/`, inspect inventory and call the session tool without taking
+a desktop lease:
+
+```bash
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice list
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice status <device_id>
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one call <device_id> get_session
+```
+
+Desktop operations, including screenshots, require an available OS session and
+the caller's lease. Acquire, use and release it with the same owner/agent label:
+
+```bash
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one acquire <device_id> --lease-file /tmp/ozwell-desktop-lease.json
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one call <device_id> list_windows --lease-file /tmp/ozwell-desktop-lease.json
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one renew <device_id> --lease-file /tmp/ozwell-desktop-lease.json
+node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one release <device_id> --lease-file /tmp/ozwell-desktop-lease.json
+```
+
+`call` accepts `--args-file <json-file>` for tool arguments. A competing agent is
+refused while the desktop is reserved. OS lock/inactive/unavailable state is
+independent from the lease: desktop control is refused when the session is not
+available, while explicitly enabled shell/file tools remain usable without a
+desktop lease. Shell permission grants the daemon account's capabilities and can
+bypass application restrictions; it is for trusted callers in this pilot.
+
+MCP clients can connect to `http://127.0.0.1:8090/mcp` using Streamable HTTP and
+the same bearer/user/agent headers. Tools are `list_devices`, `device_status`,
+`acquire_device`, `renew_device`, `release_device` and `device_call`. `device_call`
+takes `device_id`, `name`, `arguments`, and for desktop work `lease_id`/`fence`.
+The device's advertised tools and session state appear in inventory. The daemon's
+local API token is never forwarded to the orchestrator.
+
+Revocation is `device-admin.ts ... revoke <device_id>`: the registry persists it
+and closes the channel. Enrolling again after revocation requires a new connector
+key/state file and a fresh enrollment credential. Offline registrations stay
+visible with historical inventory. Connection loss/timeouts report `completion_unknown` for dispatched
+work; do not replay mutations automatically. The broker persists fencing and
+unfinished desktop work. `status.coordination.completion_unknown` reports an
+uncertain desktop operation even when no lease is held. Automated reconciliation
+is unfinished: stop the daemon, verify locally that old operations have ended and
+the desktop is idle, then run this local-only command from the repository root
+with the same connector identity path used to start the daemon:
+
+```bash
+node dist/device/reconcile.js \
+  --state-file "$HOME/.config/ozwell-computer/mac-device.json" --confirm-idle
+```
+
+The command records the operator's idle-state assertion, advances fencing and
+clears the unresolved ledger. It cannot stop or undo an operation. It requires
+the daemon to be stopped and acquires its identity lock; if a crash left a stale
+`.lock` file, verify that no owning daemon/process remains before removing only
+that stale lock. Do not discard the identity or ledger to bypass an unresolved
+operation. Windows power-loss recovery and directory-fsync behavior remain
+unverified.
+
+For one local-testing container, set `ORCHESTRATOR_TOKEN` and run
+`docker compose -f compose.device.yml up --build` in this directory. It binds
+only host loopback and persists the whole SQLite directory in `device-state`.
+The existing `compose.yml` retains the managed-computer/observability deployment.
+
+## Target product contract
+
+The remaining sections specify capabilities beyond the runnable pilot above.
 
 ## Self-hosted installations
 

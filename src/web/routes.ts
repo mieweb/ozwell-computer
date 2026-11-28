@@ -22,18 +22,18 @@ export function contentSecurityPolicy(frameAncestors: string[]) {
 export function nativeHtml() {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ozwell-computer: native Mac</title><link rel="stylesheet" href="/static/native.css"></head>
+<title>ozwell-computer: native desktop</title><link rel="stylesheet" href="/static/native.css"></head>
 <body><main>
-<header><h1>Native Mac desktop</h1><button id="refresh" type="button">Refresh screenshot</button></header>
-<p>This pilot controls this Mac through the API and MCP. The preview updates when you refresh it.</p>
+<header><h1>Native desktop</h1><button id="refresh" type="button">Refresh screenshot</button></header>
+<p>This desktop is available through the API and MCP. Refresh to check its session and screenshot.</p>
 <form id="login" method="get" action="/" hidden>
 <h2>Sign in</h2><p id="login-message">Enter the access token to view this desktop.</p>
 <label for="token">Access token</label>
 <input id="token" type="password" name="token" autocomplete="current-password" required>
 <button type="submit">Open</button></form>
 <p id="status" role="status">Connecting…</p>
-<img id="snapshot" alt="Screenshot of the native Mac desktop" hidden>
-<p><a href="/api/docs">API documentation</a> · <a href="/api/v1/capabilities">Desktop capabilities</a></p>
+<img id="snapshot" alt="Screenshot of the native desktop" hidden>
+<p><a href="/api/docs">API documentation</a> · <a href="/api/v1/session">Session status</a> · <a href="/api/v1/capabilities">Desktop capabilities</a></p>
 </main><script type="module" src="/static/native.js"></script></body></html>`;
 }
 
@@ -45,7 +45,7 @@ export default async function webRoutes(app: FastifyInstance, ctx: AppContext) {
     reply
       .header('cache-control', 'no-store')
       .header('content-security-policy', csp);
-    return ctx.desktop.kind === 'macos'
+    return ctx.desktop.kind !== 'x11'
       ? reply.type('text/html; charset=utf-8').send(nativeHtml())
       : reply.sendFile('index.html', { cacheControl: false });
   };

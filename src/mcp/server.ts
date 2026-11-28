@@ -16,6 +16,7 @@ import { m } from '../metrics.js';
 import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
+import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -58,11 +59,11 @@ export function updateNotice(s: UpdateStatus | null): string | null {
     'You may finish your current task first, but install it before you start your next turn that uses this computer.';
 }
 
-function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
+export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
     instructions:
-      `Controls a ${desktop.kind === 'macos' ? 'native macOS' : 'Linux X11'} desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
+      `Controls a ${desktop.kind === 'x11' ? 'Linux X11' : desktop.kind === 'windows' ? 'native Windows' : 'native macOS'} desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
@@ -80,7 +81,10 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await wrap(async () => {
+          if (DESKTOP_TOOLS.has(name) && (desktop.sessionStatus || (desktop.kind === 'x11' && desktop.status().display.connected))) await requireDesktop(ctx);
+          return cb(...a);
+        });
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -89,6 +93,10 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+
+  mcp.registerTool('get_session', {
+    description: 'Report the daemon user and OS session, desktop lock/availability, and independent shell availability.', inputSchema: {},
+  }, async () => wrap(async () => text(await sessionInfo(ctx))));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +

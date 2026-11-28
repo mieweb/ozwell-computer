@@ -15,6 +15,12 @@ An opt-in [native macOS pilot](docs/native-macos.md) uses Cua Driver for the cur
 Mac desktop's screenshots, input, windows, clipboard and accessibility. Linux/X11
 remains the default backend.
 
+The [registered-device orchestrator pilot](orchestrator/README.md#runnable-reverse-channel-pilot)
+connects Linux, macOS and [Windows](docs/native-windows.md) daemons through outbound
+authenticated channels. Each daemon reports its OS user/session and desktop lock
+state separately from explicitly enabled shell access. OIDC/MCP harness
+authorization is tracked as wave two in [the implementation plan](orchestrator/plan.md).
+
 ## Architecture
 
 The suite has four layers. The orchestrator manages a computer's lifecycle (create,

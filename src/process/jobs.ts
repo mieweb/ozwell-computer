@@ -1,17 +1,21 @@
 // Background command jobs: "wait, then hand off".
 //
-// Each job runs detached in its own process group, with stdout/stderr written straight
-// to files and the exit code recorded by a wrapper shell, all under <root>/<id>/. Nothing
-// lives in server memory, so jobs keep running and stay readable across server restarts.
+// Each job runs detached, with stdout/stderr written straight to files and the exit
+// recorded by a POSIX wrapper or a Windows Node worker, all under <root>/<id>/.
+// Timeout/cancel enforcement lives outside the server, so jobs survive its restart.
 //   cmd.sh     the command (sh)          stdout / stderr   output
 //   meta.json  {id, command, cwd, started, timeout_ms, pid}
 //   exit       exit status (written when the command ends; 124/137 = timed out)
 //   cancelled  marker written by cancel()
+// Windows also writes request.json and receipt.json; the worker owns its metadata
+// and structured outcome, avoiding PowerShell/GNU-timeout dependencies in job control.
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, constants, openSync } from 'node:fs';
 import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises';
 import { delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { JobReceipt, WorkerRequest } from './job-worker.js';
 import { promisify } from 'node:util';
 import { ApiError } from '../errors.js';
 import type { DesktopBackend } from '../backend.js';
@@ -33,6 +37,7 @@ export interface JobStart {
   env?: Record<string, string>;
   timeout_ms?: number;
   stdin?: string;
+  shell?: boolean;
 }
 
 export interface JobView {
@@ -125,6 +130,7 @@ export class Jobs {
     private display: string | undefined,
     private onChange: (s: JobSummary) => void = () => {},
     private onRemove: (id: string) => void = () => {},
+    private options: { platform?: NodeJS.Platform } = {},
   ) {}
 
   /** Check running jobs every WATCH_MS until none are left. */
@@ -184,6 +190,7 @@ export class Jobs {
   }
 
   private async startJob(req: JobStart): Promise<string> {
+    if ((this.options.platform ?? process.platform) === 'win32') return this.startWorkerJob(req);
     const timeoutCommand = q(await jobTimeout());
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     void this.prune();
@@ -219,6 +226,39 @@ export class Jobs {
     return id;
   }
 
+  private async startWorkerJob(req: JobStart): Promise<string> {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    void this.prune();
+    const id = 'j-' + randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '0').slice(0, 12);
+    const dir = join(this.root, id);
+    await mkdir(dir, { mode: 0o700 });
+    const request: WorkerRequest = {
+      ...req, id, description: req.args?.length ? JSON.stringify([req.command, ...req.args]) : req.command,
+      started: Date.now(), timeout_ms: Math.max(1, Math.min(req.timeout_ms ?? 3_600_000, 24 * 3_600_000)),
+    };
+    await writeFile(join(dir, 'request.json'), JSON.stringify(request), { mode: 0o600 });
+    const worker = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './job-worker.ts' : './job-worker.js', import.meta.url));
+    const child = spawn(process.execPath, [worker, dir], { detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+    // Metadata is persisted by the worker before acknowledgement, so a daemon
+    // crash at this point cannot orphan a running command without its metadata.
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => done(new ApiError('target_unavailable', `Background worker for ${id} did not acknowledge startup; inspect the job before retrying`)), 10_000);
+      const message = (value: unknown) => { if ((value as { ready?: boolean })?.ready === true) done(); };
+      const error = (err: Error) => done(err);
+      const exit = () => done(new ApiError('target_unavailable', `Background worker for ${id} exited before startup`));
+      const done = (err?: Error) => {
+        clearTimeout(timer); child.off('message', message); child.off('error', error); child.off('exit', exit);
+        if (child.connected) child.disconnect();
+        child.unref();
+        err ? reject(err) : resolve();
+      };
+      child.on('message', message); child.once('error', error); child.once('exit', exit);
+    });
+    this.onChange(await this.summary(id));
+    this.watch(id);
+    return id;
+  }
+
   private async readFrom(path: string, offset: number) {
     let fh;
     try { fh = await open(path, 'r'); } catch { return { text: '', end: offset, truncated: false }; }
@@ -239,17 +279,24 @@ export class Jobs {
       throw e.code === 'ENOENT' ? new ApiError('target_unavailable', `no job ${id}`) : e;
     }));
     const exitText = await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
+    const receipt: JobReceipt | null = meta.worker === 'node'
+      ? await readFile(join(dir, 'receipt.json'), 'utf8').then((text) => JSON.parse(text), () => null) : null;
     const cancelled = await stat(join(dir, 'cancelled')).then(() => true, () => false);
     let state: JobState;
     let exit: number | null = null;
-    if (exitText !== null) {
+    if (receipt) {
+      exit = receipt.exit_code;
+      state = receipt.state;
+    } else if (exitText !== null) {
       exit = Number(exitText.trim());
       state = cancelled ? 'cancelled' : exit === 124 || exit === 137 ? 'timed_out' : 'exited';
     } else {
-      state = alive(meta.pid) ? 'running' : cancelled ? 'cancelled' : 'lost';
+      // A cancellation request is not completion evidence if the Node worker
+      // disappeared before persisting its receipt; its children may still live.
+      state = alive(meta.pid) ? 'running' : meta.worker === 'node' ? 'lost' : cancelled ? 'cancelled' : 'lost';
     }
     const [o, e] = await Promise.all([this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0), this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0)]);
-    const end = exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now();
+    const end = receipt?.finished ?? (exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now());
     return {
       job_id: id, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
       started_at: new Date(meta.started).toISOString(), duration_ms: Math.round(end - meta.started),
@@ -309,8 +356,10 @@ export class Jobs {
     const v = await this.view(id);
     if (v.state === 'running') {
       await writeFile(join(dir, 'cancelled'), '');
-      const { pid } = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
-      try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
+      const { pid, worker } = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
+      // The Node worker must remain alive to terminate its child tree and write
+      // durable exit/receipt files. Its cancellation marker is the IPC channel.
+      if (worker !== 'node') { try { process.kill(-pid, 'SIGKILL'); } catch { /* gone */ } }
     }
     const done = await this.wait(id, 2000);
     if (v.state !== 'running' || done.state === 'running') return done;

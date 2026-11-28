@@ -9,6 +9,39 @@ agent connections share applications, files, credentials, focus and the clipboar
 they do not create separate desktops. Use container workspaces for independent Linux
 jobs, or separate machines/VMs when Mac session isolation is required.
 
+Run one daemon as each OS user whose session should be exposed. Its token, home,
+shell processes and Cua connection belong to that account. A background launch at
+user login should use a per-user LaunchAgent in that user's graphical login session;
+a system LaunchDaemon or a root process is not a substitute for that session.
+The installed Cua SDK connects to the user's Cua daemon (normally below
+`~/Library/Caches/cua-driver/`); do not share another account's socket or helper.
+The pilot uses the signed `/Applications/CuaDriver.app` helper and does not bundle
+or launch a private helper with a different permission owner.
+
+Fast user switching can leave several users logged in, but native desktop access is
+available only for the daemon user who owns the active, unlocked console. This does
+not provide simultaneous interactive Mac desktops. Switching users or locking the
+screen blocks screenshots, input, window inspection, AX and clipboard access for the
+unavailable session. The daemon does not unlock, activate or switch to that user.
+Exec, filesystem and PTY access, when enabled with `--exec`, continue as the daemon
+user independently of console availability.
+
+`GET /api/v1/session` and MCP `get_session` report `state` (`available`, `locked`,
+`inactive`, `unavailable` or `unknown`), `session_id`, `session_generation`, the
+daemon user and `shell_available`. The read-only detector checks the daemon UID's
+console ownership, login completion and explicit lock evidence in macOS IORegistry.
+Missing, malformed or ambiguous evidence returns `unknown` and blocks desktop calls.
+The login UUID identifies a generation when macOS supplies it; otherwise a random
+daemon-boot generation is used, rather than inventing a new identity every poll.
+The IORegistry fields are OS-specific and need verification on each supported macOS
+release. The availability check also reports an unreachable helper as `unavailable`.
+
+Desktop calls check session state before dispatch and again before returning native
+results. Observed session changes invalidate earlier screenshots and AX action
+handles. A lock or user switch can still race an OS input operation; an error after
+dispatch does not establish that no input occurred. Actions are never replayed
+automatically after uncertainty, unlock or reconnection.
+
 ## Prepare the Mac
 
 Use macOS 14 or newer and Node.js 24 or newer. Install the signed CuaDriver helper
@@ -68,6 +101,17 @@ Disabling these APIs does not sandbox what an agent can do through the GUI.
 ## Verify the connection
 
 With Ozwell running in one terminal, run this in another:
+
+```bash
+node scripts/smoke-macos.mjs \
+  --url http://127.0.0.1:8081 \
+  --token-file "$HOME/.config/ozwell-computer/macos/token" \
+  --session-only
+```
+
+This works while the user's console is locked or inactive and reports desktop and
+shell availability without capturing images, inspecting apps or executing shell
+commands. Full desktop verification requires an already active, unlocked session:
 
 ```bash
 node scripts/smoke-macos.mjs \

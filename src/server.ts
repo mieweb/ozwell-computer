@@ -27,6 +27,7 @@ import type { BrowserBridge } from './browser/bridge.js';
 import type { Updater } from './update.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
+import { desktopRoute, requireDesktop } from './device/session-info.js';
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = require('../package.json').version;
@@ -161,6 +162,10 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   registerAuth(app, { token: ctx.token });
+  app.addHook('preHandler', async (req) => {
+    if (desktopRoute(req.url.split('?')[0]) && (ctx.desktop.sessionStatus || (ctx.desktop.kind === 'x11' && ctx.desktop.status().display.connected)))
+      await requireDesktop(ctx);
+  });
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
   await app.register(fastifyStatic, { root: novncDir, prefix: '/novnc/', decorateReply: false, index: false });

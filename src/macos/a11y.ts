@@ -17,7 +17,7 @@ const ROLES: Record<string, string> = {
 export const macRole = (role: string) => ROLES[role] ?? role.replace(/^AX/, '').replace(/([a-z])([A-Z])/g, '$1_$2').replace(/\s+/g, '_').toLowerCase();
 
 interface ElementRef { pid: number; windowId: bigint; nativeSnapshotId?: string; token?: string; actions: string[] }
-interface Snapshot { id: string; created: number; elements: Map<string, ElementRef> }
+interface Snapshot { id: string; created: number; sessionEpoch: number; elements: Map<string, ElementRef> }
 
 /** AX observations retain exact native window and element tokens; there is no visual fallback. */
 export class MacA11y implements AccessibilityBackend {
@@ -56,7 +56,8 @@ export class MacA11y implements AccessibilityBackend {
     const maxNodes = Math.min(options.max_nodes ?? 5000, 20000), maxDepth = options.max_depth ?? 64;
     if (!Number.isInteger(maxNodes) || maxNodes <= 0 || !Number.isInteger(maxDepth) || maxDepth < 0) throw new ApiError('invalid_request', 'max_nodes must be positive and max_depth must be nonnegative integers');
     return this.desktop.runInput(async () => {
-      const snapshot: Snapshot = { id: `mac${++this.sequence}`, created: Date.now(), elements: new Map() };
+      await this.enabled();
+      const snapshot: Snapshot = { id: `mac${++this.sequence}`, created: Date.now(), sessionEpoch: this.desktop.desktopSessionEpoch, elements: new Map() };
       const nodes: A11yNode[] = [];
       let truncated = false;
       const windows = options.window
@@ -123,15 +124,17 @@ export class MacA11y implements AccessibilityBackend {
   async act(snapshotId: string, elementId: string, action: string, _value?: string) {
     await this.enabled();
     return this.desktop.runInput(async () => {
+      await this.enabled();
       const snapshot = this.snapshots.find((candidate) => candidate.id === snapshotId);
       if (!snapshot || Date.now() - snapshot.created > 120_000) throw new ApiError('stale_snapshot', `snapshot ${snapshotId} expired; fetch the tree again`);
+      if (snapshot.sessionEpoch !== this.desktop.desktopSessionEpoch) throw new ApiError('stale_snapshot', 'the macOS console session changed; fetch the tree again');
       const element = snapshot.elements.get(elementId);
       if (!element) throw new ApiError('target_unavailable', `element ${elementId} is not in snapshot ${snapshotId}`);
       if (!element.nativeSnapshotId || this.latest.get(element.windowId) !== element.nativeSnapshotId) throw new ApiError('stale_snapshot', 'the native accessibility snapshot was superseded; fetch the tree again');
       if (action !== 'press' || !element.actions.includes('press') || !element.token) throw unsupported('a11y', `native element does not support action "${action}"; the pilot supports AX press only`);
       const window = await this.desktop.nativeWindow(macWindowId(element.windowId));
       if (window.pid !== element.pid) throw new ApiError('stale_snapshot', 'the owning window process changed; fetch the tree again');
-      await this.desktop.nativeCall((client) => client.pressElement(element.pid, element.windowId, element.token!, element.nativeSnapshotId!));
+      await this.desktop.nativeCall((client) => client.pressElement(element.pid, element.windowId, element.token!, element.nativeSnapshotId!), snapshot.sessionEpoch);
       this.latest.delete(element.windowId);
       this.log.debug({ window: String(element.windowId), snapshot: snapshotId }, 'native accessibility press delivered');
       return { ok: true, action: 'press' };

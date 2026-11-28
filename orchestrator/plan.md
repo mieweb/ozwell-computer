@@ -8,13 +8,96 @@ approval for individual devices and enforced resource coordination.
 
 Support local testing with SQLite and no external services, and a cluster
 installation with PostgreSQL. Both run with or without opensource-server. Preserve
-the current managed Linux-computer service throughout the transition. This change
-supplies documentation only; unchecked items below are not implemented by this
-commit.
+the current managed Linux-computer service throughout the transition. The first
+delivery wave is implemented for local testing; the longer-term checklist below remains
+the product roadmap rather than a claim that every phase is complete.
 
-## Starting point
+## Active delivery waves and independent workstreams
 
-| Area | Implemented today | Required extension |
+Wave one delivers a testable path from one orchestrator to Linux, macOS and
+Windows computer daemons. Wave two adds OIDC-backed MCP authorization for general
+harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
+
+| Workstream | Owned implementation | Shared integration contract | Validation gate |
+|---|---|---|---|
+| Orchestrator agent | `orchestrator/src/`, registry, reverse-channel hub, device MCP/API, orchestrator tests and pilot instructions | `../src/device/protocol.ts` | Authenticated enrollment, key challenge, persistence, two callers contending for a desktop and revocation |
+| Windows agent | `../src/windows/`, Windows unit tests and native setup guide | `DesktopBackend`, `DesktopSessionStatus`, existing computer HTTP/MCP | Native build, UIA/input/capture adapters, session lock detection, per-user login startup |
+| macOS agent | `../src/macos/`, Mac/Cua unit tests and native smoke guide | Same backend/session interfaces | Active/locked/inactive detection, no cross-user desktop control, verified locked-session refusal |
+| Integration owner | Shared protocol, connector, core routes/config/CLI, plan and end-to-end tests | Wire version and existing computer tool catalog | One command path across backends, shell while locked, Linux regression and runnable test handoff |
+
+The shared wire types live in `../src/device/protocol.ts`; session state lives in
+`../src/session.ts`. Changes to those contracts are coordinated before changing
+either end. Agents work on disjoint files, report test evidence, and leave commits
+to the integration owner so this request produces one reviewable commit.
+
+### Wave one: per-user daemons and device transport
+
+- [x] Run the device orchestrator without a provisioning provider, with durable
+  SQLite registry state, explicit pilot management credentials and optional
+  existing managed-computer mode.
+- [x] Enroll outbound connectors with a short-lived, owner-bound single-use token
+  and authenticate subsequent connections using an enrolled Ed25519 machine key.
+- [x] Reuse the computer daemon's MCP implementations across the reverse channel;
+  keep device identity and the local computer API token separate.
+- [x] Report each daemon's OS account, session/generation, desktop state
+  (`available`, `locked`, `inactive`, `unavailable`, `unknown`) and independent
+  shell availability. An OS lock is distinct from an agent's desktop reservation.
+- [x] Run each daemon as the OS user who provisions it. Shell access uses that
+  account without automatic elevation or impersonation of the remote requester.
+  Multiple logged-in users run separate daemons, keys, state paths and ports.
+- [x] Refuse desktop work for locked/inactive/unknown sessions while allowing
+  explicitly enabled shell/files under that daemon's account. A background login
+  is not advertised as an independently usable interactive desktop.
+- [x] Enforce local desktop leases and fencing, preserve uncertain execution
+  through disconnect/restart, and never replay an uncertain mutation automatically.
+- [x] Supply Windows/macOS startup and smoke instructions, plus a Linux desktop
+  and reverse-channel integration test. Record actual platform evidence separately
+  from fake-driver tests and compile checks.
+
+The initial pilot uses explicit trusted management credentials. Browser WebAuthn
+approval remains a release gate before the public/shared device-access contract
+is enabled. The pilot must not advertise passkey approval or general MCP OAuth
+until those flows are implemented and verified.
+
+Wave-one leases coordinate reverse-channel work for one daemon. They do not yet
+arbitrate independent daemon identities, direct local API/VNC access, physical
+input or shared instruments across OS users. Run one daemon per interactive
+session for the pilot. An admitted mutation error conservatively blocks further
+desktop work until explicit local reconciliation; shell access remains separate.
+
+### Wave two: OIDC and MCP harness interoperability
+
+- [ ] Integrate local/passkey, OIDC and trusted-proxy principal resolution with
+  the device-specific WebAuthn approval and grant model below.
+- [ ] Implement standard MCP resource/authorization discovery, OAuth flows with
+  applicable PKCE, audience checks, revocation and bounded delegated grants.
+- [ ] Test an actual client matrix (VS Code, Codex, Claude Cowork and another
+  standard MCP client); document client-specific feature limits rather than
+  relying on a workspace shared secret or custom identity headers.
+- [ ] Verify sign-in, fresh device approval, concurrent agents, grant expiry,
+  revocation and reconnect across independent installations.
+
+## Wave-one verification and remaining test gates
+
+| Area | Evidence |
+|---|---|
+| Linux | All 366 unit tests passed on ARM64 Linux. All 34 API/MCP integration tests passed against an owned XFCE/X11 desktop. A real reverse-channel lease, screenshot, typed dialog and saved result were verified through the orchestrator. |
+| macOS | A real locked session appeared in orchestrator inventory, refused desktop reservation/capture, and ran shell commands as the daemon user. Native active-session input is covered by fake-driver tests; live unlocked desktop interaction remains a tester gate. |
+| Windows | Native adapter, Win32 session probe, per-user startup/task scripts and archive recipe are implemented. 22 targeted fake-driver/session tests pass; no Windows machine was available for native execution or PowerShell-script validation. |
+| Orchestrator | 156 tests pass, including real connector-to-computer MCP tests, ownership, contention and revocation. Image build, standalone startup/enrollment and SQLite persistence across container restart passed. |
+| Packaging | Root typecheck/build and MCP catalog generation pass. Standard amd64/systemd desktop startup on this OrbStack host still fails in journald/logind, so the full release integration environment remains unverified; the live desktop checks used an owned ARM64 Supervisor image. |
+
+- [ ] Validate the Windows archive on an actual Windows login, including lock,
+  unlock, disconnect, user switch, shell and logon-task restart.
+- [ ] Validate live unlocked Mac input in a disposable test document and a second
+  logged-in account, without assuming inactive GUI sessions remain available.
+- [ ] Run the full release suite on the standard Linux/systemd environment.
+- [ ] Implement host-wide arbitration before treating independent daemons or
+  multiple OS users as coordinated controllers of the same physical resource.
+
+## Baseline before wave one
+
+| Area | Previous implementation | Required extension |
 |---|---|---|
 | Identity | Workspace PSK plus trusted `X-Ozwell-User-*` headers | nginx identity adapter, explicit principals and agent authorization |
 | Ownership | Single owner per provisioned computer | Device/session/resource grants and shared access |
@@ -32,6 +115,10 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 [OPERATIONS.md](OPERATIONS.md).
 
 ## Deployment profiles and integration boundaries
+
+The following tables describe the target profiles. The runnable wave-one pilot
+uses SQLite and trusted operator credentials; local passkey identity and cluster
+mode are still roadmap work.
 
 | Setting | Local testing profile | Cluster profile |
 |---|---|---|

@@ -3,6 +3,7 @@ import type { WindowManager } from './x11/windows.js';
 import type { Clipboard } from './x11/clipboard.js';
 import type { A11y } from './a11y/atspi.js';
 import type { Principal } from './presence/index.js';
+import type { DesktopSessionStatus } from './session.js';
 
 export interface Feature { available: boolean; limitation?: string }
 export interface DesktopStatus {
@@ -20,7 +21,7 @@ export interface AccessibilityBackend extends Pick<A11y, 'tree' | 'find' | 'act'
 
 /** Platform boundary used by HTTP and MCP. X11-specific VNC stays behind its own guard. */
 export interface DesktopBackend {
-  readonly kind: 'x11' | 'macos';
+  readonly kind: 'x11' | 'macos' | 'windows';
   readonly displayName: string;
   readonly bus: Desktop['bus'];
   readonly presence: Desktop['presence'];
@@ -28,6 +29,7 @@ export interface DesktopBackend {
   start(): Promise<void>;
   stop(): Promise<void>;
   status(): DesktopStatus;
+  sessionStatus?(): Promise<DesktopSessionStatus>;
   ctl(): { windows: WindowController; clipboard: ClipboardController };
   displays(): ReturnType<Desktop['displays']>;
   screenshot(options: ScreenshotOptions): Promise<ScreenshotResult>;
