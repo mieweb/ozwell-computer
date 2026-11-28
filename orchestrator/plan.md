@@ -41,9 +41,12 @@ Current code anchors: [`src/server.ts`](src/server.ts),
   a grant automatically owns a desktop or instrument.
 - Preserve direct managed-computer transport and lifecycle. Add registered-device
   targets without making physical machines implement destructive provider APIs.
-- Store durable security and operation state in PostgreSQL with migrations and
-  transactional updates. Use one replica for the first pilot; introduce shared
-  live-channel routing before enabling multiple replicas.
+- Put durable security and operation state behind a generic database layer with
+  SQLite as the default. Administrators select a persistent local path or a
+  supported backend through `DATABASE_URL`; no database service is required for
+  the default single-container deployment. Add PostgreSQL as an optional adapter
+  for shared storage. Keep one replica by default; a supported shared database
+  and channel routing are prerequisites for multiple replicas.
 - Reuse maintained WebAuthn/OAuth implementations and native desktop drivers.
   Compare Cua with open-computer-use before taking on a long-lived fork.
 - Default to separate RP IDs, origin allowlists, enrollments, credentials and
@@ -57,6 +60,23 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 - [ ] Introduce migrations and repositories for devices/keys, WebAuthn credentials,
   approvals, grants/revocations, operations, runs and audit. Specify retention and
   access to sensitive artifacts separately from metadata.
+- [ ] Define a backend-neutral repository/transaction interface and select a
+  maintained SQL abstraction with SQLite support and an adapter path for other
+  engines. Keep dialect-specific queries, errors and migration details inside
+  adapters. No ORM or particular database service is a domain-layer dependency.
+- [ ] Implement SQLite first. Default `DATABASE_URL` to
+  `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite`; support an
+  administrator-selected absolute file path, directory creation/ownership and
+  a persistent directory volume. Reject inaccessible storage; never silently
+  fall back to memory or a temporary database.
+- [ ] Define adapter conformance tests for transactions that atomically consume
+  approvals and issue grants, uniqueness, revocation, conditional generation updates,
+  rollback and bounded write contention. Enable foreign-key enforcement, choose
+  durable SQLite transaction settings and document WAL/checkpoint handling.
+- [ ] Version migrations and distinguish explicit initialization from opening an
+  existing installation. Provide consistent backup/restore and an explicit
+  cross-backend data-transfer procedure; changing the connection URL alone must
+  not be described as moving existing data.
 - [ ] Add explicit authentication modes: legacy workspace PSK, trusted nginx
   browser identity, verified agent credentials and enrolled connector identity.
   Bind each route to its allowed mode; reject ambiguous mixed credentials.
@@ -74,7 +94,12 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 
 **Acceptance:** spoofed identity and a direct backend bypass cannot authenticate;
 the same subject under different issuers remains distinct; user A cannot list or
-operate user B's ungranted targets; legacy provider tests continue passing.
+operate user B's ungranted targets; legacy provider tests continue passing. A
+single container starts with SQLite and no database service. An administrator's
+chosen volume/path retains enrollment and revocation across container replacement;
+concurrent challenge redemption creates at most one grant. Unsupported or
+inaccessible storage fails explicitly. Every added adapter passes the same
+security-state transaction tests.
 
 ## Phase 2 — Reference integration: opensource-server and nginx
 
@@ -235,6 +260,14 @@ blocks new work; refresh or reconnection cannot enlarge it.
 
 ## Phase 7 — Replication, recovery and deployment
 
+- [ ] Add and validate the optional PostgreSQL adapter through the database
+  interface, including migrations, rollback behavior and adapter conformance
+  tests. Document connection configuration, explicit data migration from SQLite
+  and a tested backup/restore procedure for each supported backend.
+- [ ] Keep SQLite mode single-replica and reject unsupported replica topology.
+  Gate multi-replica mode on a supported shared-authority backend and live-channel
+  routing. Do not use independent SQLite files or network-mounted WAL as a
+  substitute for that shared authority.
 - [ ] Add shared connection ownership/routing with expiring replica presence and
   generation checks. Route calls to the replica owning the channel and support
   rolling drain/reconnect without replaying uncertain actions.
@@ -248,7 +281,11 @@ blocks new work; refresh or reconnection cannot enlarge it.
   Redact credentials and control access/retention for arbitrary tool content;
   existing observability can contain full arguments and needs an explicit policy.
 - [ ] Package migrations, secrets, backups, trust-key rotation and restore drills.
-  Document drain, upgrade, rollback compatibility and incident revocation.
+  Provide a minimal single-container profile with SQLite and a persistent data
+  directory; external database and observability services remain optional.
+  Verify volume ownership and include SQLite journal/WAL files in consistent
+  backup handling. Document drain, upgrade, rollback compatibility and incident
+  revocation for each supported storage mode.
 - [ ] Deploy a staging installation, then a limited pilot on an operator-selected
   production origin. Test another installation separately, including cross-origin
   assertion/token rejection. Audit actual nginx configuration before widening access.
@@ -256,19 +293,22 @@ blocks new work; refresh or reconnection cannot enlarge it.
   existing Compose/admin/observability flows where compatible; do not perform a
   fleet-wide credential or viewer migration implicitly.
 
-**Acceptance:** a connected device remains usable through a replica rollout;
-revocation reaches all live routes within the documented bound; restart or
-restore cannot resurrect revoked authority or stale fencing; independent
+**Acceptance:** the default SQLite profile needs no database service and retains
+security state after restart/restore. Unsupported SQLite replication is rejected.
+With a validated shared backend, a connected device remains usable through a
+replica rollout; revocation reaches all live routes within the documented bound;
+restart or restore cannot resurrect revoked authority or stale fencing; independent
 installations cannot use each other's credentials. Operators can restore the
 registry and reconcile jobs before accepting new control work.
 
 ## First pilot and review gates
 
-The first usable pilot contains one installation and replica, persistent state,
-nginx browser identity, WebAuthn enrollment/access approval, one outbound Linux
-connector, a scoped agent, one desktop lease and durable operation receipts. It
-uses test accounts and a disposable desktop. Public device control waits for all
-of those gates, including machine-route nginx integration.
+The first usable pilot contains one installation and replica, SQLite on a
+persistent volume with no database service, nginx browser identity, WebAuthn
+enrollment/access approval, one outbound Linux connector, a scoped agent, one
+desktop lease and durable operation receipts. It uses test accounts and a
+disposable desktop. Public device control waits for all of those gates, including
+machine-route nginx integration.
 
 Add a second agent to demonstrate contention, then a laptop/Windows session and a
 second installation. Application/equipment adapters, mobile automation and model

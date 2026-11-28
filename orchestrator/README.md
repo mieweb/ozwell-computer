@@ -52,7 +52,7 @@ flowchart TB
     agents["Agents and MCP clients"] --> edge
     edge["Reverse proxy: TLS and route-specific authentication"] --> orch
     orch["Orchestrator: identity, grants, discovery, routing, runs"] --> db
-    db[("Durable registry, credentials, grants, operations and audit")]
+    db[("Database layer: SQLite by default; optional backend adapters")]
     connector["Device connector: machine identity and local policy"] -->|"Outbound authenticated channel"| edge
     connector --> workers["Workers in authorized OS sessions"]
     workers --> desktop["Desktop backend: X11, Cua or open-computer-use"]
@@ -260,6 +260,41 @@ iPhone and iPad can act as console, viewing and approval clients. Controlled
 capabilities depend on supported app integrations and platform restrictions.
 Registration does not imply unrestricted background control of other iOS apps.
 
+## Database storage
+
+The orchestrator uses a database layer with SQLite as the default backend. A local
+installation runs in one application container with a persistent data directory;
+it requires no separate database service. Administrators choose the database
+location or a supported alternative backend through `DATABASE_URL`.
+
+| Configuration | Database location |
+|---|---|
+| Default | `sqlite:///var/lib/ozwell-orchestrator/orchestrator.sqlite` |
+| Custom SQLite directory | `sqlite:///data/ozwell/orchestrator.sqlite` |
+| Optional PostgreSQL adapter | `postgresql://<user>:<password>@<host>:5432/<database>` |
+
+For SQLite, mount the database's parent directory as a persistent volume or bind
+mount writable by the service account. This keeps the database and its journal/WAL
+files together across container replacement. The same configuration accepts an
+administrator-selected absolute path for a non-container installation. An
+unwritable or unavailable location fails startup rather than falling back to
+ephemeral storage.
+
+Repositories, transactions and migrations sit behind the database interface.
+Authentication, grants, coordination and run tracking use that interface rather
+than database-specific queries. Additional engines require a supported adapter
+and the same transaction/concurrency contract tests; a different URL alone does
+not make an arbitrary database compatible. Changing backends uses an explicit
+data migration, preserving identities, revocations and operation history.
+
+SQLite mode supports one orchestrator replica serving multiple users, agents and
+devices. Multi-replica deployments use a supported shared backend, such as the
+PostgreSQL adapter, together with shared connection routing. Independent SQLite
+files and a network-mounted SQLite/WAL file are not a replication strategy.
+Backups use an adapter-supported consistent snapshot; copying only a live SQLite
+database file can omit journaled state. See [SQLite's deployment guidance](https://www.sqlite.org/whentouse.html),
+[WAL constraints](https://www.sqlite.org/wal.html) and [backup support](https://www.sqlite.org/backup.html).
+
 ## Deployment and operations
 
 Each installation configures a fixed public origin, identity issuer, trusted
@@ -271,9 +306,9 @@ in URLs. Internal listeners are inaccessible from the public internet.
 Durable state includes enrollment and key history, WebAuthn public credentials,
 approval challenges, grants/revocations, runs, operations and audit events. Device
 private keys remain local. Short-lived channel presence and routing identify the
-replica holding each connection. Replicas share durable authority and route work
-to that replica; a reconnect advances the connection generation and drains or
-reconciles outstanding work.
+process holding each connection. In supported multi-replica deployments, replicas
+share durable authority and route work to that process. A reconnect advances the
+connection generation and drains or reconciles outstanding work.
 
 Channels use bounded queues, backpressure, request IDs, deadlines, cancellation,
 heartbeats and explicit execution receipts. Authorization is rechecked before
