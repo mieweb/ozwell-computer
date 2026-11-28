@@ -11,16 +11,12 @@ work through that connection. Resource leases coordinate agents and local users.
 
 ## Self-hosted installations
 
-An installation runs behind an authenticating nginx reverse proxy on a server
-with a public HTTPS address. It uses the server's existing identity management
-for sign-in and adds device enrollment, WebAuthn approval, delegated permissions
-and coordination.
-
-| Installation | Public origin | WebAuthn relying-party ID |
-|---|---|---|
-| MIE | `https://ozwell.os.mieweb.org` | `ozwell.os.mieweb.org` |
-| BioNanomics | `https://ozwell.os.bionanomics.com` | `ozwell.os.bionanomics.com` |
-| Another server | `https://ozwell.example.org` | `ozwell.example.org` |
+An installation runs behind an authenticating reverse proxy on a server with a
+public HTTPS address. It uses the operator's existing identity management for
+sign-in and adds device enrollment, WebAuthn approval, delegated permissions and
+coordination. The public origin and identity integration are deployment settings.
+For example, `https://ozwell.example.org` uses the WebAuthn relying-party ID
+`ozwell.example.org`.
 
 Each installation has its own issuer, database, signing keys, enrolled devices,
 WebAuthn credentials and grants. DNS names are normalized to lowercase. Matching
@@ -54,7 +50,7 @@ revoked enrollment.
 flowchart TB
     human["People: console and approvals"] --> edge
     agents["Agents and MCP clients"] --> edge
-    edge["nginx: TLS and route-specific authentication"] --> orch
+    edge["Reverse proxy: TLS and route-specific authentication"] --> orch
     orch["Orchestrator: identity, grants, discovery, routing, runs"] --> db
     db[("Durable registry, credentials, grants, operations and audit")]
     connector["Device connector: machine identity and local policy"] -->|"Outbound authenticated channel"| edge
@@ -75,12 +71,17 @@ Docker and opensource-server providers. Registered physical devices and managed
 computers have separate lifecycles: disconnecting a laptop does not delete it,
 and registering a microscope PC does not make it eligible for container teardown.
 
-## Existing nginx identity
+## Identity integration
 
-The opensource-server deployment authenticates protected HTTP services with
-nginx `auth_request` and oauth2-proxy. The service's **Require auth** setting and
-the external domain's oauth2-proxy URL establish the browser sign-in boundary.
-The orchestrator consumes the documented backend headers:
+The orchestrator accepts identity from a configured trusted proxy. Each
+integration defines its verified subject, issuer, group mapping and route policy.
+
+### Reference integration: opensource-server and nginx
+
+The opensource-server integration authenticates protected HTTP services with nginx
+`auth_request` and oauth2-proxy. The service's **Require auth** setting and the
+external domain's oauth2-proxy URL establish the browser sign-in boundary. In this
+integration, the orchestrator consumes the documented backend headers:
 
 | Header | Orchestrator use |
 |---|---|
@@ -105,7 +106,7 @@ logged nor forwarded to device connectors.
 
 | Route | Authentication |
 |---|---|
-| Console, `/api/v1/console/*`, `/api/v1/webauthn/*`, `/api/v1/approvals/*`, `/oauth/authorize` | Existing nginx login; browser mutations also require CSRF protection |
+| Console, `/api/v1/console/*`, `/api/v1/webauthn/*`, `/api/v1/approvals/*`, `/oauth/authorize` | Configured proxy login; browser mutations also require CSRF protection |
 | `/mcp` | Installation-issued, audience-checked agent credential plus applicable device grant |
 | `/oauth/token`, `/oauth/revoke` | OAuth protocol credentials and validation; no browser-login redirect |
 | `/device/v1/enroll` | Single-use enrollment credential and connector key proof |
@@ -168,15 +169,15 @@ Challenge consumption and grant creation are atomic. Changing any approved field
 requires a new approval. The authenticator's standard prompt is not treated as a
 trusted display of the application-specific request details.
 
-Relying-party IDs use each installation's exact hostname. MIE and BioNanomics
-maintain separate registrations; neither accepts assertions issued for the other.
+Relying-party IDs use each installation's exact hostname. Independent
+installations maintain separate registrations and reject each other's assertions.
 Adding a credential, replacing a device key and recovery are explicit audited
 procedures. Recovery does not silently remove step-up or expand access.
 
 ## Grants and agent access
 
 Remote MCP clients use the MCP HTTP OAuth flow, with resource discovery and PKCE
-for applicable clients. Browser authorization passes through nginx sign-in and
+for applicable clients. Browser authorization passes through proxy sign-in and
 WebAuthn approval. The agent receives a scoped credential, never the person's
 passkey or the connector's machine key. Device authorization flow is optional for
 clients that support it; it is not assumed for all MCP clients.

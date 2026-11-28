@@ -6,11 +6,10 @@ Implement the product contract in [README.md](README.md): a self-hosted control
 plane for authenticated people and agents, outbound device connections, WebAuthn
 approval for individual devices and enforced resource coordination.
 
-Deploy independently at `https://ozwell.os.mieweb.org`,
-`https://ozwell.os.bionanomics.com` and other servers with public HTTPS addresses
-and existing identity management. Preserve the current managed Linux-computer
-service throughout the transition. This change supplies documentation only;
-unchecked items below are not implemented by this commit.
+Support independent installations on operator-selected servers with public HTTPS
+addresses and existing identity management. Preserve the current managed
+Linux-computer service throughout the transition. This change supplies
+documentation only; unchecked items below are not implemented by this commit.
 
 ## Starting point
 
@@ -77,10 +76,12 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 the same subject under different issuers remains distinct; user A cannot list or
 operate user B's ungranted targets; legacy provider tests continue passing.
 
-## Phase 2 — opensource-server nginx integration
+## Phase 2 — Reference integration: opensource-server and nginx
 
-Coordinate the following changes in `mieweb/opensource-server` before deploying
-device mode. The source contract was inspected at commit
+For deployments using opensource-server, coordinate the following integration
+changes in `mieweb/opensource-server` before enabling device mode. Other proxy
+integrations must satisfy the same identity and route-authentication contract.
+The reference source was inspected at commit
 `9356491825733fe118c67e0294b78eb289c44f53`; recheck deployed versions during rollout.
 
 - [ ] Keep browser console/approval routes behind existing oauth2-proxy login.
@@ -111,9 +112,9 @@ are reproducible and covered by upstream template tests.
 
 ## Phase 3 — WebAuthn and device-bound access approval
 
-- [ ] Configure fixed HTTPS origins and exact-host RP IDs for MIE, BioNanomics and
-  arbitrary self-hosted installations. Maintain separate credential stores and
-  opaque user handles; reject a credential or assertion from another realm.
+- [ ] Configure fixed HTTPS origins and exact-host RP IDs per installation.
+  Maintain separate credential stores and opaque user handles; reject a credential
+  or assertion from another realm.
 - [ ] Implement registration with recent upstream reauthentication, single-use
   challenges and required user verification. Support a backup authenticator;
   document registration, deletion and lost-credential recovery. Recovery revokes
@@ -248,9 +249,9 @@ blocks new work; refresh or reconnection cannot enlarge it.
   existing observability can contain full arguments and needs an explicit policy.
 - [ ] Package migrations, secrets, backups, trust-key rotation and restore drills.
   Document drain, upgrade, rollback compatibility and incident revocation.
-- [ ] Deploy a staging installation, then a limited pilot on one named production
-  origin. Test the second installation separately, including cross-origin/token
-  rejection. Audit actual nginx configuration before widening access.
+- [ ] Deploy a staging installation, then a limited pilot on an operator-selected
+  production origin. Test another installation separately, including cross-origin
+  assertion/token rejection. Audit actual nginx configuration before widening access.
 - [ ] Keep legacy PSK/provider mode isolated and opt-in during migration. Reuse
   existing Compose/admin/observability flows where compatible; do not perform a
   fleet-wide credential or viewer migration implicitly.
@@ -273,6 +274,23 @@ Add a second agent to demonstrate contention, then a laptop/Windows session and 
 second installation. Application/equipment adapters, mobile automation and model
 workflow sophistication follow the same contracts rather than expanding the
 initial transport milestone.
+
+### Example pilot deployments
+
+These operator-specific examples exercise the deployment contract. Their domains
+and identity providers are deployment choices; the library's configuration and
+acceptance criteria apply to any installation.
+
+| Example | Public origin | WebAuthn relying-party ID |
+|---|---|---|
+| MIE | `https://ozwell.os.mieweb.org` | `ozwell.os.mieweb.org` |
+| BioNanomics | `https://ozwell.os.bionanomics.org` | `ozwell.os.bionanomics.org` |
+
+Run the pilots independently with separate issuers, keys, credentials and grants.
+Use them to validate the nginx reference integration and cross-installation
+isolation, without making either domain a default or prerequisite.
+
+### Repository checks
 
 The repository checks remain required for implementation prompts:
 
