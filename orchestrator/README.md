@@ -1,559 +1,303 @@
-# ozwell-computer-orchestrator
+# Ozwell Orchestrator
 
-One MCP endpoint for a whole Ozwell workspace that gives every user their own
-ozwell-computers. It creates, lists and destroys computers through a pluggable
-provider, and proxies every ozwell-computer tool with an extra `instance_id` argument.
+Ozwell Orchestrator connects people and agents to their computers, applications
+and shared equipment through one authenticated endpoint. Devices connect outward
+to a self-hosted server; authorized clients discover their capabilities and run
+work through that connection. Resource leases coordinate agents and local users.
 
-## How it works
+> This README is the target product contract, written as if the system exists.
+> [plan.md](plan.md) identifies the implementation work. For the currently runnable
+> container orchestrator, use [OPERATIONS.md](OPERATIONS.md).
 
-- **Stateless.** Every MCP request is handled independently. Who owns which computer,
-  their metadata, URLs and access token all live in the provider (for Docker: container
-  labels and env), so restarting or replicating the orchestrator loses nothing.
-- **Per user.** Ozwell calls with one workspace-wide configuration, plus
-  `X-Ozwell-User-Id` (required), `X-Ozwell-User-Email` and `X-Ozwell-User-Name`. Every
-  tool is scoped to that user id: other users' computers are reported as not found.
-  These headers are only trusted on requests carrying the pre-shared key. On the
-  computer, the agent's cursor and roster entry are labelled with the optional
-  `X-Ozwell-Agent-Name` header, or `agent`; never with the user's name.
-- **Tools.**
-  - Management: `list_computers`, `create_computer`, `get_computer`, `start_computer`
-    and `destroy_computer`. `create_computer` takes an optional `display_name`. It,
-    `get_computer` and `start_computer` wait up to about 40 s for the computer to start, then return
-    `ready: false` if it is still starting (under the 60 s MCP client limit); the agent
-    calls `get_computer` again. They return `instance_id`, `status`, `stopped` and
-    `viewer_url`, which embeds the computer's token for the user to open.
-  - Quota: with `ORCHESTRATOR_MAX_INSTANCES` set, `create_computer` fails with
-    `quota_exceeded` once the user has that many computers (counted from the provider,
-    whatever their status). The error lists them and tells the agent to reuse one, or to
-    `destroy_computer` one only after the user explicitly agrees.
-  - Stopped computers: a platform may stop idle computers. `list_computers` reports
-    `stopped: true` for them, and tools called on them fail with `computer_stopped`,
-    telling the agent to call `start_computer`. When a call gets a 503 (from a proxy) or
-    a refused connection, the orchestrator asks the provider whether the computer is
-    stopped; if the provider says it is running, the original error is returned.
-  - Proxied: every tool in `../docs/mcp-tools.json` with `instance_id` added. That
-    catalog is generated from the computer (`npm run mcp-tools` at the repo root), so
-    the orchestrator knows the tools without a running instance.
+## Self-hosted installations
 
-## Computer lifecycle
+An installation runs behind an authenticating nginx reverse proxy on a server
+with a public HTTPS address. It uses the server's existing identity management
+for sign-in and adds device enrollment, WebAuthn approval, delegated permissions
+and coordination.
 
-As the agent sees it. The orchestrator stores none of this: readiness is worked out on
-each call from the provider's status and the computer's `GET /health` (204 once its X
-display is connected).
-
-```mermaid
-stateDiagram-v2
-    [*] --> Starting: create_computer
-    Starting --> Starting: get_computer, ready false
-    Starting --> Ready: GET /health returns 204
-    Starting --> Stopped: status failed, exited, dead, missing or offline
-    Ready --> Ready: proxied tool calls
-    Ready --> Stopped: container stops
-    Stopped --> Starting: start_computer
-    Starting --> [*]: destroy_computer
-    Ready --> [*]: destroy_computer
-    Stopped --> [*]: destroy_computer
-```
-
-Every request is a stateless `POST /mcp` with Ozwell's headers. The orchestrator checks
-them before any tool runs:
-
-```mermaid
-sequenceDiagram
-    participant C as MCP client (Ozwell)
-    participant O as Orchestrator
-    C->>O: POST /mcp<br/>Authorization: Bearer psk, X-Ozwell-User-Id/-Email/-Name
-    alt PSK missing or wrong
-        O-->>C: 401 unauthenticated
-    else no X-Ozwell-User-Id
-        O-->>C: 400 invalid_request
-    else
-        O->>O: fresh MCP server for this user (no session)
-        O-->>C: SSE response: tools/list or tools/call result
-    end
-```
-
-### create_computer and get_computer
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as MCP client
-    participant O as Orchestrator
-    participant P as Provider
-    participant I as ozwell-computer
-    C->>O: tools/call create_computer (display_name)
-    O->>P: create(owner = user, displayName)
-    P-->>O: Computer: id, status, internalUrl, externalUrl, token
-    loop every 1.5 s until ready, a dead status, or 40 s
-        O->>P: get(id)
-        P-->>O: Computer (URLs may only appear while it starts)
-        O->>I: GET internalUrl/health
-        I-->>O: 204 when ready, otherwise 503 or unreachable
-    end
-    O-->>C: instance_id, display_name, status, created_at, viewer_url, ready
-    opt ready is false
-        C->>O: tools/call get_computer (instance_id)
-        O->>P: get(instance_id)
-        alt missing, or owned by another user
-            O-->>C: error target_unavailable
-        else
-            O->>O: same 40 s wait loop
-            O-->>C: same fields as create_computer
-        end
-    end
-```
-
-`viewer_url` is `externalUrl/?token=...`: the user opens it to watch or take over.
-
-### list_computers
-
-```mermaid
-sequenceDiagram
-    participant C as MCP client
-    participant O as Orchestrator
-    participant P as Provider
-    C->>O: tools/call list_computers
-    O->>P: list(user id)
-    P-->>O: that user's computers
-    O-->>C: computers: instance_id, display_name, status, created_at, viewer_url
-```
-
-No readiness check: `status` is the provider's own.
-
-### Proxied tool calls
-
-Any tool from `docs/mcp-tools.json` (`screenshot`, `click`, `run_command`, ...):
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as MCP client
-    participant O as Orchestrator
-    participant P as Provider
-    participant I as ozwell-computer
-    C->>O: tools/call screenshot (instance_id, args)
-    O->>P: get(instance_id)
-    P-->>O: Computer
-    alt missing, or owned by another user
-        O-->>C: error target_unavailable
-    else no internalUrl or token yet
-        O-->>C: error target_unavailable (not reachable)
-    else
-        opt no cached session for this computer and user
-            O->>I: POST /mcp initialize (Bearer instance token)
-            I-->>O: Mcp-Session-Id
-            O->>I: POST /mcp notifications/initialized
-        end
-        O->>I: POST /mcp tools/call screenshot (args without instance_id)
-        opt HTTP 400 or 404: session lost (computer restarted)
-            O->>I: initialize again, then retry tools/call once
-        end
-        I-->>O: CallToolResult
-        O-->>C: CallToolResult, unchanged
-    end
-    Note over O,I: Sessions idle for 5 min are closed with DELETE /mcp.
-```
-
-The session's client name is the user's name, so the agent appears under it in the
-viewer.
-
-Each proxied call has an 11-minute HTTP timeout; that is not a command limit.
-`run_command` waits at most 50 s (`wait_ms`, default 25 s), then returns the still-running
-job, which the agent follows with `command_output`. The command itself may run for up
-to 24 hours (`timeout_ms`, default 1 hour).
-
-### destroy_computer
-
-```mermaid
-sequenceDiagram
-    participant C as MCP client
-    participant O as Orchestrator
-    participant P as Provider
-    C->>O: tools/call destroy_computer (instance_id)
-    O->>P: get(instance_id)
-    alt missing, or owned by another user
-        O-->>C: error target_unavailable
-    else
-        O->>P: destroy(id)
-        P-->>O: done (the computer and its storage are gone)
-        O-->>C: ok true, instance_id
-    end
-```
-
-## Run
-
-```bash
-npm ci
-cp .env.example .env   # then edit
-npm start
-```
-
-`npm start` reads `orchestrator/.env` if it exists (git-ignored). Variables already set in
-the environment take precedence.
-
-| Variable | Default | |
+| Installation | Public origin | WebAuthn relying-party ID |
 |---|---|---|
-| `PROVIDER_URI` | (required) | provider and its settings; the scheme selects the provider |
-| `ORCHESTRATOR_TOKEN` | (required) | pre-shared key; Ozwell sends `Authorization: Bearer <psk>` |
-| `ORCHESTRATOR_AUTH_DISABLED` | `false` | development only: no PSK, so any caller can claim any user |
-| `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT` | `127.0.0.1` / `8090` | listen address |
-| `TOOL_CATALOG` | `../docs/mcp-tools.json` | proxied tool definitions |
-| `ORCHESTRATOR_MAX_INSTANCES` | unlimited | computers each user may have |
-| `COMPUTER_FRAME_ANCESTORS` | none | origins (e.g. `https://app.ozwell.ai`) allowed to embed the viewer in an iframe; passed to computers when they are created as `OZWELL_COMPUTER_FRAME_ANCESTORS`, so existing computers keep their value |
-| `LOG_LEVEL` | `info` | |
-| `ORCHESTRATOR_INTERNAL_HOST` / `ORCHESTRATOR_INTERNAL_PORT` | `127.0.0.1` / off | internal listener for vmagent: `/metrics`, `/sd`, `/instances/:id/metrics`. Never public |
-| `ORCHESTRATOR_INTERNAL_TOKEN` | none | bearer token the internal listener requires; required unless it's on loopback |
-| `ORCHESTRATOR_SD_ADDRESS` | the internal host:port | address vmagent uses to reach the internal listener |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `_LOGS_ENDPOINT` | off | OTLP (HTTP, protobuf) export of traces and the orchestrator's logs |
-| `ORCHESTRATOR_LOG_SHIP_URL` | off | VictoriaLogs `…/insert/journald/upload`: pull every computer's journal there |
-| `ORCHESTRATOR_TRACE_SHIP_URL` | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | VictoriaTraces `…/insert/opentelemetry/v1/traces`: pull every computer's spans (`GET /api/v1/traces`) there, tagged `ozwell.instance_id`; `off` disables it |
-| `ORCHESTRATOR_LOG_POLL_MS` / `ORCHESTRATOR_OP_TIMEOUT_MS` | `5000` / `600000` | log pull interval; operation timing timeout |
+| MIE | `https://ozwell.os.mieweb.org` | `ozwell.os.mieweb.org` |
+| BioNanomics | `https://ozwell.os.bionanomics.com` | `ozwell.os.bionanomics.com` |
+| Another server | `https://ozwell.example.org` | `ozwell.example.org` |
 
-Configure Ozwell's workspace MCP server as `http(s)://<orchestrator>/mcp` (Streamable
-HTTP) with the header `Authorization: Bearer <psk>`. Put TLS in front of it.
+Each installation has its own issuer, database, signing keys, enrolled devices,
+WebAuthn credentials and grants. DNS names are normalized to lowercase. Matching
+email addresses do not merge accounts or confer access across installations.
+Federation and cross-origin passkey sharing are off by default.
 
-### With Docker Compose (orchestrator + metrics, logs, traces, Grafana, grafana-mcp)
+## Connect and work
 
-Rollout on the orchestrator host:
+1. Open the installation's console and sign in through its existing identity
+   provider. Register a passkey or security key for device-access approval.
+2. Choose **Add device**. A local connector creates its machine key, then presents
+   a short-lived pairing request. Confirm the device and key fingerprint in the
+   console and approve enrollment with WebAuthn. The connector proves possession
+   of that key before registration completes.
+3. The connector maintains an outbound encrypted connection. Its inventory lists
+   authorized OS sessions, applications, resources and supported operations.
+   An offline device remains registered and is shown as unavailable.
+4. Connect an MCP client or agent. Review its requested device, session,
+   capabilities and duration, then approve the grant with WebAuthn.
+5. Reserve the resources needed for a task and start work. Watch progress, take
+   over locally, cancel a run or revoke its grant from the console.
 
-1. `cd orchestrator && sudo install -m 600 -o $USER /etc/default/ozwell-computer-orchestrator .env`
-   (or `cp .env.example .env` on a new host).
-2. Add to `.env` (generate each with `openssl rand -base64 32`):
-   `ORCHESTRATOR_INTERNAL_TOKEN=…`, `GF_SECURITY_ADMIN_PASSWORD=…` and
-   `MCP_GRAFANA_SERVER_TOKEN=…`.
-3. `sudo systemctl disable --now ozwell-computer-orchestrator`
-4. `docker compose up -d --build`, then `deploy/smoke.sh`.
-5. Reverse proxy: the orchestrator is on `127.0.0.1:8090` (`ORCHESTRATOR_PUBLISH_PORT`). Add Grafana at
-   `127.0.0.1:3000` and set `GF_SERVER_ROOT_URL` in `.env` to its public URL. If
-   grafana-mcp should be reachable from other machines, add it at `127.0.0.1:8000` and set
-   `GRAFANA_MCP_ALLOWED_HOSTS` to its public hostname (see "LLM access for root-cause
-   analysis").
+Approval authorizes a bounded period of work; it does not prompt for a passkey
+on every click or heartbeat. Reconnection authenticates the connector's machine
+key and rechecks existing authority. It cannot extend a grant or restore a
+revoked enrollment.
 
-Rollback: `docker compose down && sudo systemctl enable --now ozwell-computer-orchestrator`.
+## Architecture
 
-An existing stack needs `MCP_GRAFANA_SERVER_TOKEN` in `.env` before its next `git pull`
-and `docker compose up` (or `docker rollout`): compose refuses to start without it.
+```mermaid
+flowchart TB
+    human["People: console and approvals"] --> edge
+    agents["Agents and MCP clients"] --> edge
+    edge["nginx: TLS and route-specific authentication"] --> orch
+    orch["Orchestrator: identity, grants, discovery, routing, runs"] --> db
+    db[("Durable registry, credentials, grants, operations and audit")]
+    connector["Device connector: machine identity and local policy"] -->|"Outbound authenticated channel"| edge
+    connector --> workers["Workers in authorized OS sessions"]
+    workers --> desktop["Desktop backend: X11, Cua or open-computer-use"]
+    workers --> adapters["Application and equipment adapters"]
+    desktop --> resources["Local applications and shared resources"]
+    adapters --> resources
+```
 
-#### Alerts
+The channel carries requests, results and events in both directions. Devices need
+no public inbound control port. A connector authenticates its installation as well
+as proving its own identity. It supervises session workers and enforces grants
+and leases immediately before execution.
 
-Grafana Alerting evaluates the rules in `deploy/grafana/provisioning/alerting/` and
-emails them: `rules.yml` (the rules, with `severity` `critical` or `warning`),
-`contact-points.yml` (email), `policies.yml` (one email per alert name and provider, not
-one per computer) and `templates.yml` (the email, with a link to the Instance
-drill-down dashboard). They are read-only in the UI; change them in the repo. Emails
-carry computer ids, never owner emails or tool arguments.
+The orchestrator also manages provisioned Linux computers through the existing
+Docker and opensource-server providers. Registered physical devices and managed
+computers have separate lifecycles: disconnecting a laptop does not delete it,
+and registering a microscope PC does not make it eligible for container teardown.
 
-What each alert means, its threshold and what to check first:
-[docs/alerts.md](../docs/alerts.md). Update it with `rules.yml` (a test checks every rule
-is listed).
+## Existing nginx identity
 
-Set in `.env` (nothing secret is committed):
+The opensource-server deployment authenticates protected HTTP services with
+nginx `auth_request` and oauth2-proxy. The service's **Require auth** setting and
+the external domain's oauth2-proxy URL establish the browser sign-in boundary.
+The orchestrator consumes the documented backend headers:
 
-| Variable | |
+| Header | Orchestrator use |
 |---|---|
-| `ALERT_EMAIL_TO` | recipients, `;`-separated |
-| `GF_SMTP_ENABLED` | `true` to send email |
-| `GF_SMTP_HOST` | `host:port`, e.g. `smtp.example.com:587` |
-| `GF_SMTP_USER` / `GF_SMTP_PASSWORD` | SMTP login, if any |
-| `GF_SMTP_FROM_ADDRESS` / `GF_SMTP_FROM_NAME` | sender |
-| `GF_SMTP_STARTTLS_POLICY` | `OpportunisticStartTLS` (default), `MandatoryStartTLS` or `NoStartTLS` |
-| `GF_SERVER_ROOT_URL` | Grafana's public URL: the links in emails use it |
+| `X-User` | Opaque subject, namespaced by the configured identity issuer |
+| `X-Preferred-Username` | Display name |
+| `X-Email` | Display/contact metadata |
+| `X-Groups` | Group membership mapped through explicit installation policies |
+| `X-Access-Token` | Optional upstream credential; unnecessary for basic identity |
 
-Unlike dashboards, alerting files are only read when Grafana starts: after changing them
-or these variables, run `docker compose up -d grafana` (`.env` changes) or
-`docker compose restart grafana` (file changes). Alert state survives restarts (it is in
-the `grafana` volume). To check the email settings, use **Test** on the `ozwell-email`
-contact point (Alerting → Contact points).
+The proxy overwrites identity headers after successful authentication. Its
+upstream connection is private and restricted to the trusted proxy; clients
+cannot reach the application port directly. The orchestrator ignores
+client-supplied `X-Ozwell-User-*` headers in this mode. Identity is keyed by
+configured issuer plus subject, never by email or a display name. The deployed
+oauth2-proxy user-claim configuration must supply the documented stable subject.
 
-Not covered: if Grafana or the host stops, alerts stop silently, and nothing checks the
-orchestrator's public URL from outside.
+The browser obtains display information through the console API. Browser-provided
+userinfo is not an authorization assertion. Upstream access tokens are neither
+logged nor forwarded to device connectors.
 
-#### LLM access for root-cause analysis
+### Browser, agent and device routes
 
-`grafana-mcp` ([grafana/mcp-grafana](https://github.com/grafana/mcp-grafana), pinned)
-gives an MCP client (Claude Code, OpenCode, VS Code, ...) read-only access to the
-metrics, logs and traces through Grafana, to investigate incidents.
+| Route | Authentication |
+|---|---|
+| Console, `/api/v1/console/*`, `/api/v1/webauthn/*`, `/api/v1/approvals/*`, `/oauth/authorize` | Existing nginx login; browser mutations also require CSRF protection |
+| `/mcp` | Installation-issued, audience-checked agent credential plus applicable device grant |
+| `/oauth/token`, `/oauth/revoke` | OAuth protocol credentials and validation; no browser-login redirect |
+| `/device/v1/enroll` | Single-use enrollment credential and connector key proof |
+| `/device/v1/connect` | Enrolled connector key proof and current registration status |
+| `/.well-known/*`, `/health` | Public protocol metadata or minimal health only |
+| Internal metrics, administration and replica routing | Private authenticated service access |
 
-- **Endpoint:** `http://127.0.0.1:8000/mcp` (Streamable HTTP). Like Grafana, it
-  publishes its own port (`GRAFANA_MCP_BIND`, `GRAFANA_MCP_PORT`), and is never on the
-  computers network. From another machine, tunnel it (`ssh -L 8000:127.0.0.1:8000
-  <host>`) or route a hostname to it in the external reverse proxy, with TLS.
-- **Host check:** grafana-mcp answers only requests whose `Host` is
-  `localhost`/`127.0.0.1`/`[::1]` with the published port, or one of
-  `GRAFANA_MCP_ALLOWED_HOSTS` (comma-separated; set it to the reverse proxy's hostname,
-  e.g. `grafana-mcp.example.com`). Anything else gets 403 `host not allowed`. A tunnel
-  must use the same local port.
-- **Caller token:** clients send `Authorization: Bearer <MCP_GRAFANA_SERVER_TOKEN>` (from
-  `.env`). It only opens grafana-mcp; it is not a Grafana credential.
-- **Grafana credential:** one Viewer service account, `mcp`, shared by every caller. The
-  one-shot `grafana-mcp-token` service (`deploy/grafana-mcp/bootstrap-token.ts`) runs on
-  every `docker compose up`: it creates the account or resets its role to Viewer, writes
-  a new token to the `grafana-mcp-token` volume, which grafana-mcp re-reads on every
-  request, then revokes the older tokens. Nothing is set by hand. If it fails (see
-  `docker compose logs grafana-mcp-token`), grafana-mcp doesn't start. Grafana applies
-  `GF_SECURITY_ADMIN_PASSWORD` only on its first start: after changing it, also run
-  `docker compose exec grafana grafana cli admin reset-admin-password '<new>'`.
-- **Read-only:** `--disable-write` (no create, update or delete tools), `--disable-api`
-  (no raw Grafana API passthrough), only the tool categories RCA needs, and a Viewer
-  token, so Grafana refuses writes anyway. Choosing another Grafana (`X-Grafana-URL`) is
-  off; a caller can still send its own `X-Grafana-Service-Account-Token`, which only
-  gives it what that token already allows.
-- **Data:** metrics through VictoriaMetrics, logs through VictoriaLogs (LogsQL, with the
-  Loki tools), traces through `VictoriaTraces (Tempo)`, a Tempo datasource on
-  VictoriaTraces' Tempo-compatible API (experimental there; the dashboards keep the
-  Jaeger one).
-- **RCA guide:** [`deploy/grafana-mcp/rca-guide.md`](deploy/grafana-mcp/rca-guide.md)
-  explains our data (metric names, log fields, span names, a recipe and pitfalls). Every
-  client gets it in the server instructions (`--instructions-append`); it can also be
-  loaded as a prompt or skill. Restart grafana-mcp after changing it
-  (`docker compose up -d --force-recreate grafana-mcp`).
-- **Privacy:** whatever the tools read goes to the LLM provider behind the client: full
-  tool arguments, user emails, computers' journals. Only use models covered by an
-  appropriate agreement (or self-hosted). grafana-mcp logs at `info`; don't raise it to
-  `debug`, which logs Grafana responses.
+Machine routes have their own authentication at the orchestrator and return
+protocol errors instead of HTML sign-in redirects. Exempting them from browser
+login does not make them anonymous. They do not accept forged proxy identity
+headers or a manager API key as an implicit device grant.
 
-Connect a client, e.g. Claude Code. The token is read from the running container, so it
-is exactly what Compose resolved from `.env` (quotes and all):
+**Upstream integration boundary:** the current opensource-server template applies
+authentication service-wide and redirects unauthenticated requests to sign-in.
+Its existing Require-auth checkbox alone cannot implement the route table above.
+Path-specific nginx rules or a separately authenticated machine-channel hostname
+are part of the deployment work in [plan.md](plan.md).
 
-```bash
-token=$(cd orchestrator && docker compose exec -T grafana-mcp printenv MCP_GRAFANA_SERVER_TOKEN)
-claude mcp add --transport http ozwell-grafana http://127.0.0.1:8000/mcp \
-  --header "Authorization: Bearer $token"
-```
+The existing proxy supports WebSocket upgrades and unbuffered streaming, with a
+60-second idle timeout. Connectors send heartbeats below that timeout or use an
+explicit timeout override. Proxy authentication caching and an authenticated
+WebSocket handshake do not establish continuing grant validity: the application
+checks revocation and authorization throughout the channel's lifetime.
 
-or any client's JSON configuration:
+## WebAuthn approval for individual devices
 
-```json
-{ "mcpServers": { "ozwell-grafana": { "type": "http", "url": "http://127.0.0.1:8000/mcp",
-  "headers": { "Authorization": "Bearer <MCP_GRAFANA_SERVER_TOKEN>" } } } }
-```
+Existing server login establishes the person. A fresh WebAuthn ceremony approves
+enrollment or a specific device-access grant. This step-up remains required even
+when the identity provider already performs MFA. Its relationship to an
+independent first factor is an installation policy; the WebAuthn user-verification
+flag alone does not describe the upstream login's authentication factors.
 
-Then ask, e.g., "why did create_computer fail for ozc-abc123 around 14:00 UTC?".
+Three credentials have separate jobs:
 
-#### Updating without dropping calls
+- The person's WebAuthn credential approves access.
+- The connector's machine key identifies the controlled device.
+- The agent's credential identifies the caller and carries delegated authority.
 
-Install [docker-rollout](https://github.com/wowu/docker-rollout) once:
+A synced passkey can be used from another authenticator. It does not establish
+that the authenticator is the computer being controlled. Device names, IP
+addresses and hostnames are also insufficient substitutes for machine identity.
 
-```bash
-mkdir -p ~/.docker/cli-plugins
-curl -fsSL https://raw.githubusercontent.com/wowu/docker-rollout/main/docker-rollout -o ~/.docker/cli-plugins/docker-rollout
-chmod +x ~/.docker/cli-plugins/docker-rollout
-```
+The approval page displays the target, key fingerprint, session, agent, operations
+and duration. Before creating a challenge and again before issuing authority,
+the server checks the approver's existing enrollment or target/session/resource
+permissions and any parent grant. WebAuthn cannot authorize access beyond those
+permissions. A fresh random challenge is bound server-side to an immutable
+approval record containing:
 
-Then update with:
+- Installation and approving principal.
+- Device ID and enrolled machine-key fingerprint.
+- Target OS session and session generation, or an explicit permitted session set.
+- Requesting client/agent identity and its key binding where supported.
+- Allowed capabilities, application/resource restrictions and expiration.
+- Approval purpose and a single-use nonce.
 
-```bash
-git pull
-docker rollout orchestrator   # builds, starts the new one, then drains and removes the old one
-docker compose up -d          # the other services (the orchestrator is already current)
-```
+Verification checks credential ownership, signature, expected challenge, exact
+HTTPS origin, relying-party ID, user presence and required user verification.
+Challenge consumption and grant creation are atomic. Changing any approved field
+requires a new approval. The authenticator's standard prompt is not treated as a
+trusted display of the application-specific request details.
 
-With the docker:// provider, pass both files to both commands (otherwise the new
-orchestrator starts without the Docker socket and the computers network):
+Relying-party IDs use each installation's exact hostname. MIE and BioNanomics
+maintain separate registrations; neither accepts assertions issued for the other.
+Adding a credential, replacing a device key and recovery are explicit audited
+procedures. Recovery does not silently remove step-up or expand access.
 
-```bash
-docker rollout -f compose.yml -f compose.docker.yml orchestrator
-docker compose -f compose.yml -f compose.docker.yml up -d
-```
+## Grants and agent access
 
-`proxy` (Caddy) owns port 8090 and sends calls to whichever orchestrators are running.
-A stopping orchestrator finishes its in-flight calls (up to 11 min) and refuses new ones,
-which Caddy retries on the new one. Plain `docker compose up -d` still updates the
-orchestrator, but by stopping it first: calls wait up to 30 s in Caddy for the new one.
+Remote MCP clients use the MCP HTTP OAuth flow, with resource discovery and PKCE
+for applicable clients. Browser authorization passes through nginx sign-in and
+WebAuthn approval. The agent receives a scoped credential, never the person's
+passkey or the connector's machine key. Device authorization flow is optional for
+clients that support it; it is not assumed for all MCP clients.
 
-Computers need no change: they get the logs route from the next release. Until then
-their metrics are scraped but their logs aren't collected.
+Permissions distinguish inventory, verified side-effect-free observation,
+application control, desktop input, file transfer, execution and adapter-specific
+operations. Tool manifests declare permission and resource requirements.
+Undeclared operations are denied. Execution and general filesystem access require
+explicit grants; a shell can otherwise bypass application-level restrictions.
 
-docker:// provider: also set `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) and add
-`-f compose.yml -f compose.docker.yml` to the `docker compose` and `deploy/smoke.sh`
-commands.
+Grants are limited by installation, principal, client, target/session, capability,
+resources and time. Delegation can only narrow them. Every call is checked even
+when its tool was previously discoverable. Device or credential revocation blocks
+new work, invalidates dependent grants and closes affected channels. In-flight
+operations are cancelled where possible and otherwise remain tracked until their
+actual state is established. Revocation does not claim to undo completed actions.
 
-## Admin CLI
+## Sessions and resource coordination
 
-`bin/admin` manages computers for every user with the orchestrator's own configuration
-(`PROVIDER_URI` and the provider's secrets). It talks to the provider and to the computers
-directly, not to a running orchestrator. Being able to run it (shell on the host or in the
-container) is the admin check: there is no network API or extra token.
+A device contains zero or more authorized OS sessions. An OS login session, an MCP
+transport session and an agent run have distinct identities. On Windows, workers
+run inside the appropriate interactive session; a service handles transport and
+supervision. Session generations prevent reuse of an old session identifier after
+logoff, reboot or another user signing in.
 
-```bash
-# Docker Compose (the container already has the configuration)
-docker compose exec -e OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list
+| Resource | Exclusive claim covers |
+|---|---|
+| `desktop:<device>:<session>` | Global input, focus and clipboard operations |
+| `app:<device>:<session>:<app>` | Mutations of that application's state |
+| `instrument:<id>` or another named resource | Physical equipment shared across sessions and adapters |
 
-# systemd install: load its environment first
-sudo sh -c 'set -a; . /etc/default/ozwell-computer-orchestrator; /opt/ozwell-computer/orchestrator/bin/admin list'
+Adapters declare conflicts: an application action that uses global input also
+claims the desktop; an application controlling an instrument also claims that
+instrument. A desktop claim conflicts with application actions whose isolation
+cannot be established. Multiple required claims are acquired together or in a
+fixed order. Independent verified background operations can proceed concurrently.
 
-# development, from orchestrator/ (also `npm run -s admin -- list`)
-bin/admin list
-```
+The device broker is the final local lease authority. Leases identify the owner
+and run, have bounded renewal, and carry a monotonically advancing fencing
+generation. Execution rejects stale generations. All enabled MCP, HTTP, viewer,
+accessibility, execution and adapter entry points pass through the same policy.
+A device enrolled with more than one installation still uses one local arbiter.
 
-`bin/admin` works from any directory. It loads `orchestrator/.env` when there is one
-(variables already set win; no notice when there isn't), then preloads `src/telemetry.ts`
-so its audit lines and traces are exported like the orchestrator's.
+Lease expiry stops new commands from the former holder. An acquisition, file
+write or other operation already in progress retains its own state. A disconnect
+or timeout can produce `completion_unknown`; the system reconciles receipts and
+actual state before handing over conflicting resources. It never automatically
+replays a mutation whose completion is uncertain.
 
-```
-admin list   [--user <id|email>] [--json]
-admin create --user <id> [--email <email>] [--name <display name>] [--id <id>] [--wait] [--timeout <duration>] [--json]
-admin delete (--id <id>… | --user <id|email> | --all) [--yes] [--json]
-admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--json]
-```
+Local operator takeover pauses agent control, revokes affected claims and releases
+held input where possible. A software lease coordinates participating controllers;
+hardware interlocks and physical-user activity require their own integration.
 
-- **`--user`** matches the owner id, or the owner email (case-insensitive). `--id` can be repeated.
-- **`list`** shows id, owner, name, status, stopped and created, plus for running computers
-  their version and who is connected now (blank when a computer doesn't answer within 5 s).
-- **`create`** requires `--user`; `--email` too with `opensource-server` `owner=email` (it
-  picks the account). `--id` sets the id (a DNS label; an existing id is an error).
-  `ORCHESTRATOR_MAX_INSTANCES` is not enforced, only warned about. `--wait` waits for it to
-  be ready (default 5 min), like `create_computer`.
-- **`delete`** shows the targets (with who's connected) first. `--all` and `--user` need
-  `--yes`, or typing `delete <n>` on a terminal; `--id` doesn't ask.
-- **`update`** uses each computer's own update (`/api/v1/update`, the same as the viewer's),
-  not a system upgrade. It skips computers that are stopped (it won't start them), have
-  updates switched off, or have someone connected (an update restarts the server, dropping
-  viewers and MCP sessions; `--force` updates anyway). Current computers are reported as
-  such. It waits for each upgrade, through the restart, up to `--timeout` (default `15m`),
-  `--parallel` at a time (default 4), and prints the end of the upgrade log on failure.
-- **Output:** a table, or with `--json` one JSON object per computer (stdout; messages and
-  the summary go to stderr). Tokens are never printed.
-- **Exit codes:** `0` all succeeded, `1` some failed or were skipped, `2` usage or
-  configuration error.
-- **Audit:** every create, delete and update is a structured log line on stderr
-  (`component: admin`, with an `operator`). With the OTLP endpoints set (they are in
-  `compose.yml`), the lines and the CLI's traces also go to VictoriaLogs and VictoriaTraces,
-  under the service name `ozwell-computer-admin` (unless `OTEL_SERVICE_NAME` is set);
-  output from `docker compose exec` otherwise isn't kept.
-- **Operator:** `--operator <name>` (with any command), else `OZWELL_ADMIN_OPERATOR`, else
-  `$SUDO_USER`, `$USER`, the OS account name, the uid. `docker compose exec` has no
-  `$USER` and runs as `node`, so pass `-e OZWELL_ADMIN_OPERATOR=$USER` (as above) or
-  `--operator` to record the real person.
+## Runs, discovery and model coordination
 
-Known gaps: the CLI is a separate process, so its operations don't appear in the running
-orchestrator's operation metrics; and a computer it deletes stays in the running
-orchestrator's lookup cache until its next tool call fails and is looked up again (then
-reported as not found).
+An agent sees permission-filtered inventory and fetches a selected target's
+capability manifest. Tools are reusable across targets rather than duplicated for
+every machine. Targets report platform limits explicitly; unsupported operations
+do not silently fall back to broader foreground or execution access.
 
-## Providers
+Runs record a plan, agent identities, delegated grants, jobs, dependencies,
+artifacts, budgets, cancellation and results. A coordinating agent assigns work;
+local agents perform application interactions. Deterministic code enforces
+permissions, resource ownership and execution receipts. Models cannot approve
+their own grants or enlarge them through tool arguments.
 
-`PROVIDER_URI`'s scheme selects a provider (`src/providers/index.ts`). The rest of the
-URI, and the environment, are passed to it. A provider implements `list(owner)`, `listAll()`,
-`get(id)`, `create({ owner, displayName })`, `start(id)` and `destroy(id)`. Each computer reports:
-- `id`: provider-generated and DNS-compatible;
-- `owner` and metadata;
-- `status`, and `stopped` when it must be started before use;
-- `internalUrl` (orchestrator → instance) and `externalUrl` (given to users);
-- `token`.
+Images and large files travel through authorized streams or short-lived artifact
+references. The coordinator consumes bounded summaries and retrieves detailed
+state when needed. Transfer between devices is an explicit permission-checked
+operation. Screen content and tool output remain untrusted input to the model.
 
-### `docker` (reference)
+## Platforms and backends
 
-```
-docker:///var/run/docker.sock                  local daemon
-docker://host:2375                             remote daemon (plain TCP)
-  ?image=ghcr.io/mieweb/ozwell-computer:latest image (pulled if missing)
-  &network=<name>                              network to attach to
-  &publish=1&publish_host=<host>               publish 8080 on a random host port and use
-                                               http://<publish_host>:<port>; otherwise the
-                                               container's IP is used for both URLs
-```
+Linux/X11 computers retain the existing HTTP/MCP backend. macOS and Windows use
+native session workers, with Cua and open-computer-use evaluated behind a backend
+interface. Application APIs and scripting adapters expose structured operations
+where available; GUI control remains available within each backend's limits.
 
-Containers are named `ozc-<random>` and labelled `org.mieweb.ozwell-computer.*` (owner,
-display name, email, user name, created). The token is in the container's environment.
-It's a reference implementation: it uses the same systemd settings as `compose.yml`,
-applies no resource limits, and anyone with the Docker socket can read every token.
+iPhone and iPad can act as console, viewing and approval clients. Controlled
+capabilities depend on supported app integrations and platform restrictions.
+Registration does not imply unrestricted background control of other iOS apps.
 
-```mermaid
-sequenceDiagram
-    participant O as Orchestrator
-    participant D as Docker Engine API
-    participant K as Container ozc-xxxx
-    Note over O,D: create(owner, displayName)
-    O->>D: POST /containers/create?name=ozc-xxxx<br/>labels org.mieweb.ozwell-computer.*, env OZWELL_COMPUTER_TOKEN
-    opt HTTP 404: image not present
-        O->>D: POST /images/create?fromImage=...
-        O->>D: POST /containers/create (retry)
-    end
-    O->>D: POST /containers/ozc-xxxx/start
-    D->>K: start: systemd boots Xvfb, the session and the server
-    O->>D: GET /containers/ozc-xxxx/json
-    D-->>O: labels, token, container IP or published port
-    Note over O,D: list(owner)
-    O->>D: GET /containers/json?all=1, filtered on the managed and owner labels
-    O->>D: GET /containers/{id}/json for each (token and network)
-    Note over O,D: get(id)
-    O->>D: GET /containers/{id}/json
-    D-->>O: null unless it has the managed label
-    Note over O,D: destroy(id)
-    O->>D: GET /containers/{id}/json (must be managed)
-    O->>D: DELETE /containers/{id}?force=1&v=1
-    D->>K: kill, remove it and its anonymous volumes
-```
+## Deployment and operations
 
-`status` is Docker's container state (`created`, `running`, `exited`, ...). Both URLs
-are `http://<container IP>:8080`, or `http://<publish_host>:<host port>` with `publish=1`.
+Each installation configures a fixed public origin, identity issuer, trusted
+proxy boundary, exact WebAuthn RP ID/origins, persistent database, signing keys
+and connector trust policy. Public origin and RP settings are not inferred from
+untrusted Host or forwarded headers. Nonbrowser routes have no reusable secrets
+in URLs. Internal listeners are inaccessible from the public internet.
 
-### `opensource-server`
+Durable state includes enrollment and key history, WebAuthn public credentials,
+approval challenges, grants/revocations, runs, operations and audit events. Device
+private keys remain local. Short-lived channel presence and routing identify the
+replica holding each connection. Replicas share durable authority and route work
+to that replica; a reconnect advances the connection generation and drains or
+reconciles outstanding work.
 
-```
-opensource-server://manager.os.mieweb.org?site=<id>&domain=<external domain id>
-  &template=ghcr.io/mieweb/ozwell-computer:latest
-  &owner=tag|email
-  &default_owner=<username>                     (owner=email only)
-  &internal=external|ip
-  &tls=0                                        (http, development only)
-```
+Channels use bounded queues, backpressure, request IDs, deadlines, cancellation,
+heartbeats and explicit execution receipts. Authorization is rechecked before
+queued work starts. Revocation reaches connected brokers; a broker that cannot
+establish fresh authority fails closed for new controlled work. Restart recovery
+does not reset fencing or declare uncertain resources idle.
 
-The API key comes from `OPENSOURCE_SERVER_API_KEY`.
-- **Container:** each computer is an opensource-server container named `ozc-<random>`,
-  with an `http` service on port 8080 published as `https://ozc-<random>.<domain>`.
-  `authRequired` is off, because the computer has its own token.
-- **Ownership:** it is always enforced by the Ozwell user id, kept in environment-variable
-  tags (`OZWELL_ORCHESTRATOR_*`) next to `OZWELL_COMPUTER_TOKEN`. That is the only
-  free-form metadata the API has.
-  - `owner=tag` (default): containers belong to the API key's account.
-  - `owner=email`: each container is also attributed to the opensource-server user whose
-    email matches `X-Ozwell-User-Email`, so it appears in their dashboard. This needs an
-    admin key, and creation fails for users without an opensource-server account,
-    unless `default_owner=<username>` is set: then containers of users whose email is
-    missing or matches no account are attributed to that opensource-server user instead.
-- **Internal URL:** `internal=external` (default) reaches computers through their public
-  URL. `internal=ip` uses `http://<ipv4>:8080`, for an orchestrator running on the
-  site's network.
-- **Starting:** the API has no start route. `start` asks for a restart job
-  (`PUT /sites/<id>/containers/<id>` with `restart: true`), which starts an `offline`
-  container. Only `offline` containers are restarted, concurrent starts share one
-  request, and the request is stamped in `OZWELL_ORCHESTRATOR_START_REQUESTED`: for
-  3 minutes no orchestrator enqueues another job, so a late job can't restart a
-  computer that just came up.
-- **Note:** an admin key lists every container on the site; non-orchestrator containers
-  are ignored.
+The audit records who requested and approved access, which device/session/key was
+used, the grant and lease generations, and each operation's outcome. Secrets,
+tokens and credential assertions are excluded; screenshots, files and arbitrary
+tool arguments have separate access and retention controls. Backup and restore
+preserve revocations and monotonic authority, with recovery drills before service.
 
-The paths below are relative to the API base `/api/v1`, e.g. `GET /users` is
-`GET /api/v1/users`.
+Existing provider deployment, Compose, admin CLI, alerts and Grafana instructions
+remain in [OPERATIONS.md](OPERATIONS.md). Legacy shared-secret clients and
+tokenized computer viewers remain an explicitly configured managed-computer mode;
+they do not bypass WebAuthn grants for registered devices. Device viewers use the
+authenticated gateway without distributing a device-wide control secret.
 
-```mermaid
-sequenceDiagram
-    participant O as Orchestrator
-    participant S as opensource-server API
-    participant K as Container ozc-xxxx
-    Note over O,S: create(owner, displayName)
-    opt owner=email
-        O->>S: GET /users
-        S-->>O: the uid whose mail is X-Ozwell-User-Email (else default_owner, or creation fails)
-    end
-    O->>S: POST /sites/{site}/containers<br/>hostname ozc-xxxx, template, username (owner=email),<br/>env OZWELL_ORCHESTRATOR_* and OZWELL_COMPUTER_TOKEN,<br/>http service 8080 as ozc-xxxx.{domain}, authRequired false
-    S->>K: create and start from the template image
-    O->>S: GET /sites/{site}/containers?hostname=ozc-xxxx
-    S-->>O: status, ipv4Address, externalUrl (may be empty while starting)
-    Note over O,S: list(owner)
-    O->>S: GET /sites/{site}/containers
-    S-->>O: all containers, kept if MANAGED and OWNER tags match
-    Note over O,S: get(id)
-    O->>S: GET /sites/{site}/containers?hostname={id}
-    Note over O,S: destroy(id)
-    O->>S: GET /sites/{site}/containers?hostname={id}
-    S-->>O: numeric container id
-    O->>S: DELETE /sites/{site}/containers/{numeric id}
-    S->>K: delete
-```
+## References
 
-`status` is opensource-server's. The orchestrator polls `/health` on the internal URL
-(`https://ozc-xxxx.<domain>` or `http://<ipv4>:8080`) until the computer answers.
+- [opensource-server: consuming nginx authentication](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/mie-opensource-landing/docs/users/consuming-auth.md).
+- [opensource-server: generated nginx auth, headers and streaming](https://github.com/mieweb/opensource-server/blob/9356491825733fe118c67e0294b78eb289c44f53/agent/templates/nginx.conf.ejs#L275).
+- [WebAuthn: assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion).
+- [MCP HTTP authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization).
+- [Cua: Windows session proxying](https://cua.ai/docs/cua-driver/guides/vms-and-remote).
+- [open-computer-use: Windows architecture](https://github.com/iFurySt/open-computer-use/blob/0da1c69712a64048136419c51aa80b0f68c59104/docs/ARCHITECTURE.md#L130-L147).
+- [Apple: app actions through App Intents](https://developer.apple.com/documentation/appintents), [iOS/iPadOS sandboxing](https://support.apple.com/en-ie/guide/security-pdf/sec15bfe098e/1/web/1).
