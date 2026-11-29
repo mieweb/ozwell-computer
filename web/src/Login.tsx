@@ -11,7 +11,7 @@ export function Login() {
       <Card className="w-80">
         <form method="get" action="/">
           <CardHeader>
-            <CardTitle>ozwell-computer</CardTitle>
+            <CardTitle>Nebuchadnezzar</CardTitle>
             <CardDescription>Enter the access token to view this desktop.</CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">

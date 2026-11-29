@@ -1,8 +1,14 @@
-# Native macOS pilot
+# Nebuchadnezzar on macOS
 
-`--backend macos` serves the current Mac desktop through Ozwell's HTTP API and MCP.
+Nebuchadnezzar (`neb` for short) serves the current Mac desktop through Ozwell's
+HTTP API and MCP with `--backend macos`.
 It uses the optional `@trycua/cua-driver` SDK, pinned to `0.38.0`, behind the same
 backend interface used by Linux/X11. Docker and OrbStack are unnecessary for this mode.
+
+The ship's default listening port is **2069**. The npm package remains
+`@mieweb/ozwell-computer`; the `neb` and `nebuchadnezzar` commands share its CLI.
+The existing `ozwell-computer` command and `node dist/cli.js` entry point continue
+to work for existing integrations.
 
 Each native server controls the logged-in Mac user session. Multiple servers or
 agent connections share applications, files, credentials, focus and the clipboard;
@@ -50,7 +56,7 @@ Installing this repository's npm dependencies alone does not install that helper
 Keep the helper compatible with the pinned SDK; report the versions when debugging
 native ABI or daemon errors.
 
-Run in the desktop session Ozwell will operate:
+Run in the desktop session Nebuchadnezzar will operate:
 
 ```bash
 cua-driver permissions grant
@@ -62,7 +68,7 @@ cua-driver doctor
 In System Settings → Privacy & Security, enable **Accessibility** and **Screen &
 System Audio Recording** (called **Screen Recording** on some versions) for
 **CuaDriver**. Follow any quit/reopen prompt, then check permissions again. Review
-`doctor` warnings even if the command exits successfully. Ozwell does not grant these
+`doctor` warnings even if the command exits successfully. Nebuchadnezzar does not grant these
 permissions itself.
 
 The SDK normally connects to or starts CuaDriver.app, which owns those grants. Its
@@ -70,41 +76,64 @@ embedded fallback can attribute permissions to Node or its launching application
 For this pilot, install the signed helper and leave `CUA_DRIVER_EMBEDDED` unset.
 See the [SDK guide](https://cua.ai/docs/cua-driver/guides/use-the-sdk) for those modes.
 
-## Start Ozwell
+## Launch the ship
 
 ```bash
 npm ci
 npm run build
-node dist/cli.js --backend macos --host 127.0.0.1 --port 8081 --update-url off
+npm link
+neb --backend macos --host 127.0.0.1 --port 2069 --update-url off
 ```
 
-The alternate port allows the native pilot and an existing container on port 8080
-to run together. Bind to loopback while evaluating it. Use the access URL printed at
+`npm link` makes the checkout's `neb` and `nebuchadnezzar` commands available on
+your npm binary path. An installed npm package supplies the same aliases.
+Choose a different `--port` if another daemon or container already uses 2069.
+Bind to loopback while evaluating it. Use the access URL printed at
 startup for the screenshot preview, or send the token as a Bearer credential to
-`http://127.0.0.1:8081/api/v1/*` and `http://127.0.0.1:8081/mcp`. Keep the endpoint and
+`http://127.0.0.1:2069/api/v1/*` and `http://127.0.0.1:2069/mcp`. Keep the endpoint and
 token private: input operates real Mac apps with their existing access.
 
 Browser cookies are shared across ports on the same hostname. When viewing both
-instances, use `127.0.0.1` for native Ozwell and `localhost` for the container, or use
+instances, use `127.0.0.1` for native Nebuchadnezzar and `localhost` for the container, or use
 separate browser profiles, to avoid their login cookies replacing each other.
 
 The generated token lives in `~/.config/ozwell-computer/macos/token`, separately from
 the X11 token. `--token`/`OZWELL_COMPUTER_TOKEN` and `--token-file` override it.
 Exec, PTY and filesystem APIs default to disabled for macOS. Use `--exec` only when
-those services should run as the Mac account hosting Ozwell. Native app launch and
+those services should run as the Mac account hosting Nebuchadnezzar. Native app launch and
 open-target APIs remain unsupported even with `--exec`.
-Background commands additionally require GNU coreutils: install it with
-`brew install coreutils` and make `gtimeout` (or GNU `timeout`) available on the
-server's `PATH`. Without it, background commands return `feature_unsupported`.
+Background commands use the daemon's Node job worker for timeout and receipt
+tracking; they do not require GNU `timeout`.
 Disabling these APIs does not sandbox what an agent can do through the GUI.
+
+## Local EMP control
+
+Trip the persistent local emergency latch from a terminal on the Mac:
+
+```bash
+neb --backend macos --emp
+```
+
+The latch defaults to `neb.emp` beside the selected token file; `--emp-file` or
+`NEB_EMP_FILE` overrides it. Match the daemon's backend/token settings or explicit
+latch path. The running daemon checks it about every 100 ms and on admission,
+drops its connections and exits. The latch survives a restart and blocks startup.
+Actions already delivered and detached shell jobs may continue.
+After the daemon is stopped, rearm it locally before the next launch:
+
+```bash
+neb --backend macos --rearm
+```
+
+Rearming is allowed only while the daemon is stopped. There is no remote reset.
 
 ## Verify the connection
 
-With Ozwell running in one terminal, run this in another:
+With Nebuchadnezzar running in one terminal, run this in another:
 
 ```bash
 node scripts/smoke-macos.mjs \
-  --url http://127.0.0.1:8081 \
+  --url http://127.0.0.1:2069 \
   --token-file "$HOME/.config/ozwell-computer/macos/token" \
   --session-only
 ```
@@ -115,10 +144,10 @@ commands. Full desktop verification requires an already active, unlocked session
 
 ```bash
 node scripts/smoke-macos.mjs \
-  --url http://127.0.0.1:8081 \
+  --url http://127.0.0.1:2069 \
   --token-file "$HOME/.config/ozwell-computer/macos/token" \
   --require-a11y \
-  --out /tmp/ozwell-native-desktop.png
+  --out /tmp/neb-native-desktop.png
 ```
 
 This checks native capabilities, health, the primary display, window enumeration,
@@ -139,11 +168,11 @@ change before retrying an uncertain action.
 | Surface | Native behavior |
 |---|---|
 | Screenshots | Primary display capture, optionally cropped to a window entirely on that display; PNG, JPEG and WebP responses. Cursor capture and OCR are unsupported. |
-| Coordinates | Screen and window coordinates use macOS logical points. Screenshot image dimensions are pixels. Pass `screenshot_id` when acting on a screenshot so Ozwell maps Retina/downscaled images correctly. |
+| Coordinates | Screen and window coordinates use macOS logical points. Screenshot image dimensions are pixels. Pass `screenshot_id` when acting on a screenshot so Nebuchadnezzar maps Retina/downscaled images correctly. |
 | Input | Foreground click, move, line scroll, type, press and hotkey can affect the user's current session. Drag, held buttons/keys, paste mode, pointer modifiers and motion duration are unsupported. Unsupported options return a structured error. |
 | Windows | Enumeration, stable IDs within the session, titles and bounds. Activation, resize, minimize, maximize, restore and close are unsupported. Focused/maximized fields are `null` because the SDK does not report them. |
 | Accessibility | Native AX snapshots, normalized roles, logical-point bounds, element search and token-based background `press` without a foreground retry. Coverage depends on the app; only enabled/selected states are exposed. Hidden-node traversal, generic `set_value`, `focus` and other actions are unsupported. Use a fresh snapshot after stale-token errors. |
-| Clipboard | Plain text through the existing APIs. It is the user's actual clipboard. Image clipboard content is unsupported; generation tracks Ozwell writes and does not observe external changes. |
+| Clipboard | Plain text through the existing APIs. It is the user's actual clipboard. Image clipboard content is unsupported; generation tracks daemon writes and does not observe external changes. |
 | Processes/files | Disabled by default; `--exec` enables the host process, PTY and filesystem APIs. Native `launch_app`, app-launch and open-target routes remain unsupported. |
 | Viewer | `/` provides a screenshot preview. Native VNC and its interactive noVNC controls are unavailable; capabilities report `vnc.available=false`. |
 | Capabilities | `GET /api/v1/capabilities` reports `backend: "macos"` and feature limitations. Check it rather than assuming X11 parity. |
@@ -151,7 +180,7 @@ change before retrying an uncertain action.
 The pilot targets one primary display. Multi-monitor arrangements, display changes,
 locked/login screens, protected content and application-specific accessibility gaps
 need further evaluation. Permission changes may require relaunching CuaDriver and
-restarting Ozwell. Xvfb and X11 display flags apply to the X11 backend only.
+restarting Nebuchadnezzar. Xvfb and X11 display flags apply to the X11 backend only.
 Input results also use `focus_changed: null` when a focus change cannot be established.
 
 Unit tests use a fake native driver/backend so Linux CI can check dispatch, geometry,

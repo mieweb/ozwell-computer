@@ -28,6 +28,7 @@ import type { Updater } from './update.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
 import { desktopRoute, requireDesktop } from './device/session-info.js';
+import type { EmergencyCircuit } from './neb/emergency.js';
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = require('../package.json').version;
@@ -43,6 +44,8 @@ export interface AppContext {
   /** The link to Firefox's ozwell-computer extension (cookies), or null when not running. */
   browser: BrowserBridge | null;
   log: Logger;
+  /** Local emergency latch, shared by HTTP and the outbound connector. */
+  emergency?: EmergencyCircuit;
 }
 
 const show = (v: unknown) => (v === undefined ? 'nothing' : JSON.stringify(v).slice(0, 80));
@@ -147,7 +150,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwagger, {
     openapi: {
       openapi: '3.1.0',
-      info: { title: 'ozwell-computer', version: ctx.version, description: 'Control a desktop over HTTP' },
+      info: { title: 'Nebuchadnezzar', version: ctx.version, description: 'Remote desktop, execution, files and shell through Neb' },
       components: {
         securitySchemes: {
           bearer: { type: 'http', scheme: 'bearer' },
@@ -161,6 +164,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   });
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
+  app.addHook('onRequest', async () => { ctx.emergency?.assertSafe(); });
   registerAuth(app, { token: ctx.token });
   app.addHook('preHandler', async (req) => {
     if (desktopRoute(req.url.split('?')[0]) && (ctx.desktop.sessionStatus || (ctx.desktop.kind === 'x11' && ctx.desktop.status().display.connected)))

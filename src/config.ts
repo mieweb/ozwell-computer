@@ -67,6 +67,8 @@ export const ConfigSchema = z.object({
   enrollmentTokenFile: z.string().optional(),
   connectorStateFile: z.string().optional(),
   deviceName: z.string().min(1).max(128).optional(),
+  /** Persistent local-only emergency latch; defaults next to the API token. */
+  empFile: z.string().min(1).optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -74,7 +76,7 @@ export type Config = z.infer<typeof ConfigSchema>;
 export function defaults(): Config {
   const container = inContainer();
   return {
-    port: 8080,
+    port: 2069,
     backend: 'x11',
     host: container ? '0.0.0.0' : '127.0.0.1',
     token: undefined,
@@ -124,6 +126,7 @@ const ENV_MAP: Record<string, keyof Config> = {
   OZWELL_COMPUTER_ENROLLMENT_TOKEN_FILE: 'enrollmentTokenFile',
   OZWELL_COMPUTER_CONNECTOR_STATE_FILE: 'connectorStateFile',
   OZWELL_COMPUTER_DEVICE_NAME: 'deviceName',
+  NEB_EMP_FILE: 'empFile',
 };
 
 const FLAG_MAP: Record<string, keyof Config> = {
@@ -153,6 +156,7 @@ const FLAG_MAP: Record<string, keyof Config> = {
   'enrollment-token-file': 'enrollmentTokenFile',
   'connector-state-file': 'connectorStateFile',
   'device-name': 'deviceName',
+  'emp-file': 'empFile',
 };
 
 const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-only', 'exec', 'no-exec', 'open']);
@@ -162,6 +166,8 @@ export interface ParsedArgs {
   printMcpTools: boolean;
   help: boolean;
   version: boolean;
+  emp: boolean;
+  rearm: boolean;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -169,8 +175,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let printMcpTools = false;
   let help = false;
   let version = false;
+  let emp = false;
+  let rearm = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--emp') { emp = true; continue; }
+    if (a === '--rearm') { rearm = true; continue; }
     if (a === '--print-mcp-tools') { printMcpTools = true; continue; }
     if (a === '-h' || a === '--help') { help = true; continue; }
     if (a === '-v' || a === '--version') { version = true; continue; }
@@ -189,7 +199,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     overrides[key] = value;
   }
-  return { overrides, printMcpTools, help, version };
+  if (emp && rearm) throw new Error('Choose either --emp or --rearm');
+  if ((emp || rearm) && printMcpTools) throw new Error('Emergency control cannot print the MCP catalog');
+  return { overrides, printMcpTools, help, version, emp, rearm };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = []): { config: Config; args: ParsedArgs } {
@@ -216,12 +228,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
   return { config, args };
 }
 
-export const HELP = `ozwell-computer — desktop over HTTP (API + MCP; noVNC on X11)
+export const HELP = `Nebuchadnezzar (neb) — remote access daemon (HTTP + MCP; noVNC on X11)
 
-Usage: ozwell-computer [flags]
+Usage: neb [flags]
+Aliases: nebuchadnezzar, ozwell-computer
 
   --backend <x11|macos|windows>  OZWELL_COMPUTER_BACKEND (default x11)
-  --port <n>              OZWELL_COMPUTER_PORT (8080)
+  --port <n>              OZWELL_COMPUTER_PORT (2069)
   --host <addr>           OZWELL_COMPUTER_HOST (127.0.0.1 on host, 0.0.0.0 in container)
   --token <psk>           OZWELL_COMPUTER_TOKEN
   --token-file <path>     OZWELL_COMPUTER_TOKEN_FILE
@@ -241,6 +254,9 @@ Usage: ozwell-computer [flags]
   --open                  OZWELL_COMPUTER_OPEN=true: open the viewer in the default browser
   --frame-ancestors <o>   OZWELL_COMPUTER_FRAME_ANCESTORS: origins (space/comma separated) allowed to embed the viewer
   --cpus <n>              OZWELL_COMPUTER_CPUS: CPU capacity for the CPU % readout when a limit isn't visible in the container
+  --emp                   Fire the local EMP: sever access and latch off until rearmed
+  --rearm                 Clear the local EMP only while this daemon is stopped
+  --emp-file <path>       NEB_EMP_FILE (default: neb.emp beside the token file)
   --print-mcp-tools       Print the MCP tool catalog (name, description, input schema) and exit
   --orchestrator <url>    OZWELL_COMPUTER_ORCHESTRATOR_URL: outbound device connection
   --enrollment-token-file <file>  Single-use device enrollment token file

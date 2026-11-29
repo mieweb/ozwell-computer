@@ -33,8 +33,8 @@ The "Later" items are not.
 | Observed time-to-ready | Yes. |
 | Operation timeout | 10 minutes, configurable. |
 | Instance logs | Pulled through a new `/api/v1/logs/entries`, a gatewayd-compatible subset implemented with `journalctl` (not the gatewayd package, not `sd-journal`). Journal Export Format forwarded to VictoriaLogs `/insert/journald/upload`. Polling only. Older instances without the route are skipped and re-checked. |
-| Journal access | `ozwell-computer.service` gets `SupplementaryGroups=systemd-journal`, in the image and the `.deb` alike. The `desktop` user's processes (agent commands, the terminal) can read the whole journal as a result, including on bare metal: accepted. |
-| Log units | All journald units are collected. Dashboards filter to `ozwell-computer.service` by default. |
+| Journal access | `nebuchadnezzar.service` gets `SupplementaryGroups=systemd-journal`, in the image and the `.deb` alike. The `desktop` user's processes (agent commands, the terminal) can read the whole journal as a result, including on bare metal: accepted. |
+| Log units | All journald units are collected. Dashboards default to `nebuchadnezzar.service`; an explicit legacy `ozwell-computer.service` option retains access to older journal history. |
 | Cursor on restart | Resume from "now". A small gap is acceptable. |
 | Drain before destroy | No. |
 | Logs as an MCP tool | No. |
@@ -238,7 +238,7 @@ All scrape routes are served **only on the internal listener**.
      killed when the client disconnects.
    - **No scope restriction.** The route serves whatever the `systemd-journal` group can
      read; there is no unit or field allow-list.
-   - **Access.** `ozwell-computer.service` gets `SupplementaryGroups=systemd-journal`.
+   - **Access.** `nebuchadnezzar.service` gets `SupplementaryGroups=systemd-journal`.
      Child processes (`run_command`, the terminal) inherit it, so they can read the
      whole journal too. That is accepted, including on bare-metal `.deb` installs (in
      the container image `desktop` already has root through sudo).
@@ -389,7 +389,7 @@ All scrape routes are served **only on the internal listener**.
   - **Fleet:** instance count by state, scrape `up`, instance memory and CPU, instance
     HTTP and MCP metrics.
   - **Instance drill-down:** variables for `instance_id`, `unit` and `calls`. The `unit`
-    variable defaults to `ozwell-computer.service`. Alert emails link here.
+    variable defaults to `nebuchadnezzar.service`, with a legacy `ozwell-computer.service` option for older journal history. Alert emails link here.
     - **Tool calls on this computer:** the orchestrator's `mcp.tools/call` spans for
       `$instance_id` in the time range: time, tool, duration, status, error type and
       arguments (the command, for `run_command`). Clicking the trace id opens the trace,

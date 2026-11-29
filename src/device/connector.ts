@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
+import { unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import WebSocket from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -102,6 +103,7 @@ export class DeviceConnector {
       lastMessage = Date.now();
       void (async () => {
         if (this.socket !== socket || this.stopped) return;
+        this.options.ctx.emergency?.assertSafe();
         const frame = JSON.parse(raw.toString()) as OrchestratorFrame;
         if (frame.type === 'challenge') {
           if (typeof frame.nonce !== 'string' || frame.nonce.length > 512) throw new Error('Invalid connector challenge');
@@ -111,7 +113,7 @@ export class DeviceConnector {
           if (frame.device_id !== this.identity.device_id) throw new Error('Unexpected connected identity');
           this.ready = true;
           this.retryAttempt = 0;
-          this.options.ctx.log.info({ device_id: this.identity.device_id, orchestrator: this.identity.origin }, 'device connector authenticated');
+          this.options.ctx.log.info({ event: 'neb.channel.connected', device_id: this.identity.device_id, orchestrator: this.identity.origin, host: hostname() }, `Signal acquired… dropping you at ${hostname()}… jack in.`);
           await this.sendStatus();
         } else if (frame.type === 'request' && this.ready) {
           try {
@@ -137,6 +139,7 @@ export class DeviceConnector {
       if (this.socket !== socket) return;
       this.ready = false;
       clearInterval(this.heartbeat);
+      this.options.ctx.log.info({ event: 'neb.channel.disconnected', device_id: this.identity.device_id }, 'Dream is gone from me — remote signal lost.');
       void this.broker.disconnect().catch(() => { this.stopped = true; });
       if (!this.stopped) {
         const delay = Math.min(60_000, 1000 * 2 ** Math.min(this.retryAttempt++, 6)) + Math.random() * 1000;
@@ -152,7 +155,7 @@ export class DeviceConnector {
     const pending = (async () => {
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const server = buildMcp(this.options.ctx, () => ({ id: `device:${caller}`, name: caller.slice(0, 64), kind: 'agent' }));
-      const client = new Client({ name: 'ozwell-device-connector', version: '1' });
+      const client = new Client({ name: 'nebuchadnezzar', version: '1' });
       await server.connect(serverTransport); await client.connect(clientTransport);
       return { client, close: async () => { await client.close(); await server.close(); } };
     })();
@@ -168,6 +171,7 @@ export class DeviceConnector {
   }
 
   private async call(name: string, args: Record<string, unknown>, caller: string) {
+    this.options.ctx.emergency?.assertSafe();
     const { client } = await this.client(caller);
     return client.callTool({ name, arguments: args }, undefined, { timeout: 11 * 60_000 });
   }
@@ -196,5 +200,16 @@ export class DeviceConnector {
     await this.broker.disconnect();
     await Promise.allSettled([...this.clients.values()].map(async (pending) => (await pending).close()));
     if (this.lockOwned) { await unlink(`${this.options.stateFile}.lock`).catch(() => undefined); this.lockOwned = false; }
+  }
+
+  /** EMP: no close handshake and no reconnect. In-flight ledger entries survive exit. */
+  sever() {
+    this.stopped = true; this.ready = false;
+    clearTimeout(this.retry); clearInterval(this.heartbeat);
+    this.socket?.terminate();
+    if (this.lockOwned) {
+      try { unlinkSync(`${this.options.stateFile}.lock`); } catch { /* Preserve a failed lock cleanup for explicit local recovery. */ }
+      this.lockOwned = false;
+    }
   }
 }

@@ -61,7 +61,7 @@ COPY docker/firefox/policies.json /etc/firefox/policies/policies.json
 # systemd logs to the journal only, so with a TTY the container console carries just
 # ozwell-computer's output; the units also read `docker run -e` values from /etc/environment.
 COPY docker/systemd/system.conf.d/ /etc/systemd/system.conf.d/
-COPY docker/systemd/ozwell-computer.service.d/ /etc/systemd/system/ozwell-computer.service.d/
+COPY docker/systemd/nebuchadnezzar.service.d/ /etc/systemd/system/nebuchadnezzar.service.d/
 COPY docker/systemd/ozwell-computer-desktop.service.d/ /etc/systemd/system/ozwell-computer-desktop.service.d/
 COPY docker/systemd/ozwell-computer-upgrade.service.d/ /etc/systemd/system/ozwell-computer-upgrade.service.d/
 # Passwordless sudo for the desktop user (see docker/sudoers.d/ozwell-computer and the README).
@@ -72,9 +72,9 @@ ENV DISPLAY=:0
 # systemd falls back to the console until journald is up; only show errors.
 # TERM=dumb stops its console reset escape codes.
 ENV SYSTEMD_LOG_TARGET=journal SYSTEMD_LOG_LEVEL=err TERM=dumb
-EXPOSE 8080
-LABEL org.mieweb.opensource-server.services.http.default-port="8080" \
-      org.opencontainers.image.title="ozwell-computer" \
+EXPOSE 2069
+LABEL org.mieweb.opensource-server.services.http.default-port="2069" \
+      org.opencontainers.image.title="Nebuchadnezzar" \
       org.opencontainers.image.source="https://github.com/mieweb/ozwell-computer" \
       org.opencontainers.image.licenses="MIT"
 STOPSIGNAL SIGRTMIN+3

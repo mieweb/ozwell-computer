@@ -165,6 +165,8 @@ export class OpensourceServerProvider implements Provider {
       [TAG.ownerName]: opts.owner.name ?? '',
       [TAG.displayName]: opts.displayName ?? '',
       [TAG.created]: new Date().toISOString(),
+      // Managed computers keep their established internal port across daemon upgrades.
+      OZWELL_COMPUTER_PORT: String(PORT),
       OZWELL_COMPUTER_TOKEN: token,
     };
     await this.api('POST', `/sites/${this.site}/containers`, {

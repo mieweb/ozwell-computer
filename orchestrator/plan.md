@@ -18,6 +18,13 @@ Wave one delivers a testable path from one orchestrator to Linux, macOS and
 Windows computer daemons. Wave two adds OIDC-backed MCP authorization for general
 harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
 
+The computer execution daemon is **Nebuchadnezzar** (**Neb**, `neb` or
+`nebuchadnezzar`), listening on **2069** by default. Ozwell Orchestrator remains
+the control plane for enrollment, discovery, routing and the authorization/run
+model described below. Neb is the local execution foothold. Package/image names,
+state directories, `OZWELL_COMPUTER_*` settings and wire identifiers stay
+compatible with ozwell-computer; its old CLI name remains an alias.
+
 | Workstream | Owned implementation | Shared integration contract | Validation gate |
 |---|---|---|---|
 | Orchestrator agent | `orchestrator/src/`, registry, reverse-channel hub, device MCP/API, orchestrator tests and pilot instructions | `../src/device/protocol.ts` | Authenticated enrollment, key challenge, persistence, two callers contending for a desktop and revocation |
@@ -65,6 +72,67 @@ input or shared instruments across OS users. Run one daemon per interactive
 session for the pilot. An admitted mutation error conservatively blocks further
 desktop work until explicit local reconciliation; shell access remains separate.
 
+### Neb execution boundary and local EMP
+
+Neb’s local viewer/API/MCP endpoint uses 2069; the local orchestrator endpoint
+continues to use 8090. Managed Docker/opensource-server computers retain 8080
+through an explicit `OZWELL_COMPUTER_PORT=8080` provider setting, preserving prior
+allocations and proxy routes. Enrollment, inventory, agent grants and device routing are
+orchestrator routes. Native actions execute in Neb under the configured OS user.
+Changing the daemon’s name or port does not add WebAuthn/OIDC support or expand the
+pilot’s lease coverage.
+
+The local emergency control is a persistent latch, selected by `--emp-file` or
+`NEB_EMP_FILE`, with `neb.emp` beside the token file as its default. `neb --emp`
+creates it; Neb checks request admission and schedules a monitor every 100 ms, severs
+reverse and HTTP/MCP/WebSocket access, and exits 70. Startup against the latch
+exits 78. `neb --rearm` is local-only and requires the owning daemon to be stopped;
+the operator must then restart it. A supervisor restart cannot clear the latch.
+Different token filenames within one directory share the default `neb.emp` and
+its owner marker. Use separate token-file parent directories or distinct explicit
+EMP paths for independently controlled daemons, and use each daemon’s same path
+for its emergency commands. Reject concurrent daemon ownership of one EMP path.
+The interval is not a guaranteed deadline when the event loop is blocked. Local
+CLI control is not isolation from shell code already running as the same OS account.
+
+EMP blocks new remote desktop and shell work, unlike an OS desktop lock, which
+can leave explicitly enabled shell access available. EMP does not undo executed
+actions, prove an acquisition is idle or guarantee termination of detached jobs.
+It does not clear unresolved coordination receipts. Inspect actual state and
+perform the separate local reconciliation when required before reopening access.
+Host-wide multi-user/instrument arbitration remains in phase 5.
+
+The startup plaque is
+`Mark III No. 11 — Nebuchadnezzar — remote access daemon.` Structured logs retain
+their normal IDs. Channel readiness/loss and EMP messages are operator-facing
+phrases, not a new wire format or a reason to replay interrupted work.
+
+Verification for this increment:
+
+- [ ] Verify `neb`, `nebuchadnezzar` and legacy `ozwell-computer` entry points,
+  default 2069 and explicit-port compatibility through package/container startup.
+- [x] Trip EMP with live reverse, HTTP/MCP and WebSocket clients; reject new
+  access, observe shutdown and confirm the latch survives process restart.
+- [x] Reject rearm while the daemon is running; require local rearm followed by
+  restart, including an explicit per-daemon latch path.
+- [x] Check that loss/EMP logs retain structured correlation fields and never
+  expose credentials. Confirm reconnect/restart never replays uncertain work.
+
+Live ARM64 Linux verification enrolled Neb with a local orchestrator, completed a
+reverse `get_session` call and held a VNC WebSocket open. Local EMP closed the
+socket, made the registry report offline and exited the daemon with code 70.
+Restart with the latch exited 78. Local rearm and restart reconnected the same
+enrolled key and completed another `get_session`. Plaque, channel and EMP log
+assertions passed; automated tests cover admission and refusal to rearm a live owner.
+Final validation passed root typecheck plus 379 Linux unit tests across 30 files,
+orchestrator typecheck plus 156 tests across 16 files, and all 34 API/MCP integration
+tests. Native-platform and full-release gates below remain open.
+
+The root development Compose project/service names are `nebuchadnezzar`/`neb`.
+Keep old default state with `-p ozwell-computer` or `COMPOSE_PROJECT_NAME=ozwell-computer`; stop
+the old service deliberately before starting the new one. Migration does not
+automatically remove the previous container or its persistent state.
+
 ### Wave two: OIDC and MCP harness interoperability
 
 - [ ] Integrate local/passkey, OIDC and trusted-proxy principal resolution with
@@ -81,10 +149,10 @@ desktop work until explicit local reconciliation; shell access remains separate.
 
 | Area | Evidence |
 |---|---|
-| Linux | All 366 unit tests passed on ARM64 Linux. All 34 API/MCP integration tests passed against an owned XFCE/X11 desktop. A real reverse-channel lease, screenshot, typed dialog and saved result were verified through the orchestrator. |
+| Linux | All 378 unit tests across 30 files and typecheck passed on ARM64 Linux. All 34 API/MCP integration tests passed against an owned XFCE/X11 desktop. A real reverse-channel lease, screenshot, typed dialog and saved result were verified through the orchestrator. |
 | macOS | A real locked session appeared in orchestrator inventory, refused desktop reservation/capture, and ran shell commands as the daemon user. Native active-session input is covered by fake-driver tests; live unlocked desktop interaction remains a tester gate. |
 | Windows | Native adapter, Win32 session probe, per-user startup/task scripts and archive recipe are implemented. 22 targeted fake-driver/session tests pass; no Windows machine was available for native execution or PowerShell-script validation. |
-| Orchestrator | 156 tests pass, including real connector-to-computer MCP tests, ownership, contention and revocation. Image build, standalone startup/enrollment and SQLite persistence across container restart passed. |
+| Orchestrator | Typecheck and 156 tests across 16 files pass, including real connector-to-computer MCP tests, ownership, contention and revocation. Image build, standalone startup/enrollment and SQLite persistence across container restart passed. |
 | Packaging | Root typecheck/build and MCP catalog generation pass. Standard amd64/systemd desktop startup on this OrbStack host still fails in journald/logind, so the full release integration environment remains unverified; the live desktop checks used an owned ARM64 Supervisor image. |
 
 - [ ] Validate the Windows archive on an actual Windows login, including lock,

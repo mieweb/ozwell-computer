@@ -17,6 +17,7 @@ import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
 import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
+import { hostname } from 'node:os';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -61,7 +62,7 @@ export function updateNotice(s: UpdateStatus | null): string | null {
 
 export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   const { desktop, config } = ctx;
-  const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
+  const mcp = new McpServer({ name: 'nebuchadnezzar', version: ctx.version }, {
     instructions:
       `Controls a ${desktop.kind === 'x11' ? 'Linux X11' : desktop.kind === 'windows' ? 'native Windows' : 'native macOS'} desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
@@ -82,6 +83,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
         const res = await wrap(async () => {
+          ctx.emergency?.assertSafe();
           if (DESKTOP_TOOLS.has(name) && (desktop.sessionStatus || (desktop.kind === 'x11' && desktop.status().display.connected))) await requireDesktop(ctx);
           return cb(...a);
         });
@@ -309,6 +311,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
     sessions.delete(id);
     m.mcpSessions.dec();
     ctx.desktop.presence.leaveByKey(`mcp:${id}`);
+    ctx.log.info({ event: 'neb.agent.disconnected', session: id, agent: e.principal.name }, 'Dream is gone from me — agent disconnected.');
     void e.transport.close().catch(() => undefined);
   };
   // Reap sessions whose client vanished without DELETE.
@@ -341,6 +344,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
       mcp.server.oninitialized = () => {
         const ci = mcp.server.getClientVersion();
         principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
+        ctx.log.info({ event: 'neb.agent.connected', session: principal.id, agent: principal.name, host: hostname() }, `Signal acquired… dropping you at ${hostname()}… jack in.`);
         if (principal.id) ctx.desktop.presence.join({ name: principal.name, kind: 'agent', key: principal.id });
       };
       transport.onclose = () => {

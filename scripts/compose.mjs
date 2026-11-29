@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const SERVICE = 'ozwell-computer';
+export const SERVICE = 'neb';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function compose(args, { inherit = false, check = true } = {}) {
@@ -27,11 +27,11 @@ export function up() {
 
 /** Restart only the Node server inside the container (picks up a new ./dist). */
 export function restartServer() {
-  compose(['exec', '-T', SERVICE, 'systemctl', 'restart', 'ozwell-computer.service']);
+  compose(['exec', '-T', SERVICE, 'systemctl', 'restart', 'nebuchadnezzar.service']);
 }
 
 export function url() {
-  const hostPort = compose(['port', SERVICE, '8080']).out.split('\n')[0]; // e.g. 0.0.0.0:8080 or [::]:8080
+  const hostPort = compose(['port', SERVICE, '2069']).out.split('\n')[0]; // e.g. 0.0.0.0:2069 or [::]:2069
   const port = hostPort.slice(hostPort.lastIndexOf(':') + 1);
   return `http://127.0.0.1:${port}`;
 }
@@ -73,8 +73,8 @@ export async function waitReady({ timeoutMs = 120_000 } = {}) {
       }
     } catch (e) { lastErr = e.message; }
     if (Date.now() > deadline) {
-      const logs = compose(['exec', '-T', SERVICE, 'journalctl', '-u', 'ozwell-computer', '--no-pager', '-n', '40'], { check: false }).out;
-      throw new Error(`ozwell-computer did not become ready within ${timeoutMs / 1000}s (${lastErr})\n${logs}`);
+      const logs = compose(['exec', '-T', SERVICE, 'journalctl', '-u', 'nebuchadnezzar', '--no-pager', '-n', '40'], { check: false }).out;
+      throw new Error(`Nebuchadnezzar did not become ready within ${timeoutMs / 1000}s (${lastErr})\n${logs}`);
     }
     await sleep(500);
   }

@@ -1,10 +1,12 @@
 {
   "name": "@mieweb/ozwell-computer",
   "version": "0.0.0",
-  "description": "Serve an X11 desktop to humans (noVNC) and agents (HTTP API + MCP) on one port",
+  "description": "Nebuchadnezzar (neb): remote desktop, shell and MCP daemon for Ozwell Computer",
   "license": "MIT",
   "type": "module",
   "bin": {
+    "neb": "dist/cli.js",
+    "nebuchadnezzar": "dist/cli.js",
     "ozwell-computer": "dist/cli.js"
   },
   "files": [

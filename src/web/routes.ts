@@ -22,9 +22,9 @@ export function contentSecurityPolicy(frameAncestors: string[]) {
 export function nativeHtml() {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ozwell-computer: native desktop</title><link rel="stylesheet" href="/static/native.css"></head>
+<title>Nebuchadnezzar: native desktop</title><link rel="stylesheet" href="/static/native.css"></head>
 <body><main>
-<header><h1>Native desktop</h1><button id="refresh" type="button">Refresh screenshot</button></header>
+<header><h1>Nebuchadnezzar</h1><button id="refresh" type="button">Refresh screenshot</button></header>
 <p>This desktop is available through the API and MCP. Refresh to check its session and screenshot.</p>
 <form id="login" method="get" action="/" hidden>
 <h2>Sign in</h2><p id="login-message">Enter the access token to view this desktop.</p>

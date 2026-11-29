@@ -1,14 +1,14 @@
-# Settings for the ozwell-computer services (read by ozwell-computer.service,
+# Settings for Nebuchadnezzar (read by nebuchadnezzar.service,
 # ozwell-computer-desktop.service and ozwell-computer-upgrade.service). See
-# `ozwell-computer --help` for every option.
-# Restart after editing: systemctl restart ozwell-computer-desktop ozwell-computer
+# `neb --help` for every option.
+# Restart after editing: systemctl restart ozwell-computer-desktop nebuchadnezzar
 
 # Access token. If unset, one is generated and kept in /var/lib/ozwell-computer/token.
 #OZWELL_COMPUTER_TOKEN=
 
 # Listen address and port (the address defaults to 127.0.0.1 outside containers).
 #OZWELL_COMPUTER_HOST=0.0.0.0
-#OZWELL_COMPUTER_PORT=8080
+OZWELL_COMPUTER_PORT=2069
 
 # Virtual screen geometry (WIDTHxHEIGHTxDEPTH).
 #OZWELL_COMPUTER_SCREEN=1920x1080x24

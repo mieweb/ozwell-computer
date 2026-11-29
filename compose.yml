@@ -1,22 +1,23 @@
 # Dev container and local deployment. Same image and systemd layout as production;
 # the only difference is that your local ./dist (run `npm run build` first) is
 # mounted over /opt/ozwell-computer/dist, so `npm run watch` changes are live.
-name: ozwell-computer
+name: nebuchadnezzar
 services:
-  ozwell-computer:
+  neb:
     build:
       context: .
       dockerfile: Dockerfile
     image: ozwell-computer:dev
     ports:
-      - "${OZWELL_COMPUTER_HOST_PORT:-8080}:8080"
+      - "${OZWELL_COMPUTER_HOST_PORT:-2069}:2069"
     environment:
+      OZWELL_COMPUTER_PORT: "2069"
       # Set in your shell or a .env file; if empty, a token is generated
       # and persisted; `docker compose up` prints a link with it embedded.
       OZWELL_COMPUTER_TOKEN: ${OZWELL_COMPUTER_TOKEN:-}
       OZWELL_COMPUTER_SCREEN: ${OZWELL_COMPUTER_SCREEN:-1920x1080x24}
       # The container can't see its host port; this makes the startup link clickable.
-      OZWELL_COMPUTER_PUBLIC_URL: http://localhost:${OZWELL_COMPUTER_HOST_PORT:-8080}
+      OZWELL_COMPUTER_PUBLIC_URL: http://localhost:${OZWELL_COMPUTER_HOST_PORT:-2069}
       # Off by default: the read-only ./dist mount means an upgrade can't replace the
       # build, and a local build's version isn't comparable with releases. CI sets it
       # to cover the update endpoints.
@@ -51,7 +52,7 @@ services:
           # Fail clearly instead of creating an empty root-owned ./dist
           create_host_path: false
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:2069/health').then(r => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1))"]
       interval: 2s
       timeout: 2s
       start_period: 60s

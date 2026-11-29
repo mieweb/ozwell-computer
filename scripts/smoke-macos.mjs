@@ -7,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const help = `Usage: node scripts/smoke-macos.mjs [options]
-  --url <url>           Native Ozwell URL (or OZWELL_COMPUTER_URL; default http://127.0.0.1:8081)
+  --url <url>           Native Nebuchadnezzar URL (or OZWELL_COMPUTER_URL; default http://127.0.0.1:2069)
   --token-file <path>   Read the access token from a file (or OZWELL_COMPUTER_TOKEN)
   --window <id>         Capture and inspect one window from /api/v1/windows
   --out <path>          Save the screenshot as PNG (optional)
@@ -20,7 +20,7 @@ available, and MCP screenshot/window tools. Does not launch apps or send input.
 `;
 
 async function main() {
-  const options = { url: process.env.OZWELL_COMPUTER_URL ?? 'http://127.0.0.1:8081', requireA11y: false, sessionOnly: false };
+  const options = { url: process.env.OZWELL_COMPUTER_URL ?? 'http://127.0.0.1:2069', requireA11y: false, sessionOnly: false };
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
     if (arg === '--help') { console.log(help); return; }
@@ -97,7 +97,7 @@ async function main() {
   } else {
     assert(!options.requireA11y, `Accessibility is required: ${accessibility.reason}`);
   }
-  const client = new Client({ name: 'ozwell-native-smoke', version: '1' });
+  const client = new Client({ name: 'nebuchadnezzar-native-smoke', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL('/mcp', base), { requestInit: { headers } });
   try {
     await client.connect(transport);

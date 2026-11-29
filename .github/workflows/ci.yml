@@ -114,7 +114,7 @@ jobs:
         run: npm test
       - name: Logs on failure
         if: failure()
-        run: docker compose exec -T ozwell-computer journalctl --no-pager -n 300
+        run: docker compose exec -T neb journalctl --no-pager -n 300
       - name: Stop the test container
         if: always()
         run: docker compose down -v

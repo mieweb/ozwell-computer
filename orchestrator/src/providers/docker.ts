@@ -146,7 +146,7 @@ export class DockerProvider implements Provider {
       Image: this.image,
       Hostname: id,
       Tty: true,
-      Env: Object.entries({ ...this.env, OZWELL_COMPUTER_TOKEN: token }).map(([k, v]) => `${k}=${v}`),
+      Env: Object.entries({ ...this.env, OZWELL_COMPUTER_PORT: String(PORT), OZWELL_COMPUTER_TOKEN: token }).map(([k, v]) => `${k}=${v}`),
       Labels: {
         [LABEL.managed]: 'true',
         [LABEL.owner]: opts.owner.id,

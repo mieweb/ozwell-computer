@@ -9,7 +9,7 @@ import { loadConfig } from '../dist/config.js';
 
 const args = process.argv.slice(2);
 const { config } = loadConfig(process.env, args);
-const native = config.backend === 'macos';
+const native = config.backend !== 'x11';
 const tokenFile = config.tokenFile;
 
 if (!native && !process.env.OZWELL_COMPUTER_TOKEN) {
@@ -31,9 +31,10 @@ const portGiven = process.env.OZWELL_COMPUTER_PORT || args.some((a) => a === '--
 if (!portGiven) {
   let composePort = null;
   try { if (isRunning()) composePort = new URL(url()).port; } catch { /* no docker */ }
-  if (composePort === '8080') {
-    args.push('--port', '8081');
-    process.stderr.write('[start] the compose service is on port 8080; using 8081\n');
+  if (composePort === String(config.port)) {
+    const alternatePort = config.port + 1;
+    args.push('--port', String(alternatePort));
+    process.stderr.write(`[start] the compose service is on port ${composePort}; using ${alternatePort}\n`);
   }
 }
 

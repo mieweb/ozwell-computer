@@ -1,7 +1,7 @@
 # macOS / OrbStack: use with compose.yml (see README).
 # Requires Docker Compose 2.24.4+ for !override.
 services:
-  ozwell-computer:
+  neb:
     # The base image currently supports amd64 only; OrbStack emulates it on Apple Silicon.
     platform: linux/amd64
     # Replace the list: normal merging would retain the Linux / LXCFS resource mounts

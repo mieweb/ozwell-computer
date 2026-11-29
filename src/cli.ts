@@ -3,6 +3,7 @@ import pino from 'pino';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, openSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { hostname } from 'node:os';
 import { HELP, loadConfig, sessionEnv, type Config } from './config.js';
 import { resolveToken } from './auth/token.js';
 import { redactUrl } from './auth/plugin.js';
@@ -15,6 +16,10 @@ import { Updater } from './update.js';
 import { ensureSettingsDaemon } from './theme.js';
 import { BrowserBridge } from './browser/bridge.js';
 import { browserSocketPath } from './browser/protocol.js';
+import type { Socket } from 'node:net';
+import type { FastifyInstance } from 'fastify';
+import type { DeviceConnector as Connector } from './device/connector.js';
+import { EmergencyCircuit, emergencyPath, fireEmp, rearmEmp, EMP_EXIT, EMP_LATCHED_EXIT, EMP_MESSAGE, PLAQUE } from './neb/emergency.js';
 
 /**
  * Mirror of our output onto a terminal named by OZWELL_COMPUTER_CONSOLE. The container's
@@ -34,6 +39,7 @@ function toConsole(text: string) {
 export function createLogger(level: string) {
   const opts = {
     level,
+    base: { pid: process.pid, hostname: hostname(), daemon: 'nebuchadnezzar' },
     redact: { paths: ['req.headers.authorization', 'req.headers["x-auth-token"]', 'req.headers.cookie'], censor: 'REDACTED' },
     serializers: {
       req: (req: any) => ({ method: req.method, url: redactUrl(req.url ?? ''), route: req.routeOptions?.url, remoteAddress: req.ip }),
@@ -151,11 +157,44 @@ async function main() {
   const { config, args } = loaded;
   if (args.help) { process.stdout.write(HELP); return; }
   if (args.version) { process.stdout.write(VERSION + '\n'); return; }
+  if (args.emp) {
+    fireEmp(emergencyPath(config));
+    process.stdout.write(`${EMP_MESSAGE}\nLatch: ${emergencyPath(config)}\n`);
+    return;
+  }
+  if (args.rearm) {
+    rearmEmp(emergencyPath(config));
+    process.stdout.write('Neb EMP rearmed. Restart the daemon when the ship is ready.\n');
+    return;
+  }
   // Before anything connects to the bus or spawns: children inherit process.env.
   Object.assign(process.env, sessionEnv(process.env));
 
   const offline = args.printMcpTools;
   const log = createLogger(offline ? 'silent' : config.logLevel);
+  let app: FastifyInstance | undefined;
+  let connector: Connector | null = null;
+  const sockets = new Set<Socket>();
+  const emergency = offline ? undefined : new EmergencyCircuit(emergencyPath(config));
+  if (emergency) {
+    process.title = 'nebuchadnezzar';
+    try {
+      emergency.start(() => {
+        log.fatal({ event: 'neb.emp', latch: emergency.path }, EMP_MESSAGE);
+        // Do not await graceful shutdown: revoke admission, sever all transports
+        // (including upgraded VNC/PTY sockets), then exit with pending work intact.
+        connector?.sever();
+        app?.server.close();
+        for (const socket of sockets) socket.destroy();
+        process.exit(EMP_EXIT);
+      });
+    } catch (error) {
+      process.stderr.write(`nebuchadnezzar: ${(error as Error).message}\n`);
+      process.exit(EMP_LATCHED_EXIT);
+    }
+    process.once('exit', () => emergency.close());
+    banner(PLAQUE);
+  }
   let token: string | null = null;
   let tokenSource: 'config' | 'file' | 'generated' | null = null;
   if (!config.authDisabled && !offline) {
@@ -190,7 +229,11 @@ async function main() {
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
   // Firefox's extension connects here for the cookie API (exec-gated, like file access).
   const browser = offline || !config.exec || config.backend !== 'x11' ? null : new BrowserBridge(browserSocketPath(), log);
-  const app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
+  app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log, emergency });
+  app.server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
 
   if (args.printMcpTools) {
     // The catalog the orchestrator proxies (orchestrator/ reads docs/mcp-tools.json).
@@ -207,10 +250,10 @@ async function main() {
   await app.listen({ port: config.port, host: config.host });
 
   const { DeviceConnector } = await import('./device/connector.js');
-  const connector = config.orchestratorUrl ? new DeviceConnector({
+  connector = config.orchestratorUrl ? new DeviceConnector({
     url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
     stateFile: config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json'),
-    name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log },
+    name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log, emergency },
   }) : null;
   if (connector) await connector.start();
 
@@ -229,7 +272,7 @@ async function main() {
     // Configured tokens are never printed. Written to stderr, not the structured log.
     openUrl = `${base}?token=${encodeURIComponent(token!)}`;
     const how = tokenSource === 'generated' ? 'generated a token' : 'using the generated token';
-    banner(`ozwell-computer: ${how} (stored in ${config.tokenFile})\n  open ${openUrl}`);
+    banner(`nebuchadnezzar: ${how} (stored in ${config.tokenFile})\n  open ${openUrl}`);
   } else {
     log.info(`viewer: ${base}?token=<OZWELL_COMPUTER_TOKEN>`);
   }
@@ -239,11 +282,11 @@ async function main() {
   const stop = async (sig: string) => {
     if (stopping) return;
     stopping = true;
-    log.info({ sig }, 'shutting down');
+    log.info({ sig }, 'Dream is gone from me — Nebuchadnezzar standing down.');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
     await connector?.stop();
-    await app.close().catch(() => undefined);
+    await app?.close().catch(() => undefined);
     updater?.stop();
     await browser?.close();
     await desktop.stop();
@@ -257,14 +300,14 @@ async function main() {
 }
 
 process.on('uncaughtException', (e) => {
-  toConsole(`ozwell-computer: uncaught exception: ${e?.stack ?? e}\n`);
-  process.stderr.write(`ozwell-computer: uncaught exception: ${e?.stack ?? e}\n`);
+  toConsole(`nebuchadnezzar: uncaught exception: ${e?.stack ?? e}\n`);
+  process.stderr.write(`nebuchadnezzar: uncaught exception: ${e?.stack ?? e}\n`);
   process.exit(1);
 });
 
 main().catch((e) => {
-  toConsole(`ozwell-computer: ${(e as Error)?.message ?? e}\n`);
-  process.stderr.write(`ozwell-computer: ${(e as Error)?.message ?? e}\n`);
+  toConsole(`nebuchadnezzar: ${(e as Error)?.message ?? e}\n`);
+  process.stderr.write(`nebuchadnezzar: ${(e as Error)?.message ?? e}\n`);
   if (process.env.OZWELL_COMPUTER_LOG_LEVEL === 'debug') process.stderr.write(`${(e as Error)?.stack}\n`);
   process.exit(1);
 });

@@ -1,5 +1,5 @@
 [Unit]
-Description=ozwell-computer (noVNC + HTTP API + MCP)
+Description=Nebuchadnezzar (noVNC + HTTP API + MCP)
 # The desktop's login session provides X :0 and the user's session bus (/run/user/UID/bus).
 After=ozwell-computer-desktop.service network.target
 Requires=ozwell-computer-desktop.service
@@ -20,6 +20,8 @@ EnvironmentFile=-/etc/default/ozwell-computer
 ExecStart=/usr/bin/node @PREFIX@/dist/cli.js
 Restart=always
 RestartSec=1
+# EMP and its persistent startup latch require a local operator to rearm.
+RestartPreventExitStatus=70 78
 NoNewPrivileges=yes
 # GET /api/v1/logs/entries runs journalctl: read the whole system journal. Processes the
 # server starts (run_command, the terminal) inherit this too; that is accepted
@@ -35,3 +37,4 @@ TasksMax=infinity
 
 [Install]
 WantedBy=multi-user.target
+Alias=ozwell-computer.service neb.service

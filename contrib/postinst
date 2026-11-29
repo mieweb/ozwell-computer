@@ -5,7 +5,7 @@ set -e
 # Never stop or restart ozwell-computer-upgrade.service here (or in prerm): in-app
 # upgrades run apt/dpkg *inside* that service, so doing so would kill this very
 # transaction halfway. test/unit/packaging.test.ts enforces this.
-UNITS="ozwell-computer-desktop.service ozwell-computer.service ozwell-computer-upgrade.path"
+UNITS="ozwell-computer-desktop.service nebuchadnezzar.service ozwell-computer-upgrade.path"
 # Replaced by ozwell-computer-desktop.service; dpkg has already removed their files.
 LEGACY_UNITS="ozwell-computer-session.service ozwell-computer-xvfb.service ozwell-computer-dbus.service"
 
@@ -17,7 +17,36 @@ case "$1" in
                 --gecos "ozwell-computer session" desktop
         fi
 
+        # Old installations used 8080 implicitly. Pin that value once when renaming
+        # the daemon, unless the administrator already selected a port. New config
+        # explicitly selects 2069. Keep the marker beside root-owned configuration,
+        # rather than in the writable desktop user's state directory.
+        config=/etc/default/ozwell-computer
+        marker=/etc/default/ozwell-computer.nebuchadnezzar-migrated
+        if [ -f "$config" ] && [ ! -e "$marker" ]; then
+            if [ -n "$2" ] && ! grep -q '^[[:space:]]*OZWELL_COMPUTER_PORT[[:space:]]*=' "$config"; then
+                printf '\n# Preserve the port of this installation before the Nebuchadnezzar rename.\nOZWELL_COMPUTER_PORT=8080\n' >> "$config"
+            fi
+            (umask 077; : > "$marker")
+        fi
+
         command -v systemctl >/dev/null 2>&1 || exit 0
+
+        # Capture the loaded old unit before enable/daemon-reload resolves its new
+        # alias. Stop just that process; desktop applications remain running.
+        renamed_running=
+        if [ -d /run/systemd/system ] && [ -n "$2" ] && \
+            [ "$(systemctl show -P Id ozwell-computer.service 2>/dev/null || true)" = ozwell-computer.service ] && \
+            systemctl is-active --quiet ozwell-computer.service; then
+            systemctl stop ozwell-computer.service
+            renamed_running=1
+        fi
+
+        # Transfer enablement without enabling a previously disabled daemon.
+        if [ -L /etc/systemd/system/multi-user.target.wants/ozwell-computer.service ]; then
+            rm -f /etc/systemd/system/multi-user.target.wants/ozwell-computer.service
+            systemctl enable nebuchadnezzar.service >/dev/null
+        fi
 
         # Drop the legacy units' links; the desktop unit inherits their being enabled.
         legacy=
@@ -53,7 +82,11 @@ case "$1" in
             else
                 # Upgrade: restart only the server. Restarting the desktop would close every
                 # application on it.
-                systemctl try-restart ozwell-computer.service
+                if [ -n "$renamed_running" ]; then
+                    systemctl start nebuchadnezzar.service
+                else
+                    systemctl try-restart nebuchadnezzar.service
+                fi
                 # The legacy units ran the desktop: start its replacement even if the server
                 # is stopped (try-restart left it alone).
                 if [ "${legacy_pid:-0}" -gt 0 ] 2>/dev/null; then

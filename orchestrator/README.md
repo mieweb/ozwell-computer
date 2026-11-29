@@ -5,6 +5,16 @@ and shared equipment through one authenticated endpoint. Devices connect outward
 to a self-hosted server; authorized clients discover their capabilities and run
 work through that connection. Resource leases coordinate agents and local users.
 
+**Nebuchadnezzar**, or **Neb** (`neb`), is the execution foothold on each computer.
+The orchestrator handles enrollment, inventory, authorization and routing; Neb
+performs the local desktop/application/shell operations under its OS account.
+Neb’s default listener is port **2069**. The orchestrator keeps its own endpoint
+and port (8090 in the local pilot). Managed Docker/opensource-server providers
+explicitly set `OZWELL_COMPUTER_PORT=8080` to retain existing computer endpoints.
+The project/package name, `OZWELL_COMPUTER_*`
+settings and existing protocol identifiers remain compatible with ozwell-computer.
+`nebuchadnezzar` is the full command name; `ozwell-computer` remains an alias.
+
 > The reverse-channel pilot below is runnable. The product contract following it
 > describes the broader target; [plan.md](plan.md) tracks unfinished work. Existing
 > managed-computer deployment instructions remain in [OPERATIONS.md](OPERATIONS.md).
@@ -62,7 +72,7 @@ Run the computer daemon in the OS user/session that should be controlled. For
 example, from the repository root on a configured Mac:
 
 ```bash
-node dist/cli.js --backend macos --port 8081 --update-url off \
+node dist/cli.js --backend macos --update-url off \
   --orchestrator http://127.0.0.1:8090 \
   --enrollment-token-file /tmp/ozwell-device-enrollment \
   --connector-state-file "$HOME/.config/ozwell-computer/mac-device.json" \
@@ -71,7 +81,10 @@ node dist/cli.js --backend macos --port 8081 --update-url off \
 
 Use `--backend windows` in an interactive Windows login or `--backend x11` with
 the appropriate display on Linux. Follow the platform's native driver setup
-first. Use a distinct persistent connector state file for each daemon/user.
+first. An installed package runs the same command as `neb`; the checkout command
+above uses `node dist/cli.js`. Neb listens on 2069 by default; use `--port 2070`
+or another explicit port for a second daemon on the same host. Use a distinct
+persistent connector state file for each daemon/user.
 It contains the private device key; keep it local. Once enrolled, subsequent
 starts use that identity and need no enrollment credential. The enrollment
 credential expires after five minutes and can be used once; remove its file
@@ -109,6 +122,44 @@ the same bearer/user/agent headers. Tools are `list_devices`, `device_status`,
 takes `device_id`, `name`, `arguments`, and for desktop work `lease_id`/`fence`.
 The device's advertised tools and session state appear in inventory. The daemon's
 local API token is never forwarded to the orchestrator.
+
+These enrollment, inventory, lease and device-call routes belong to the
+orchestrator. Neb’s local `:2069` viewer, `/api/v1/*` and `/mcp` are execution
+surfaces with their own token; they are not the orchestrator’s control-plane API.
+The reverse channel lets the orchestrator reach Neb without publishing that
+local listener to the network.
+
+### Local EMP
+
+`neb --emp` persistently latches an emergency stop on the computer. It severs
+Neb’s reverse connection and HTTP/MCP/WebSocket access and blocks new remote
+work, including direct local API access. This is separate from releasing a
+desktop lease or revoking a registration in the orchestrator. Restarting Neb
+does not clear the latch.
+
+The operator must inspect the machine, stop Neb or its service, and run
+`neb --rearm` locally with the same backend/token-file configuration before
+restarting it. The default latch is `neb.emp` beside the token file. `--emp-file`
+or `NEB_EMP_FILE` selects an explicit per-daemon path, which must be shared by
+that daemon and its local EMP/rearm commands and survive service/container
+restarts. There is no remote EMP-reset route or MCP tool.
+Different token filenames under one parent directory share the default latch;
+use separate token-file directories or distinct explicit EMP paths for independent
+daemons. Neb rejects a second daemon attempting to own the same EMP path.
+See [the local recovery procedure](../README.md#local-emergency-stop-emp).
+
+Neb checks the latch at request admission and schedules a monitor every 100 ms;
+this is not a guaranteed deadline when the event loop is blocked. A tripped
+running daemon exits 70; a startup blocked by the latch exits 78. Its startup
+plaque reads `Mark III No. 11 — Nebuchadnezzar — remote access daemon.`; channel
+readiness/loss and EMP messages retain the normal structured log fields.
+
+EMP does not undo completed work or guarantee termination of detached commands
+or instrument acquisitions. Their state still needs inspection and, where
+applicable, the separate coordination-ledger reconciliation below. The
+orchestrator reports the disconnected target as unavailable; it cannot rearm it.
+The local CLI is not a security boundary against code already running with shell
+authority as Neb’s OS account.
 
 Revocation is `device-admin.ts ... revoke <device_id>`: the registry persists it
 and closes the channel. Enrolling again after revocation requires a new connector
@@ -204,7 +255,7 @@ flowchart TB
     edge["Local listener or reverse proxy: route authentication"] --> orch
     orch["Orchestrator: identity, grants, discovery, routing, runs"] --> db
     db[("Database layer: SQLite local / PostgreSQL cluster")]
-    connector["Device connector: machine identity and local policy"] -->|"Outbound authenticated channel"| edge
+    connector["Neb: connector identity and local execution policy"] -->|"Outbound authenticated channel"| edge
     connector --> workers["Workers in authorized OS sessions"]
     workers --> desktop["Desktop backend: X11, Cua or open-computer-use"]
     workers --> adapters["Application and equipment adapters"]
@@ -287,6 +338,10 @@ userinfo is not an authorization assertion. Upstream access tokens are neither
 logged nor forwarded to device connectors.
 
 ### Browser, agent and device routes
+
+This table specifies authentication on the **orchestrator’s** ingress. It does
+not describe Neb’s local listener (standalone default 2069) or move local
+execution routes into nginx.
 
 | Route | Authentication |
 |---|---|

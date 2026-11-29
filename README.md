@@ -1,6 +1,16 @@
-# ozwell-computer
+# ozwell-computer · Nebuchadnezzar
 
-One HTTP port that serves an X11 desktop to people and to agents:
+**Nebuchadnezzar**, or **Neb** (`neb`), is the local execution daemon: the foothold
+where computer work runs under an OS account. Its default port is **2069**. The
+project, npm/Debian package, environment variables and existing protocol identifiers
+remain `ozwell-computer` for compatibility; `ozwell-computer` remains a CLI alias.
+The full `nebuchadnezzar` command is also available.
+
+Ozwell Orchestrator handles enrollment, discovery and routing to Neb. Neb performs
+the local desktop, application and shell operations, checks session availability,
+and enforces its local coordination and emergency-stop state.
+
+One HTTP port serves an X11 desktop to people and agents:
 
 - `/`: a noVNC viewer for humans, with presence cursors, local clipboard sharing and special keys
 - `/api/v1/*`: JSON API for screenshots, input, windows, clipboard, accessibility, processes, files and Firefox's cookies (Swagger UI at `/api/docs`, OpenAPI at `/api/docs/json`)
@@ -23,12 +33,16 @@ authorization is tracked as wave two in [the implementation plan](orchestrator/p
 
 ## Architecture
 
-The suite has four layers. The orchestrator manages a computer's lifecycle (create,
-list, destroy) through the provider, but talks to the ozwell-computer server directly
-for readiness checks (`GET /health`) and proxied MCP tool calls. A deployment therefore
-needs network access from the orchestrator to both the provider API and every computer.
-The lower layers work on their own: you can run the container (layer 3) without an
-orchestrator, or the server (layer 4) without the container.
+Managed Linux computers use four layers. The orchestrator manages lifecycle
+(create, list, destroy) through the provider and talks directly to Neb for
+readiness checks (`GET /health`) and proxied MCP calls. That deployment needs
+network access from the orchestrator to the provider API and every managed computer.
+The Docker and opensource-server providers explicitly configure Neb on port 8080
+to preserve existing managed-computer endpoints; standalone/image defaults are 2069.
+Registered devices instead maintain outbound authenticated channels; they need
+neither a provisioning provider nor an inbound control port. The diagram shows the
+managed-computer path. Its lower layers also run independently: a container
+(layer 3) without an orchestrator, or Neb (layer 4) without a container.
 
 ```mermaid
 flowchart TB
@@ -49,8 +63,8 @@ flowchart TB
         systemd["systemd (PID 1)"]
         desk["Xvfb :0, D-Bus,<br/>xfwm4 + xfce4-panel, AT-SPI"]
         apps["apps: terminal, Thunar, Firefox"]
-        subgraph L4["Layer 4: ozwell-computer (this repo)"]
-            server["server on :8080<br/>/ viewer, /api/v1, /mcp, /websockify"]
+        subgraph L4["Layer 4: Nebuchadnezzar execution daemon"]
+            server["neb on :8080 (provider override)<br/>/ viewer, /api/v1, /mcp, /websockify"]
         end
     end
 
@@ -67,10 +81,11 @@ flowchart TB
 ```
 
 1. **Orchestrator** ([orchestrator/](orchestrator/README.md)): the single MCP endpoint
-   most clients use. It is stateless and per user: it adds `list_computers`,
+   most clients use. Its managed-computer path is stateless and per user: it adds `list_computers`,
    `create_computer`, `get_computer` and `destroy_computer`, and proxies every
    ozwell-computer tool with an extra `instance_id`. It authenticates Ozwell with a
-   pre-shared key and scopes every call to `X-Ozwell-User-Id`.
+   pre-shared key and scopes every call to `X-Ozwell-User-Id`. Registered-device
+   mode adds a durable registry and reverse-channel routing.
 2. **Provider** ([orchestrator/src/providers/](orchestrator/src/providers/types.ts)): the
    adapter to a computer runtime, selected by `PROVIDER_URI`'s scheme. It implements
    `list(owner)`, `get(id)`, `create({ owner, displayName })` and `destroy(id)`, and keeps
@@ -79,18 +94,20 @@ flowchart TB
 3. **Container** ([Dockerfile](Dockerfile)): the standard runtime for one computer.
    systemd runs as PID 1 and starts the package's units: the session D-Bus, `Xvfb :0`,
    the XFCE session (xfwm4, panels, AT-SPI) and the server, all as the `desktop` user.
-   The token arrives as `OZWELL_COMPUTER_TOKEN`; port 8080 is the only one exposed.
-4. **ozwell-computer** ([src/](src/server.ts)): the core of this repository. One HTTP
+   The token arrives as `OZWELL_COMPUTER_TOKEN`. Standalone containers use 2069;
+   managed providers set `OZWELL_COMPUTER_PORT=8080` for endpoint compatibility.
+4. **Nebuchadnezzar (`neb`)** ([src/](src/server.ts)): the execution daemon in this
+   repository. One HTTP
    port serves the noVNC viewer for people, the JSON API and the MCP server for agents,
-   all behind one access token. It talks to X directly and runs the VNC server
-   in-process.
+   all behind one access token. The X11 backend talks to X directly and runs VNC
+   in-process; native backends attach to the daemon user's desktop session.
 
 ## Run the container
 
 For local macOS development, see [macOS with OrbStack](#macos-with-orbstack).
 
 ```bash
-docker run -d -p 8080:8080 \
+docker run -d -p 2069:2069 \
   --tmpfs /run --tmpfs /run/lock -v /sys/fs/cgroup:/sys/fs/cgroup:rw --cgroupns=host \
   -e OZWELL_COMPUTER_TOKEN=$(openssl rand -hex 24) \
   ghcr.io/mieweb/ozwell-computer:latest
@@ -100,7 +117,7 @@ Inside the container, the `desktop` user has passwordless sudo. Prefer Podman wi
 `--userns=auto` so container root isn't host root; see
 [Security: sudo and user namespaces](#security-sudo-and-user-namespaces).
 
-Open `http://localhost:8080/?token=<token>`. The server sets an HttpOnly cookie and
+Open `http://localhost:2069/?token=<token>`. The server sets an HttpOnly cookie and
 redirects, which removes the token from the address bar.
 
 If you don't set a token, the server generates one, stores it in
@@ -115,7 +132,7 @@ package provides these units, both running as the `desktop` user:
 | Unit | Purpose |
 |---|---|
 | `ozwell-computer-desktop.service` | `xinit /etc/X11/Xsession startxfce4 -- Xvfb :0 ...` at `$OZWELL_COMPUTER_SCREEN`, in a PAM login session (`/etc/pam.d/ozwell-computer`: Debian's `common-account` and `common-session`), so `pam_systemd` starts the user's session D-Bus at `/run/user/<uid>/bus`. The session is xfce4-session running xfwm4, xfdesktop (a plain backdrop, set in `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml`) and `xfce4-panel` (a top bar with an Applications menu and clock, and a bottom dock with launchers and running apps). These come from Debian's own xfce4-session and xsettings defaults; the AT-SPI bus starts on demand (D-Bus activation) when an app enables accessibility, and Thunar is the file manager. |
-| `ozwell-computer.service` | this server (`Requires=` the desktop) |
+| `nebuchadnezzar.service` | Neb daemon (`Requires=` the desktop); `ozwell-computer.service` remains a compatibility alias |
 
 Apps launched through the API share the session bus (`DISPLAY=:0`, and the server sets
 `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` from its UID) and have the GTK/Qt
@@ -165,7 +182,7 @@ lands as that unprivileged uid, not host root.
 Either pass `--userns=auto`:
 
 ```bash
-podman run -d --userns=auto --systemd=always -p 8080:8080 ghcr.io/mieweb/ozwell-computer:latest
+podman run -d --userns=auto --systemd=always -p 2069:2069 ghcr.io/mieweb/ozwell-computer:latest
 ```
 
 or make it the default for every container (including `docker compose` against
@@ -232,7 +249,8 @@ and runtimes that support it. This hasn't been tested with this image.
 ## Debian package
 
 `ozwell-computer_<version>_<arch>.deb` installs the app under `/opt/ozwell-computer`,
-the systemd units, `/usr/bin/ozwell-computer`, and the desktop configuration
+the systemd units, `/usr/bin/neb` (with `/usr/bin/ozwell-computer` as a compatibility
+alias), and the desktop configuration
 (`/etc/xdg/...`). Settings go in `/etc/default/ozwell-computer`.
 - It needs Node.js 24 or newer from NodeSource, which provides the `nodejs` package.
 - Installing it creates the `desktop` user, then enables and starts the services.
@@ -327,12 +345,23 @@ by `npm run build`, and `bin/X` is generated from `bin/X.in` with `@PREFIX@` fil
 ## Run without Docker
 
 ```bash
-npx @mieweb/ozwell-computer                          # attach to $DISPLAY, bind 127.0.0.1:8080
-npx @mieweb/ozwell-computer --spawn-xvfb --display :99 # headless desktop for development (needs Xvfb)
+npx --package @mieweb/ozwell-computer neb                          # attach to $DISPLAY on 127.0.0.1:2069
+npx --package @mieweb/ozwell-computer neb --spawn-xvfb --display :99 # headless development (needs Xvfb)
 ```
+
+An installed package exposes `neb`; from a built checkout, `node dist/cli.js`
+runs the same entry point. Existing `ozwell-computer` invocations remain valid.
+Use an explicit `--port` when retaining an older listener or running multiple
+daemons; implicit listeners now use 2069.
 
 When no token is configured, one is generated and stored in
 `~/.config/ozwell-computer/token`, and a one-time access URL is printed to stderr.
+The startup log includes the identity plaque
+`Mark III No. 11 — Nebuchadnezzar — remote access daemon.` Operational logs retain
+their structured fields and trace IDs. The reverse channel announces
+`Signal acquired… dropping you at [host]… jack in.` when ready and
+`Dream is gone from me — remote signal lost.` on disconnect. These messages
+contain no access tokens and do not change the logging or control protocol.
 
 ### Native macOS pilot (no container)
 
@@ -342,10 +371,11 @@ permissions using the [native setup guide](docs/native-macos.md). Then, from a c
 ```bash
 npm ci
 npm run build
-node dist/cli.js --backend macos --host 127.0.0.1 --port 8081 --update-url off
+node dist/cli.js --backend macos --host 127.0.0.1 --update-url off
 ```
 
-This operates the logged-in Mac user session. It does not create an isolated desktop
+This listens on 2069; add `--port 2070` when a container already uses that port.
+It operates the logged-in Mac user session. It does not create an isolated desktop
 or contain agents. `/` shows a screenshot preview; live VNC is unavailable in this
 pilot. Exec and filesystem APIs default to disabled on macOS; `--exec` explicitly
 enables them with the server process's Mac account permissions. Native app launch
@@ -358,7 +388,7 @@ capture, windows and accessibility without sending input.
 
 | Variable / flag | Default | |
 |---|---|---|
-| `OZWELL_COMPUTER_PORT` / `--port` | `8080` | |
+| `OZWELL_COMPUTER_PORT` / `--port` | `2069` | |
 | `OZWELL_COMPUTER_HOST` / `--host` | `0.0.0.0` in a container, otherwise `127.0.0.1` | |
 | `OZWELL_COMPUTER_TOKEN` / `--token` | generated | Pre-shared key |
 | `OZWELL_COMPUTER_TOKEN_FILE` | `/var/lib/ozwell-computer/token` (container) or `~/.config/ozwell-computer/token` | Where a generated token is kept |
@@ -368,16 +398,17 @@ capture, windows and accessibility without sending input.
 | `OZWELL_COMPUTER_FRAME_ANCESTORS` / `--frame-ancestors` | none | Origins, space or comma separated (`https://app.ozwell.ai https://*.example.com`), allowed to embed the viewer in an iframe, via CSP `frame-ancestors`. The viewer is always frameable by its own origin |
 | `OZWELL_COMPUTER_CPUS` / `--cpus` | detected | CPU capacity the toolbar's CPU % is relative to (`ozwell_cpus`). Detected from cgroup `cpu.max` and CPU affinity; set it when the limit sits outside the container's view, e.g. a Proxmox LXC `cpulimit` around a Docker host |
 | `OZWELL_COMPUTER_AUTH_DISABLED` / `--no-auth` | `false` | Logs loud warnings |
-| `OZWELL_COMPUTER_BACKEND` / `--backend` | `x11` | `macos` selects the native macOS pilot |
+| `OZWELL_COMPUTER_BACKEND` / `--backend` | `x11` | `macos` and `windows` select native session backends |
 | `DISPLAY` / `--display` | `:0` | |
 | `OZWELL_COMPUTER_SPAWN_XVFB` / `--spawn-xvfb` | `false` | Development only |
 | `OZWELL_COMPUTER_SCREEN` / `--screen` | `1920x1080x24` | |
 | `OZWELL_COMPUTER_VIEW_ONLY` / `--view-only` | `false` | VNC viewers can't send input |
 | `OZWELL_COMPUTER_A11Y` / `--a11y` | `auto` | `auto`, `on` or `off` |
-| `OZWELL_COMPUTER_EXEC` / `--exec` / `--no-exec` | `true` on X11, `false` on macOS | Controls the process, PTY, file and app-launch APIs |
+| `OZWELL_COMPUTER_EXEC` / `--exec` / `--no-exec` | `true` on X11, `false` on macOS/Windows | Controls the process, PTY, file and app-launch APIs |
 | `OZWELL_COMPUTER_VNC_BACKEND` / `--vnc-backend` | `builtin` | `external:[host:]port` proxies to another VNC server, such as x11vnc |
 | `OZWELL_COMPUTER_FS_ROOT` / `--fs-root` | `/` | Root directory for the file API |
 | `OZWELL_COMPUTER_LOG_LEVEL` / `--log-level` | `info` | |
+| `NEB_EMP_FILE` / `--emp-file` | `neb.emp` beside the configured token file | Persistent local emergency latch; select a distinct path for each independently controlled daemon |
 
 ## Authentication
 
@@ -393,10 +424,52 @@ There is one key and one role, so anyone holding the token has full control. Put
 in front of the server, and use `OZWELL_COMPUTER_EXEC=false` or `--view-only` when less
 access is appropriate.
 
+## Local emergency stop (EMP)
+
+`neb --emp` latches a local emergency stop. Neb closes its reverse connection and
+HTTP/MCP/WebSocket access and refuses new remote work. The default latch is
+`neb.emp` in the token file’s directory; `--emp-file` or `NEB_EMP_FILE` selects an
+explicit path. Persist that state so restarting the process or its service cannot
+silently restore access. Different token filenames in the same parent directory
+share that default latch and owner marker. Independently controlled daemons need
+separate token-file parent directories or distinct explicit `--emp-file` paths.
+
+Use the same backend and token-file selection as the daemon you intend to stop.
+For an installed daemon with an explicit token path:
+
+```bash
+neb --emp --emp-file /path/to/neb/neb.emp
+```
+
+After inspecting the machine, stop the daemon/service and rearm it locally, then
+restart it with its normal configuration:
+
+```bash
+neb --rearm --emp-file /path/to/neb/neb.emp
+```
+
+Rearm requires the daemon to be stopped. EMP and rearm are local CLI operations;
+there is no HTTP, MCP or orchestrator tool that clears the latch. The OS user must
+have access to the daemon’s state files. Keep the latch and token state persistent
+in container deployments.
+Local CLI control is not a security boundary against code already running as the
+same OS account with shell/filesystem authority; EMP does not sandbox that account.
+
+The daemon checks the latch at request admission and schedules a monitor every
+100 ms. That interval is not a guaranteed deadline when the event loop is blocked. When
+tripped, it logs `Sentinels approaching. EMP fired — remote access severed.` and
+exits with code 70. Startup with an existing latch exits with code 78. Run the
+daemon with the same `--emp-file` when using the explicit commands above.
+
+EMP cuts access; it does not roll back completed work or guarantee cancellation
+of detached background commands. Inspect ongoing processes, acquisitions and
+physical equipment before rearming. An unresolved coordination ledger still needs
+its separate local reconciliation; rearm does not assert that prior work is idle.
+
 ## API quick tour
 
 ```bash
-T="Authorization: Bearer $TOKEN"; B=http://localhost:8080/api/v1
+T="Authorization: Bearer $TOKEN"; B=http://localhost:2069/api/v1
 curl -H "$T" "$B/screenshot?max_dimension=1280" -D - -o s.png     # note X-Screenshot-Id
 curl -H "$T" "$B/screenshot?window=0x1a00004&ocr=true"             # JSON with image_base64 and OCR text
 curl -H "$T" -H 'content-type: application/json' \
@@ -430,7 +503,7 @@ curl -N -H "$T" $B/events                                           # SSE: windo
 
 ## MCP
 
-Point any MCP client at `http://host:8080/mcp` with header
+Point any MCP client at `http://host:2069/mcp` with header
 `Authorization: Bearer <token>`. Each session appears as an agent participant in the
 viewer.
 
@@ -502,11 +575,18 @@ Cancel button (hidden in view-only mode).
 with your local `./dist` mounted over `/opt/ozwell-computer/dist`.
 On macOS, apply the [OrbStack override](#macos-with-orbstack) before starting it.
 
+The Compose project is now `nebuchadnezzar`, with service `neb`. To keep the
+previous default project's `state` volume, use `docker compose -p ozwell-computer`
+for this checkout or set `COMPOSE_PROJECT_NAME=ozwell-computer`. Before starting
+the new service, deliberately stop the old `ozwell-computer` service using its
+previous Compose configuration. The new configuration does not automatically
+remove that old container. Retain the state volume during the migration.
+
 ```bash
 nvm use                 # Node 26 (.nvmrc); the container runs the base image's Node 24
 make deps               # npm ci
 make build              # ./dist must exist before the first `docker compose up`
-docker compose up       # prints "open http://localhost:8080/?token=…" (use -d, then
+docker compose up       # prints "open http://localhost:2069/?token=…" (use -d, then
                         # `docker compose logs`, to run it in the background)
 npm run watch           # rebuild on save; restarts the server in the container (about 1 s);
                         # viewer JS/CSS changes need only a page reload
@@ -524,7 +604,7 @@ npm test                # full regression: unit + integration (API, VNC, MCP, a1
 - **`npm start`** runs the server on this host against `$DISPLAY` and opens the link
   in your default browser.
   - It reuses the compose service's generated token when that service is running.
-  - It moves to port 8081 if compose is already on 8080.
+  - It moves to port 2070 if compose is already on 2069.
 - **Coverage guard:** a full integration run fails if any documented API route never
   returned a 2xx, or any MCP tool was never called. It reads the server's own counters
   from `/api/v1/metrics`, so new routes and tools need a test. Runs filtered to some files or tests skip
@@ -546,7 +626,7 @@ npm test                # full regression: unit + integration (API, VNC, MCP, a1
   `docker compose up -d --force-recreate` if you do. Rebuilding into `dist`, or
   emptying it, is fine: until `dist/cli.js` exists the service logs a hint and keeps
   retrying.
-- If port 8080 is taken, set `OZWELL_COMPUTER_HOST_PORT` in a `.env` file. The tests
+- If port 2069 is taken, set `OZWELL_COMPUTER_HOST_PORT` in a `.env` file. The tests
   discover the port and token from compose.
 - The compose container mounts `./dist` read-only, so an in-app upgrade there fails
   to replace it, and update checks are off there (`OZWELL_COMPUTER_UPDATE_URL`
@@ -570,12 +650,12 @@ export COMPOSE_FILE=compose.yml:compose.mac.yml
 npm ci
 npm run build
 docker compose up -d --build --wait --wait-timeout 180
-docker compose logs ozwell-computer
+docker compose logs neb
 ```
 
 Open the token-bearing link from the logs in your browser. If you configured a
-token yourself, use `http://localhost:8080/?token=<token>` instead. Set
-`OZWELL_COMPUTER_HOST_PORT` in `.env` if port 8080 is already taken, and use that
+token yourself, use `http://localhost:2069/?token=<token>` instead. Set
+`OZWELL_COMPUTER_HOST_PORT` in `.env` if port 2069 is already taken, and use that
 port in the URL.
 
 The checked-in [compose.mac.yml](compose.mac.yml) captures two requirements found

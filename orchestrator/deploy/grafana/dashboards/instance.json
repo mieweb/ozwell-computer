@@ -1,7 +1,7 @@
 {
   "uid": "instance",
   "title": "Instance drill-down",
-  "description": "One computer: metrics, the tool calls and commands run on it (traces), and its journal. Unit defaults to ozwell-computer.service.",
+  "description": "One computer: metrics, the tool calls and commands run on it (traces), and its journal. Unit defaults to nebuchadnezzar.service; the legacy daemon unit remains selectable.",
   "editable": false,
   "tags": [
     "ozwell-computer"
@@ -39,16 +39,21 @@
         "name": "unit",
         "label": "Unit",
         "type": "custom",
-        "query": "ozwell-computer.service : ozwell-computer\\\\.service,ozwell-computer-desktop.service : ozwell-computer-desktop\\\\.service,all units : .*",
+        "query": "nebuchadnezzar.service : nebuchadnezzar\\\\.service,ozwell-computer.service (legacy) : ozwell-computer\\\\.service,ozwell-computer-desktop.service : ozwell-computer-desktop\\\\.service,all units : .*",
         "current": {
-          "text": "ozwell-computer.service",
-          "value": "ozwell-computer\\\\.service"
+          "text": "nebuchadnezzar.service",
+          "value": "nebuchadnezzar\\\\.service"
         },
         "options": [
           {
-            "text": "ozwell-computer.service",
-            "value": "ozwell-computer\\\\.service",
+            "text": "nebuchadnezzar.service",
+            "value": "nebuchadnezzar\\\\.service",
             "selected": true
+          },
+          {
+            "text": "ozwell-computer.service (legacy)",
+            "value": "ozwell-computer\\\\.service",
+            "selected": false
           },
           {
             "text": "ozwell-computer-desktop.service",
@@ -583,7 +588,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "victoriatraces-spans"
           },
-          "expr": "\"resource_attr:service.name\":=\"ozwell-computer\" \"resource_attr:ozwell.instance_id\":=\"$instance_id\" name:=\"exec\" | math round(duration / 1e6) as duration_ms | fields _time, duration_ms, \"span_attr:exec.job_id\", \"span_attr:exec.state\", \"span_attr:process.exit.code\", \"span_attr:exec.timed_out\", status_message, trace_id | sort by (_time desc) | limit 200",
+          "expr": "\"resource_attr:service.name\":~\"^(nebuchadnezzar|ozwell-computer)$\" \"resource_attr:ozwell.instance_id\":=\"$instance_id\" name:=\"exec\" | math round(duration / 1e6) as duration_ms | fields _time, duration_ms, \"span_attr:exec.job_id\", \"span_attr:exec.state\", \"span_attr:process.exit.code\", \"span_attr:exec.timed_out\", status_message, trace_id | sort by (_time desc) | limit 200",
           "queryType": "instant",
           "maxLines": 200
         }

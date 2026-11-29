@@ -91,7 +91,7 @@ describe('trace correlation', () => {
     }
 
     const lines = await waitFor(async () => {
-      const got = (await entries('?_SYSTEMD_UNIT=ozwell-computer.service', `realtime=${t0}:`))
+      const got = (await entries('?_SYSTEMD_UNIT=nebuchadnezzar.service', `realtime=${t0}:`))
         .map((e) => { try { return JSON.parse(e.MESSAGE); } catch { return null; } })
         .filter((l) => l?.trace_id === trace);
       return got.some((l) => l.msg === 'mcp tool call') && got.some((l) => l.msg === 'incoming request') ? got : null;

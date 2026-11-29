@@ -55,7 +55,7 @@ describe('metrics', () => {
     for (const name of ['process_resident_memory_bytes', 'nodejs_heap_size_used_bytes', 'ozwell_cgroup_memory_bytes', 'ozwell_process_resident_bytes', 'ozwell_process_pss_bytes', 'ozwell_cgroup_memory_stat_bytes{type="anon"}', 'ozwell_vnc_sessions', 'ozwell_mcp_sessions', 'ozwell_http_request_duration_seconds_bucket', 'ozwell_x_connected 1', 'ozwell_cgroup_cpu_seconds_total', 'ozwell_cpus']) {
       expect(text).toContain(name);
     }
-    expect(text).toMatch(/ozwell_process_resident_bytes\{command="node"\} \d+/);
+    expect(text).toMatch(/ozwell_process_resident_bytes\{command="nebuchadnezzar"\} \d+/);
     expect(text).toMatch(/ozwell_cgroup_memory_bytes\{scope="container",unit=""\} \d+/);
     expect((await fetch(`${URL_}/api/v1/metrics`)).status).toBe(401);
   });

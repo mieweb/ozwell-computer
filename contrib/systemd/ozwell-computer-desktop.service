@@ -3,7 +3,7 @@ Description=ozwell-computer desktop (Xvfb :0 with the Xfce session of user deskt
 After=systemd-user-sessions.service
 
 [Service]
-# exec: started once PAM has set up the session, so ozwell-computer.service (After=)
+# exec: started once PAM has set up the session, so nebuchadnezzar.service (After=)
 # finds the user's bus.
 Type=exec
 User=desktop
@@ -14,7 +14,7 @@ Environment=XDG_SESSION_TYPE=x11 XDG_SESSION_CLASS=user DISPLAY=:0
 WorkingDirectory=~
 Environment=OZWELL_COMPUTER_SCREEN=1920x1080x24
 # Apps expose AT-SPI (GNOME_ACCESSIBILITY=1: Firefox and others only do when told an AT
-# is present), as in ozwell-computer.service.
+# is present), as in nebuchadnezzar.service.
 Environment=GNOME_ACCESSIBILITY=1 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=0 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 EnvironmentFile=-/etc/default/ozwell-computer
 # Xsession runs the distribution's session setup (D-Bus, accessibility modules, exporting

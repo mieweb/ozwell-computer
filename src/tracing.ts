@@ -141,7 +141,7 @@ export class Tracer {
 
   constructor(opts: TracerOptions = {}) {
     this.maxSpans = Math.max(1, opts.maxSpans ?? 4096);
-    this.resource = { 'service.name': 'ozwell-computer', 'host.name': hostname(), ...opts.resource };
+    this.resource = { 'service.name': 'nebuchadnezzar', 'host.name': hostname(), ...opts.resource };
   }
 
   setResource(attrs: Attrs) { this.resource = { ...this.resource, ...attrs }; }
@@ -236,7 +236,7 @@ export class Tracer {
       resourceSpans: [{
         resource: { attributes: kvs(this.resource) },
         scopeSpans: [{
-          scope: { name: 'ozwell-computer' },
+          scope: { name: 'nebuchadnezzar' },
           spans: spans.map((s) => ({
             traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}),
             name: s.name, kind: s.kind,
