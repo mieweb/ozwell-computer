@@ -43,7 +43,7 @@ describe('Tracer', () => {
     expect(outer).toMatchObject({ traceId: TRACE, parentSpanId: PARENT, kind: 1, attributes: [{ key: 'a', value: { intValue: '1' } }] });
     expect(inner).toMatchObject({ traceId: TRACE, parentSpanId: outer.spanId });
     expect(BigInt(outer.endTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(outer.startTimeUnixNano));
-    expect((t.collect(undefined).body.resourceSpans[0] as any).resource.attributes).toContainEqual({ key: 'service.name', value: { stringValue: 'nebuchadnezzar' } });
+    expect((t.collect(undefined).body.resourceSpans[0] as any).resource.attributes).toContainEqual({ key: 'service.name', value: { stringValue: 'ozwell-computer' } });
   });
 
   it('prefers the active span over a traceparent in the same trace, and errors set the status', async () => {

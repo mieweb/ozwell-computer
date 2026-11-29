@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import pino from 'pino';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, openSync, writeSync } from 'node:fs';
+import { existsSync, openSync, writeSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
-import { HELP, loadConfig, sessionEnv, type Config } from './config.js';
+import { helpFor, loadConfig, sessionEnv, type Config } from './config.js';
+import { fileURLToPath } from 'node:url';
 import { resolveToken } from './auth/token.js';
 import { redactUrl } from './auth/plugin.js';
 import { Desktop } from './desktop.js';
@@ -20,6 +21,11 @@ import type { Socket } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import type { DeviceConnector as Connector } from './device/connector.js';
 import { EmergencyCircuit, emergencyPath, fireEmp, rearmEmp, EMP_EXIT, EMP_LATCHED_EXIT, EMP_MESSAGE, PLAQUE } from './neb/emergency.js';
+import { hasAsset } from './neb/assets.js';
+import { configureSharing, loadSharing, defaultSharingFile } from './neb/sharing.js';
+import { UnsharedDesktop } from './neb/unshared-desktop.js';
+
+let product: 'ozwell-computer' | 'nebuchadnezzar' = 'ozwell-computer';
 
 /**
  * Mirror of our output onto a terminal named by OZWELL_COMPUTER_CONSOLE. The container's
@@ -36,10 +42,10 @@ function toConsole(text: string) {
   try { writeSync(consoleFd, text); } catch { /* console went away */ }
 }
 
-export function createLogger(level: string) {
+export function createLogger(level: string, name = product) {
   const opts = {
     level,
-    base: { pid: process.pid, hostname: hostname(), daemon: 'nebuchadnezzar' },
+    base: { pid: process.pid, hostname: hostname(), daemon: name },
     redact: { paths: ['req.headers.authorization', 'req.headers["x-auth-token"]', 'req.headers.cookie'], censor: 'REDACTED' },
     serializers: {
       req: (req: any) => ({ method: req.method, url: redactUrl(req.url ?? ''), route: req.routeOptions?.url, remoteAddress: req.ip }),
@@ -146,17 +152,25 @@ async function listOwnMcpTools(url: string) {
   return (list.msg?.result?.tools ?? []).map((t: any) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
 }
 
-async function main() {
+async function main(service: 'computer' | 'neb') {
+  product = service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer';
+  if (service === 'neb' && process.argv[2] === 'configure') {
+    const { path, policy } = await configureSharing(process.argv.slice(3));
+    process.stdout.write(`Neb sharing policy saved to ${path}\nShared assets: ${policy.assets.join(', ') || 'none'}\nRestart Neb to apply this policy.\n`);
+    return;
+  }
   let loaded;
   try {
-    loaded = loadConfig(process.env, process.argv.slice(2));
+    loaded = loadConfig(process.env, process.argv.slice(2), service);
   } catch (e) {
-    process.stderr.write(`${(e as Error).message}\n\n${HELP}`);
+    process.stderr.write(`${(e as Error).message}\n\n${helpFor(service)}`);
     process.exit(2);
   }
   const { config, args } = loaded;
-  if (args.help) { process.stdout.write(HELP); return; }
+  if (args.help) { process.stdout.write(helpFor(service)); return; }
   if (args.version) { process.stdout.write(VERSION + '\n'); return; }
+  if (service === 'computer' && (config.backend !== 'x11' || args.emp || args.rearm || config.sharingFile))
+    throw new Error('ozwell-computer serves the X11 virtual desktop. Use neb for actual devices, sharing configuration and EMP control.');
   if (args.emp) {
     fireEmp(emergencyPath(config));
     process.stdout.write(`${EMP_MESSAGE}\nLatch: ${emergencyPath(config)}\n`);
@@ -167,6 +181,16 @@ async function main() {
     process.stdout.write('Neb EMP rearmed. Restart the daemon when the ship is ready.\n');
     return;
   }
+  if (service === 'neb') {
+    const sharingFile = config.sharingFile ?? defaultSharingFile();
+    if (!args.printMcpTools && process.stdin.isTTY && process.stdout.isTTY && !existsSync(sharingFile))
+      await configureSharing(['--sharing-file', sharingFile]);
+    const policy = await loadSharing(config.sharingFile);
+    config.sharedAssets = [...policy.assets];
+    config.fsRoot = policy.fs_root ?? config.fsRoot;
+    config.exec = policy.assets.includes('shell') || policy.assets.includes('files');
+    if (!hasAsset(config, 'desktop')) config.a11y = 'off';
+  }
   // Before anything connects to the bus or spawns: children inherit process.env.
   Object.assign(process.env, sessionEnv(process.env));
 
@@ -175,7 +199,7 @@ async function main() {
   let app: FastifyInstance | undefined;
   let connector: Connector | null = null;
   const sockets = new Set<Socket>();
-  const emergency = offline ? undefined : new EmergencyCircuit(emergencyPath(config));
+  const emergency = offline || service !== 'neb' ? undefined : new EmergencyCircuit(emergencyPath(config));
   if (emergency) {
     process.title = 'nebuchadnezzar';
     try {
@@ -194,6 +218,7 @@ async function main() {
     }
     process.once('exit', () => emergency.close());
     banner(PLAQUE);
+    log.info({ assets: config.sharedAssets, sharing_file: config.sharingFile ?? defaultSharingFile() }, 'owner-selected device assets');
   }
   let token: string | null = null;
   let tokenSource: 'config' | 'file' | 'generated' | null = null;
@@ -208,7 +233,10 @@ async function main() {
   if (xvfb) await ensureSettingsDaemon(config.display).catch((e) => log.warn({ err: (e as Error).message }, 'cannot serve the desktop theme'));
   let desktop: DesktopBackend;
   let a11y: AccessibilityBackend | null;
-  if (config.backend === 'macos') {
+  if (service === 'neb' && !hasAsset(config, 'desktop')) {
+    desktop = new UnsharedDesktop(config.backend);
+    a11y = null;
+  } else if (config.backend === 'macos') {
     const { MacDesktop } = await import('./macos/desktop.js');
     const { MacA11y } = await import('./macos/a11y.js');
     const native = new MacDesktop(log);
@@ -225,11 +253,12 @@ async function main() {
     desktop = x11;
     a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, x11);
   }
-  const updater = offline || config.backend !== 'x11' ? null
+  const updater = offline || service === 'neb' || config.backend !== 'x11' ? null
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
   // Firefox's extension connects here for the cookie API (exec-gated, like file access).
-  const browser = offline || !config.exec || config.backend !== 'x11' ? null : new BrowserBridge(browserSocketPath(), log);
-  app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log, emergency });
+  const browser = offline || service === 'neb' || !config.exec || config.backend !== 'x11' ? null : new BrowserBridge(browserSocketPath(), log);
+  const pty = hasAsset(config, 'shell') && await ptyAvailable();
+  app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, updater, browser, log, emergency });
   app.server.on('connection', (socket) => {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
@@ -253,7 +282,7 @@ async function main() {
   connector = config.orchestratorUrl ? new DeviceConnector({
     url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
     stateFile: config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json'),
-    name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log, emergency },
+    name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, updater, browser, log, emergency },
   }) : null;
   if (connector) await connector.start();
 
@@ -272,7 +301,7 @@ async function main() {
     // Configured tokens are never printed. Written to stderr, not the structured log.
     openUrl = `${base}?token=${encodeURIComponent(token!)}`;
     const how = tokenSource === 'generated' ? 'generated a token' : 'using the generated token';
-    banner(`nebuchadnezzar: ${how} (stored in ${config.tokenFile})\n  open ${openUrl}`);
+    banner(`${product}: ${how} (stored in ${config.tokenFile})\n  open ${openUrl}`);
   } else {
     log.info(`viewer: ${base}?token=<OZWELL_COMPUTER_TOKEN>`);
   }
@@ -282,7 +311,7 @@ async function main() {
   const stop = async (sig: string) => {
     if (stopping) return;
     stopping = true;
-    log.info({ sig }, 'Dream is gone from me — Nebuchadnezzar standing down.');
+    log.info({ sig }, service === 'neb' ? 'Dream is gone from me — Nebuchadnezzar standing down.' : 'shutting down');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
     await connector?.stop();
@@ -300,14 +329,24 @@ async function main() {
 }
 
 process.on('uncaughtException', (e) => {
-  toConsole(`nebuchadnezzar: uncaught exception: ${e?.stack ?? e}\n`);
-  process.stderr.write(`nebuchadnezzar: uncaught exception: ${e?.stack ?? e}\n`);
+  toConsole(`${product}: uncaught exception: ${e?.stack ?? e}\n`);
+  process.stderr.write(`${product}: uncaught exception: ${e?.stack ?? e}\n`);
   process.exit(1);
 });
 
-main().catch((e) => {
-  toConsole(`nebuchadnezzar: ${(e as Error)?.message ?? e}\n`);
-  process.stderr.write(`nebuchadnezzar: ${(e as Error)?.message ?? e}\n`);
-  if (process.env.OZWELL_COMPUTER_LOG_LEVEL === 'debug') process.stderr.write(`${(e as Error)?.stack}\n`);
-  process.exit(1);
-});
+export async function runCli(service: 'computer' | 'neb' = 'computer') {
+  try { await main(service); }
+  catch (error) {
+    toConsole(`${product}: ${(error as Error)?.message ?? error}\n`);
+    process.stderr.write(`${product}: ${(error as Error)?.message ?? error}\n`);
+    if (process.env.OZWELL_COMPUTER_LOG_LEVEL === 'debug' || process.env.NEB_LOG_LEVEL === 'debug') process.stderr.write(`${(error as Error)?.stack}\n`);
+    process.exit(1);
+  }
+}
+
+// The shared runner is imported by Neb's independent executable without starting
+// the virtual computer. Resolve symlinks used by npm bins and /usr/bin installs.
+if (process.argv[1]) {
+  try { if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) await runCli('computer'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+}

@@ -12,6 +12,10 @@ export interface ComputerDeviceStatus {
   user: { id: string; name: string };
   session: DesktopSessionStatus;
   shell_available: boolean;
+  /** Optional for compatibility with previously enrolled protocol-v1 daemons. */
+  shared_assets?: Array<'desktop' | 'shell' | 'files'>;
+  desktop_available?: boolean;
+  files_available?: boolean;
   tools: string[];
   lease: DesktopLease | null;
   coordination?: { completion_unknown: boolean };

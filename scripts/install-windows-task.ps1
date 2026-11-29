@@ -2,6 +2,7 @@ param(
   [string]$Root = '',
   [ValidateRange(1, 65535)][int]$Port = 2069,
   [switch]$Shell,
+  [string]$SharingFile,
   [string]$TokenFile,
   [string]$EmpFile,
   [string]$Orchestrator,
@@ -9,6 +10,7 @@ param(
   [string]$DeviceName
 )
 $ErrorActionPreference = 'Stop'
+if ($Shell) { throw 'Configure sharing locally with neb configure --share shell (or another explicit asset set), then register without -Shell.' }
 if (-not $Root) {
   $Root = $PSScriptRoot
   if ((Split-Path $Root -Leaf) -eq 'scripts') { $Root = Split-Path $Root -Parent }
@@ -27,8 +29,7 @@ function Quote-Argument([string]$Value) {
   return '"' + $Value + ('\' * $trailing) + '"'
 }
 $arguments = '-NoProfile -NonInteractive -File ' + (Quote-Argument $start) + ' -Root ' + (Quote-Argument $Root) + " -Port $Port"
-if ($Shell) { $arguments += ' -Shell' }
-foreach ($option in @(@('-TokenFile', $TokenFile), @('-EmpFile', $EmpFile), @('-Orchestrator', $Orchestrator), @('-ConnectorStateFile', $ConnectorStateFile), @('-DeviceName', $DeviceName))) {
+foreach ($option in @(@('-SharingFile', $SharingFile), @('-TokenFile', $TokenFile), @('-EmpFile', $EmpFile), @('-Orchestrator', $Orchestrator), @('-ConnectorStateFile', $ConnectorStateFile), @('-DeviceName', $DeviceName))) {
   if ($option[1]) { $arguments += ' ' + $option[0] + ' ' + (Quote-Argument $option[1]) }
 }
 $powershell = Join-Path ([Environment]::GetFolderPath('System')) 'WindowsPowerShell\v1.0\powershell.exe'

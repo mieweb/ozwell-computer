@@ -20,6 +20,8 @@ import { promisify } from 'node:util';
 import { ApiError } from '../errors.js';
 import type { DesktopBackend } from '../backend.js';
 import { tracer, type Span } from '../tracing.js';
+import { hasAsset } from '../neb/assets.js';
+import type { Config } from '../config.js';
 
 export const MAX_WAIT_MS = 50_000; // stays under common 60 s MCP client request timeouts
 export const DEFAULT_WAIT_MS = 25_000;
@@ -102,10 +104,10 @@ const instances = new WeakMap<object, Jobs>();
  * One Jobs per desktop (shared by HTTP and MCP), publishing `job` and `job.removed` events on its bus.
  * Jobs live next to the token file: /var/lib/ozwell-computer/jobs in the package/container.
  */
-export function jobsFor(config: { tokenFile: string }, desktop: Pick<DesktopBackend, 'kind' | 'displayName' | 'bus'>) {
+export function jobsFor(config: Pick<Config, 'tokenFile'> & Partial<Pick<Config, 'service' | 'sharedAssets' | 'exec'>>, desktop: Pick<DesktopBackend, 'kind' | 'displayName' | 'bus'>) {
   const existing = instances.get(desktop);
   if (existing) return existing;
-  const jobs = new Jobs(join(dirname(config.tokenFile), 'jobs'), desktop.kind === 'x11' ? desktop.displayName : undefined,
+  const jobs = new Jobs(join(dirname(config.tokenFile), 'jobs'), desktop.kind === 'x11' && (config.service !== 'neb' || hasAsset({ ...config, exec: config.exec ?? false }, 'desktop')) ? desktop.displayName : undefined,
     (s) => desktop.bus.publish('job', s), (id) => desktop.bus.publish('job.removed', { job_id: id }));
   instances.set(desktop, jobs);
   return jobs;

@@ -12,11 +12,12 @@ import type { DesktopBackend } from '../../src/backend.ts';
 import { defaults } from '../../src/config.ts';
 import { buildServer, type AppContext } from '../../src/server.ts';
 import type { DesktopSessionStatus } from '../../src/session.ts';
+import type { Asset } from '../../src/neb/assets.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture() {
+async function fixture(assets: Asset[] = ['desktop', 'shell', 'files']) {
   const dir = await mkdtemp(join(tmpdir(), 'ozwell-device-loop-'));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const server = await buildDeviceServer({ token: 'pilot-secret', databasePath: join(dir, 'registry.sqlite'), version: 'test' });
@@ -30,11 +31,14 @@ async function fixture() {
   const log = pino({ level: 'silent' });
   let state: DesktopSessionStatus['state'] = 'available';
   const desktop: DesktopBackend = new Desktop(':fixture', log);
-  desktop.sessionStatus = async () => ({ state, session_id: 'fixture-login', session_generation: 'login-1' });
+  const nativeSession = vi.fn(async () => ({ state, session_id: 'fixture-login', session_generation: 'login-1' }));
+  const nativeStart = vi.fn(async () => { throw new Error('This test never starts a native desktop'); });
+  desktop.sessionStatus = nativeSession;
+  desktop.start = nativeStart;
   const pointer = vi.fn(async () => ({ delivery: 'foreground' as const, pointer_moved: false, focus_changed: false, cursor: { x: 1, y: 2 } }));
   desktop.pointerAction = pointer;
   const ctx: AppContext = {
-    config: { ...defaults(), exec: true, tokenFile: join(dir, 'token') }, desktop, log, token: 'local-only',
+    config: { ...defaults(), service: 'neb', sharedAssets: assets, exec: assets.includes('shell') || assets.includes('files'), fsRoot: dir, tokenFile: join(dir, 'token') }, desktop, log, token: 'local-only',
     a11y: null, browser: null, updater: null, ptyAvailable: false, version: 'test',
   };
   const computer = await buildServer(ctx); await computer.ready();
@@ -48,7 +52,7 @@ async function fixture() {
     id = devices[0].device_id;
   });
   const invoke = (action: string, body: Record<string, unknown>, agent = 'a') => server.app.inject({ method: 'POST', url: `/api/v1/devices/${id}/${action}`, headers: headers(agent), payload: body });
-  return { server, origin, headers, id, invoke, pointer, connector, setState: (next: DesktopSessionStatus['state']) => { state = next; } };
+  return { server, origin, headers, id, invoke, pointer, connector, nativeSession, nativeStart, dir, setState: (next: DesktopSessionStatus['state']) => { state = next; } };
 }
 
 describe('real connector to orchestrator to computer MCP', () => {
@@ -79,6 +83,59 @@ describe('real connector to orchestrator to computer MCP', () => {
     expect(shell.statusCode).toBe(200); expect(shell.json().isError).not.toBe(true);
     expect(JSON.parse(shell.json().content[0].text)).toMatchObject({ state: 'exited', exit_code: 0 });
     expect(f.pointer).not.toHaveBeenCalled();
+  });
+
+  it('advertises and executes shell-only sharing without starting or probing a desktop', async () => {
+    const f = await fixture(['shell']);
+    const inventory = f.server.hub.list('owner')[0].status!;
+    expect(inventory).toMatchObject({ shared_assets: ['shell'], desktop_available: false, shell_available: true, files_available: false, session: { state: 'unavailable' } });
+    expect(inventory.tools).toEqual(expect.arrayContaining(['get_session', 'run_command', 'command_output']));
+    expect(inventory.features).toBeUndefined();
+    for (const name of ['screenshot', 'get_ui_tree', 'read_file', 'write_file']) expect(inventory.tools).not.toContain(name);
+    const session = await f.invoke('call', { name: 'get_session' });
+    expect(JSON.parse(session.json().content[0].text)).toMatchObject({ state: 'unavailable', shared_assets: ['shell'], desktop_available: false, shell_available: true, files_available: false });
+    const shell = await f.invoke('call', { name: 'run_command', arguments: { command: 'whoami', wait_ms: 5000, timeout_ms: 10_000 } });
+    expect(shell.statusCode).toBe(200);
+    expect(shell.json().isError).not.toBe(true);
+    expect(JSON.parse(shell.json().content[0].text)).toMatchObject({ state: 'exited', exit_code: 0 });
+    expect((await f.invoke('acquire', {})).statusCode).toBe(403);
+    const unsharedFile = await f.invoke('call', { name: 'read_file', arguments: { path: join(f.dir, 'anything') } });
+    expect(unsharedFile.statusCode).toBe(422); expect(unsharedFile.json().error.reason).toBe('feature_unsupported');
+    expect(f.nativeStart).not.toHaveBeenCalled();
+    expect(f.nativeSession).not.toHaveBeenCalled();
+    expect(f.pointer).not.toHaveBeenCalled();
+  });
+
+  it('advertises files-only sharing and refuses shell or desktop commands', async () => {
+    const f = await fixture(['files']);
+    const inventory = f.server.hub.list('owner')[0].status!;
+    expect(inventory).toMatchObject({ shared_assets: ['files'], desktop_available: false, shell_available: false, files_available: true });
+    expect(inventory.tools).toEqual(expect.arrayContaining(['get_session', 'read_file', 'write_file']));
+    expect(inventory.tools).not.toContain('run_command');
+    const path = join(f.dir, 'shared-file.txt');
+    const write = await f.invoke('call', { name: 'write_file', arguments: { path, content: 'file-only fixture' } });
+    expect(write.statusCode).toBe(200); expect(write.json().isError).not.toBe(true);
+    const read = await f.invoke('call', { name: 'read_file', arguments: { path } });
+    expect(read.statusCode).toBe(200); expect(read.json().content[0].text).toBe('file-only fixture');
+    const unsharedShell = await f.invoke('call', { name: 'run_command', arguments: { command: 'whoami' } });
+    expect(unsharedShell.statusCode).toBe(422); expect(unsharedShell.json().error.reason).toBe('feature_unsupported');
+    expect((await f.invoke('acquire', {})).statusCode).toBe(403);
+    expect(f.nativeStart).not.toHaveBeenCalled(); expect(f.nativeSession).not.toHaveBeenCalled();
+  });
+
+  it('exposes only status when the owner has selected no assets', async () => {
+    const f = await fixture([]);
+    const inventory = f.server.hub.list('owner')[0].status!;
+    expect(inventory).toMatchObject({ shared_assets: [], desktop_available: false, shell_available: false, files_available: false, tools: ['get_session'] });
+    expect(inventory.features).toBeUndefined();
+    const session = await f.invoke('call', { name: 'get_session' });
+    expect(session.statusCode).toBe(200);
+    expect(JSON.parse(session.json().content[0].text)).toMatchObject({ state: 'unavailable', shared_assets: [] });
+    for (const name of ['run_command', 'read_file', 'screenshot']) {
+      const rejected = await f.invoke('call', { name, arguments: {} });
+      expect(rejected.statusCode).toBe(422); expect(rejected.json().error.reason).toBe('feature_unsupported');
+    }
+    expect(f.nativeStart).not.toHaveBeenCalled(); expect(f.nativeSession).not.toHaveBeenCalled();
   });
 
   it('works through the public orchestrator MCP endpoint and revokes a connected device', async () => {

@@ -5,15 +5,20 @@ and shared equipment through one authenticated endpoint. Devices connect outward
 to a self-hosted server; authorized clients discover their capabilities and run
 work through that connection. Resource leases coordinate agents and local users.
 
-**Nebuchadnezzar**, or **Neb** (`neb`), is the execution foothold on each computer.
-The orchestrator handles enrollment, inventory, authorization and routing; Neb
-performs the local desktop/application/shell operations under its OS account.
-Neb’s default listener is port **2069**. The orchestrator keeps its own endpoint
-and port (8090 in the local pilot). Managed Docker/opensource-server providers
-explicitly set `OZWELL_COMPUTER_PORT=8080` to retain existing computer endpoints.
-The project/package name, `OZWELL_COMPUTER_*`
-settings and existing protocol identifiers remain compatible with ozwell-computer.
-`nebuchadnezzar` is the full command name; `ozwell-computer` remains an alias.
+The orchestrator connects two distinct products in the shared npm package:
+
+- **ozwell-computer** runs a virtual Linux/X11 desktop in a container or VM on
+  port **8080**, using `ozwell-computer` / `dist/cli.js`, its existing service and
+  `OZWELL_COMPUTER_*` settings.
+- **Nebuchadnezzar** (`neb` or `nebuchadnezzar`) runs on an actual device on port
+  **2069**, using `dist/neb/cli.js`, `NEB_*` settings and the owner's persistent
+  sharing policy. Fresh defaults enable desktop, shell and files; the owner can
+  uncheck categories in local setup and save a subset or none.
+
+The orchestrator handles enrollment, inventory, authorization and routing; each
+runtime performs its local operations. The orchestrator keeps its own endpoint
+(8090 in the local pilot). Neb and ozwell-computer reuse implementation and wire
+protocols; their commands, state and intended machines are separate.
 
 > The reverse-channel pilot below is runnable. The product contract following it
 > describes the broader target; [plan.md](plan.md) tracks unfinished work. Existing
@@ -68,27 +73,53 @@ owner who will use the device. The command writes the credential to a private fi
 node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice enroll --out /tmp/ozwell-device-enrollment
 ```
 
-Run the computer daemon in the OS user/session that should be controlled. For
+Configure Neb locally, then run it in the OS user/session to be exposed. For
 example, from the repository root on a configured Mac:
 
 ```bash
-node dist/cli.js --backend macos --update-url off \
+node dist/neb/cli.js configure
+node dist/neb/cli.js --backend macos --update-url off \
   --orchestrator http://127.0.0.1:8090 \
   --enrollment-token-file /tmp/ozwell-device-enrollment \
-  --connector-state-file "$HOME/.config/ozwell-computer/mac-device.json" \
+  --connector-state-file "$HOME/.config/nebuchadnezzar/mac-device.json" \
   --device-name "My Mac session"
 ```
 
 Use `--backend windows` in an interactive Windows login or `--backend x11` with
 the appropriate display on Linux. Follow the platform's native driver setup
 first. An installed package runs the same command as `neb`; the checkout command
-above uses `node dist/cli.js`. Neb listens on 2069 by default; use `--port 2070`
+above uses `node dist/neb/cli.js`. Neb listens on 2069 by default; use `--port 2070`
 or another explicit port for a second daemon on the same host. Use a distinct
 persistent connector state file for each daemon/user.
 It contains the private device key; keep it local. Once enrolled, subsequent
 starts use that identity and need no enrollment credential. The enrollment
 credential expires after five minutes and can be used once; remove its file
-after successful registration. Native shell/filesystem access requires `--exec`.
+after successful registration. The local policy defaults to `~/.config/nebuchadnezzar/sharing.json`; the token
+is `~/.config/nebuchadnezzar/token`. `--sharing-file` and `--token-file` select
+per-agent state. Supply the same sharing path to `configure` and startup.
+
+`neb configure` opens the local desktop/shell/files checklist. First setup starts
+with all three checked. Up/Down moves, Space toggles and Enter saves;
+Esc/Ctrl+C cancels without writing. Reopening setup restores the saved selection
+exactly. For noninteractive provisioning, provide an explicit alternative set:
+
+```bash
+neb configure --share desktop,shell,files
+neb configure --share shell
+neb configure --share files --fs-root /path/to/shared/files
+neb configure --share none
+```
+
+These examples replace the asset set; they are alternative choices. Without a
+saved policy, desktop, shell and files are all ON. Saved subsets and `none` are
+respected and never unioned with the fresh defaults. Neb snapshots policy at
+startup, so stop, configure and restart to change it. `--share` is a configure option, and `--exec`/`--no-exec`
+are rejected by Neb. When desktop is omitted, Neb starts without a desktop SDK,
+session probe or capture; shell-only service use does not require a graphical
+login. File APIs are independently enabled and default to the owner's home.
+Sharing categories and the file root do not sandbox an unrestricted shell, which
+retains the OS account's authority over other files and applications. Local
+sharing does not create a remote grant or replace orchestrator authentication.
 
 From `orchestrator/`, inspect inventory and call the session tool without taking
 a desktop lease:
@@ -99,8 +130,8 @@ node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alic
 node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one call <device_id> get_session
 ```
 
-Desktop operations, including screenshots, require an available OS session and
-the caller's lease. Acquire, use and release it with the same owner/agent label:
+Desktop operations, including screenshots, require owner-enabled desktop sharing,
+an available OS session and the caller's lease. Acquire, use and release it with the same owner/agent label:
 
 ```bash
 node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice --agent agent-one acquire <device_id> --lease-file /tmp/ozwell-desktop-lease.json
@@ -112,7 +143,7 @@ node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alic
 `call` accepts `--args-file <json-file>` for tool arguments. A competing agent is
 refused while the desktop is reserved. OS lock/inactive/unavailable state is
 independent from the lease: desktop control is refused when the session is not
-available, while explicitly enabled shell/file tools remain usable without a
+available, while independently owner-enabled shell/file tools remain usable without a
 desktop lease. Shell permission grants the daemon account's capabilities and can
 bypass application restrictions; it is for trusted callers in this pilot.
 
@@ -131,14 +162,15 @@ local listener to the network.
 
 ### Local EMP
 
-`neb --emp` persistently latches an emergency stop on the computer. It severs
+EMP is Neb-only; it does not control the virtual computer service.
+`neb --emp` persistently latches an emergency stop on that device agent. It severs
 Neb’s reverse connection and HTTP/MCP/WebSocket access and blocks new remote
 work, including direct local API access. This is separate from releasing a
 desktop lease or revoking a registration in the orchestrator. Restarting Neb
 does not clear the latch.
 
 The operator must inspect the machine, stop Neb or its service, and run
-`neb --rearm` locally with the same backend/token-file configuration before
+`neb --rearm` locally with the same Neb token/EMP-file configuration before
 restarting it. The default latch is `neb.emp` beside the token file. `--emp-file`
 or `NEB_EMP_FILE` selects an explicit per-daemon path, which must be shared by
 that daemon and its local EMP/rearm commands and survive service/container
@@ -174,7 +206,7 @@ with the same connector identity path used to start the daemon:
 
 ```bash
 node dist/device/reconcile.js \
-  --state-file "$HOME/.config/ozwell-computer/mac-device.json" --confirm-idle
+  --state-file "$HOME/.config/nebuchadnezzar/mac-device.json" --confirm-idle
 ```
 
 The command records the operator's idle-state assertion, advances fencing and
@@ -458,7 +490,12 @@ instrument. A desktop claim conflicts with application actions whose isolation
 cannot be established. Multiple required claims are acquired together or in a
 fixed order. Independent verified background operations can proceed concurrently.
 
-The device broker is the final local lease authority. Leases identify the owner
+The device broker intersects remote grants with the owner's locally enabled
+assets before execution. Local sharing configuration is never a remote grant,
+and the remote control API exposes no sharing-configuration operation. Calls to
+unshared asset APIs are refused; a granted shell retains the separate OS-account
+authority described above. The broker is the
+final local lease authority. Leases identify the owner
 and run, have bounded renewal, and carry a monotonically advancing fencing
 generation. Execution rejects stale generations. All enabled MCP, HTTP, viewer,
 accessibility, execution and adapter entry points pass through the same policy.

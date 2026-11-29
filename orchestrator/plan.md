@@ -18,12 +18,16 @@ Wave one delivers a testable path from one orchestrator to Linux, macOS and
 Windows computer daemons. Wave two adds OIDC-backed MCP authorization for general
 harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
 
-The computer execution daemon is **Nebuchadnezzar** (**Neb**, `neb` or
-`nebuchadnezzar`), listening on **2069** by default. Ozwell Orchestrator remains
-the control plane for enrollment, discovery, routing and the authorization/run
-model described below. Neb is the local execution foothold. Package/image names,
-state directories, `OZWELL_COMPUTER_*` settings and wire identifiers stay
-compatible with ozwell-computer; its old CLI name remains an alias.
+The runtimes are separate products in the same npm package. **ozwell-computer**
+is the virtual Linux/X11 desktop service: `ozwell-computer`, `dist/cli.js`,
+`ozwell-computer.service`, the existing container/Compose identity and port 8080.
+**Nebuchadnezzar** (`neb` / `nebuchadnezzar`, `dist/neb/cli.js`) is the actual-device
+agent on port 2069. It uses `NEB_*` configuration and locally persisted owner
+choices for desktop, shell and file APIs. Fresh defaults enable all three; the
+local setup checklist lets the owner uncheck and persist a subset or none.
+The runtimes reuse implementation and protocols; the computer command is not a
+Neb alias. Ozwell Orchestrator remains the enrollment/discovery/routing/control
+plane for both target types.
 
 | Workstream | Owned implementation | Shared integration contract | Validation gate |
 |---|---|---|---|
@@ -49,7 +53,7 @@ to the integration owner so this request produces one reviewable commit.
 - [x] Report each daemon's OS account, session/generation, desktop state
   (`available`, `locked`, `inactive`, `unavailable`, `unknown`) and independent
   shell availability. An OS lock is distinct from an agent's desktop reservation.
-- [x] Run each daemon as the OS user who provisions it. Shell access uses that
+- [x] Run each device agent as the OS user who provisions it. Shared shell access uses that
   account without automatic elevation or impersonation of the remote requester.
   Multiple logged-in users run separate daemons, keys, state paths and ports.
 - [x] Refuse desktop work for locked/inactive/unknown sessions while allowing
@@ -72,66 +76,114 @@ input or shared instruments across OS users. Run one daemon per interactive
 session for the pilot. An admitted mutation error conservatively blocks further
 desktop work until explicit local reconciliation; shell access remains separate.
 
-### Neb execution boundary and local EMP
+### Neb owner sharing, product boundaries and local EMP
 
-Neb’s local viewer/API/MCP endpoint uses 2069; the local orchestrator endpoint
-continues to use 8090. Managed Docker/opensource-server computers retain 8080
-through an explicit `OZWELL_COMPUTER_PORT=8080` provider setting, preserving prior
-allocations and proxy routes. Enrollment, inventory, agent grants and device routing are
-orchestrator routes. Native actions execute in Neb under the configured OS user.
-Changing the daemon’s name or port does not add WebAuthn/OIDC support or expand the
-pilot’s lease coverage.
+| Runtime | Entry | Default listener | Configuration |
+|---|---|---|---|
+| Virtual computer | `ozwell-computer` / `dist/cli.js` | 8080 | Existing `OZWELL_COMPUTER_*`, service and container identity |
+| Actual-device agent | `neb`, `nebuchadnezzar` / `dist/neb/cli.js` | 2069 | `NEB_*`, owner sharing policy and separate state |
 
-The local emergency control is a persistent latch, selected by `--emp-file` or
-`NEB_EMP_FILE`, with `neb.emp` beside the token file as its default. `neb --emp`
-creates it; Neb checks request admission and schedules a monitor every 100 ms, severs
-reverse and HTTP/MCP/WebSocket access, and exits 70. Startup against the latch
-exits 78. `neb --rearm` is local-only and requires the owning daemon to be stopped;
-the operator must then restart it. A supervisor restart cannot clear the latch.
-Different token filenames within one directory share the default `neb.emp` and
-its owner marker. Use separate token-file parent directories or distinct explicit
-EMP paths for independently controlled daemons, and use each daemon’s same path
-for its emergency commands. Reject concurrent daemon ownership of one EMP path.
-The interval is not a guaranteed deadline when the event loop is blocked. Local
-CLI control is not isolation from shell code already running as the same OS account.
+The computer's Compose project/service remain `ozwell-computer`; its VM desktop
+and lifecycle are not renamed. Neb attaches to actual Mac/Windows/Linux sessions.
+Linux Neb targets an existing `$DISPLAY` and cannot spawn Xvfb. The orchestrator
+continues to use 8090 locally. Enrollment, inventory, remote grants and routing
+belong to the orchestrator; the chosen runtime performs permitted local operations.
 
-EMP blocks new remote desktop and shell work, unlike an OS desktop lock, which
-can leave explicitly enabled shell access available. EMP does not undo executed
-actions, prove an acquisition is idle or guarantee termination of detached jobs.
-It does not clear unresolved coordination receipts. Inspect actual state and
-perform the separate local reconciliation when required before reopening access.
-Host-wide multi-user/instrument arbitration remains in phase 5.
+The owner runs local `neb configure` to open an interactive desktop/shell/files
+checklist. First setup starts with all boxes checked; Up/Down moves, Space
+toggles and Enter saves. Esc/Ctrl+C cancels without writing. Reopening setup loads
+the saved selection exactly. Noninteractive provisioning requires `--share desktop,shell,files`, a
+subset or `--share none` for diagnostics only. Without a saved policy all three
+assets are ON; a saved subset or none is never expanded by these defaults. The default policy is
+`~/.config/nebuchadnezzar/sharing.json`, token is `~/.config/nebuchadnezzar/token`,
+and `--sharing-file` / `--token-file` select per-agent files. A selected file API
+root defaults to the owner's home and can be set using configure's `--fs-root`.
+`--share` is not a startup override and `--exec`/`--no-exec` are rejected in Neb.
+The daemon reads a policy snapshot at startup: stop, configure and restart to
+change it. Configuration cannot issue a remote grant or bypass orchestrator auth.
 
-The startup plaque is
-`Mark III No. 11 — Nebuchadnezzar — remote access daemon.` Structured logs retain
-their normal IDs. Channel readiness/loss and EMP messages are operator-facing
-phrases, not a new wire format or a reason to replay interrupted work.
+Desktop, shell and files are independent tool categories. Omitting desktop must
+skip native SDK import/start, graphical-session probing and capture. Desktop
+sharing additionally requires OS consent and an available user session; an OS
+lock can disable desktop while shared shell/files remain available. An unrestricted
+shell retains the OS account's file/application authority, so categories and the
+file API root are not filesystem or desktop isolation.
 
-Verification for this increment:
+EMP applies to Neb only. `neb --emp` creates a persistent latch; its default is
+`neb.emp` beside the Neb token, overridable by `--emp-file` / `NEB_EMP_FILE`.
+Neb checks request admission and schedules a monitor every 100 ms, severs reverse
+and HTTP/MCP/WebSocket access, and exits 70. Startup against the latch exits 78.
+The interval is not a deadline when the event loop is blocked. Local `neb --rearm`
+requires the owning Neb to be stopped, followed by restart. Independent agents
+need separate token directories or explicit EMP paths; different token filenames
+within one directory otherwise share the default latch and owner marker.
 
-- [ ] Verify `neb`, `nebuchadnezzar` and legacy `ozwell-computer` entry points,
-  default 2069 and explicit-port compatibility through package/container startup.
-- [x] Trip EMP with live reverse, HTTP/MCP and WebSocket clients; reject new
-  access, observe shutdown and confirm the latch survives process restart.
-- [x] Reject rearm while the daemon is running; require local rearm followed by
-  restart, including an explicit per-daemon latch path.
-- [x] Check that loss/EMP logs retain structured correlation fields and never
-  expose credentials. Confirm reconnect/restart never replays uncertain work.
+EMP does not stop the computer VM service, undo actions, establish an acquisition
+is idle, clear coordination receipts or guarantee detached jobs have terminated.
+It is not a boundary against shell code already running as the same OS account.
+Inspect actual state and reconcile uncertain work separately before reopening
+Neb access. Host-wide multi-user/instrument arbitration remains in phase 5.
 
-Live ARM64 Linux verification enrolled Neb with a local orchestrator, completed a
-reverse `get_session` call and held a VNC WebSocket open. Local EMP closed the
-socket, made the registry report offline and exited the daemon with code 70.
-Restart with the latch exited 78. Local rearm and restart reconnected the same
-enrolled key and completed another `get_session`. Plaque, channel and EMP log
-assertions passed; automated tests cover admission and refusal to rearm a live owner.
-Final validation passed root typecheck plus 379 Linux unit tests across 30 files,
-orchestrator typecheck plus 156 tests across 16 files, and all 34 API/MCP integration
-tests. Native-platform and full-release gates below remain open.
+The Neb startup plaque is
+`Mark III No. 11 — Nebuchadnezzar — remote access daemon.` Structured log fields
+remain available; channel/loss/EMP phrases do not change the computer wire protocol.
 
-The root development Compose project/service names are `nebuchadnezzar`/`neb`.
-Keep old default state with `-p ozwell-computer` or `COMPOSE_PROJECT_NAME=ozwell-computer`; stop
-the old service deliberately before starting the new one. Migration does not
-automatically remove the previous container or its persistent state.
+Verification required for the distinct-entry/sharing increment:
+
+- [x] Verify separate computer/Neb entries, 8080/2069 defaults, `OZWELL_COMPUTER_*`
+  versus `NEB_*`, and unchanged VM service/container/Compose behavior.
+- [x] Verify the actual local checklist starts with all three assets checked on
+  first setup, supports unchecking/saving, and requires explicit `--share` without
+  a TTY. Fresh runtime defaults are all ON; saved none/subsets never gain assets.
+- [x] Verify shell-only, files-only and none modes never initialize a desktop SDK
+  or graphical-session probe.
+- [x] Verify independent asset admission across HTTP/MCP/reverse paths, default
+  home file root, explicit root, persisted replacement and restart-only policy changes.
+- [ ] Verify desktop owner choice plus OS consent/session checks, and explicitly
+  demonstrate that a shared unrestricted shell is not confined by the file root.
+- [x] Verify EMP closes Neb's connections and blocks restart until local rearm,
+  refuses live rearm, and leaves a separately running computer VM service available.
+- [x] Verify local configuration does not issue orchestrator grants, no dedicated
+  remote API edits the owner policy, and unshared asset API calls are refused.
+
+Earlier shared-entry prototype validation passed root typecheck and 379 Linux
+unit tests across 30 files, orchestrator typecheck and 156 tests across 16 files,
+and 34 API/MCP integration tests. Its live EMP exercise closed a VNC socket,
+made registry status offline, exited 70, blocked restart with 78 and reconnected
+the same enrolled key after local rearm. Those results establish reusable
+components, not verification of the new distinct entry and sharing defaults;
+the checks above must run against the new product split.
+
+The product-split increment passed root typecheck/build/catalog generation, all
+385 Linux unit tests in 31 files, orchestrator typecheck and all 159 tests in 16
+files, and 34 live virtual-computer API/MCP integration tests. A real terminal
+checklist showed three checked assets and saved a shell-only selection with mode
+0600. A real Mac Neb shell-only process served commands while refusing desktop
+and file APIs without starting a desktop helper. A saved opt-out applied only
+after restart. Its EMP exited 70, refused a latched restart with 78, and rearmed
+locally while the separately running Linux computer stayed healthy. Final image
+build and installed binary/service/port checks passed. Standard systemd desktop
+startup remains blocked by this OrbStack host; native Windows and unlocked-Mac
+GUI validation remain separate gates.
+
+**Open PR review findings remain unimplemented:**
+
+- [ ] Bind screenshot references to native window identity/generation and reject
+  replacement windows on Mac and Windows; preserve the public Windows HWND in
+  screenshot metadata rather than returning an internal surrogate.
+- [ ] Preserve fractional native coordinates in HTTP schemas and keep HTTP/MCP
+  geometry consistent.
+- [ ] Add bounded/coalesced native readiness refresh and coherent capability
+  responses after helper, permission or session changes.
+- [ ] Make native asset unit tests independent of a prior viewer build. CI now
+  builds first, but a clean standalone unit run still depends on generated assets.
+
+- [ ] Consume Mac AX snapshot authority before action dispatch, including SDK
+  cache entries, so an uncertain completion cannot be retried with the same handle.
+- [ ] Propagate native transport/session failures immediately from whole-desktop
+  AX/UIA traversal instead of treating them as a vanished window. Mac currently
+  returns truncated success; Windows reconnects then masks the error with a late
+  stale-session refusal.
 
 ### Wave two: OIDC and MCP harness interoperability
 

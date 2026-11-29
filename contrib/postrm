@@ -12,7 +12,6 @@ case "$1" in
         # The generated access token and other state. The "desktop" user and its
         # home directory are kept: they may hold the user's files.
         rm -rf /var/lib/ozwell-computer
-        rm -f /etc/default/ozwell-computer.nebuchadnezzar-migrated
         ;;
     upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
         ;;

@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError, unsupported } from '../errors.js';
 import type { AppContext } from '../server.js';
+import { hasAsset } from '../neb/assets.js';
 import { parsePrincipal } from '../presence/index.js';
 import type { ImageFormat } from '../image.js';
 import { getTheme, setTheme, type ColorScheme } from '../theme.js';
@@ -29,7 +30,7 @@ const capabilities = record('What this server can do right now', {
   extensions: prop('array', 'X extensions available on the display', { items: { type: 'string' } }),
   features: record('Per-feature availability', {
     screenshot: feature, input: feature, damage: feature, clipboard: feature, clipboard_events: feature, windows: feature,
-    a11y: feature, exec: feature, pty: feature,
+    a11y: feature, exec: feature, files: feature, pty: feature,
     browser: { ...feature, description: 'Firefox cookie API: available while Firefox runs with its ozwell-computer extension connected' },
     vnc: obj('VNC availability and configuration', {
       available: prop('boolean', 'Whether this backend provides VNC'),
@@ -92,12 +93,15 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
         reason: prop('string', 'Why desktop use is unavailable'),
         user: record('Account running this daemon', { id: prop('string', 'OS account identifier'), name: prop('string', 'OS account name') }),
         backend: prop('string', 'Backend', { enum: ['x11', 'macos', 'windows'] }), shell_available: prop('boolean', 'Shell/files are enabled for the daemon account, independently of desktop lock'),
+        desktop_available: prop('boolean', 'A shared desktop is currently available'), files_available: prop('boolean', 'The owner has shared file tools'),
+        shared_assets: prop('array', 'Owner-selected shared asset types', { items: { type: 'string', enum: ['desktop', 'shell', 'files'] } }),
       }, { required: ['state', 'session_id', 'session_generation', 'user', 'backend', 'shell_available'] }), ...errors },
     },
   }, async () => sessionInfo(ctx));
 
   // Polled by healthchecks every few seconds: never logged.
   app.get('/health', { schema: { hide: true }, logLevel: 'silent' }, async (_req, reply) => {
+    if (config.service === 'neb' && !hasAsset(config, 'desktop')) return reply.code(204).send();
     const status = desktop.status();
     if (status.display.connected) return reply.code(204).send();
     return reply.code(503).send(new ApiError('target_unavailable', status.display.error || 'Desktop not connected').toBody());
@@ -111,6 +115,10 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async () => {
     const status = desktop.status();
+    if (!hasAsset(config, 'desktop')) {
+      status.display = { name: desktop.displayName, connected: false, error: 'The owner has not shared a desktop' };
+      for (const name of Object.keys(status.features) as Array<keyof typeof status.features>) status.features[name] = { available: false, limitation: 'The owner has not shared a desktop' };
+    }
     const feat = (ok: boolean, limitation: string) => (ok ? { available: true } : { available: false, limitation });
     return {
       version: ctx.version,
@@ -122,15 +130,16 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
       extensions: status.extensions,
       features: {
         ...status.features,
-        a11y: ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility disabled'),
-        exec: feat(config.exec, 'disabled by OZWELL_COMPUTER_EXEC=false'),
-        pty: feat(config.exec && ctx.ptyAvailable, config.exec ? 'node-pty not installed' : 'disabled by OZWELL_COMPUTER_EXEC=false'),
-        browser: !config.exec ? feat(false, 'disabled by OZWELL_COMPUTER_EXEC=false')
+        a11y: hasAsset(config, 'desktop') && ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility is not shared or disabled'),
+        exec: feat(hasAsset(config, 'shell') && config.exec, 'The shell asset is not shared'),
+        files: feat(hasAsset(config, 'files') && config.exec, 'The files asset is not shared'),
+        pty: feat(hasAsset(config, 'shell') && ctx.ptyAvailable, hasAsset(config, 'shell') ? 'node-pty not installed' : 'The shell asset is not shared'),
+        browser: config.service === 'neb' ? feat(false, 'Browser-cookie APIs belong to the virtual computer') : !config.exec ? feat(false, 'disabled by OZWELL_COMPUTER_EXEC=false')
           : feat(!!ctx.browser?.info(), !ctx.browser ? 'the browser bridge is not running'
             : ctx.browser.ambiguous() ? 'Firefox is running with more than one profile' : 'Firefox is not running, or its ozwell-computer extension is not connected'),
         vnc: { ...status.features.vnc, backend: config.vncBackend, view_only: config.viewOnly },
         mcp: { available: true },
-        update: ctx.updater ? await ctx.updater.status().then((u) => (u.supported ? { available: true } : { available: false, limitation: u.limitation })) : feat(false, 'update checks are not running'),
+        update: config.service !== 'neb' && ctx.updater ? await ctx.updater.status().then((u) => (u.supported ? { available: true } : { available: false, limitation: u.limitation })) : feat(false, 'update checks are not running'),
       },
     };
   });

@@ -15,6 +15,8 @@ const statusSchema = z.object({
     user: z.object({ id: z.string().max(256), name: z.string().max(128) }).optional(),
   }),
   shell_available: z.boolean(), tools: z.array(z.string().min(1).max(128)).max(512),
+  shared_assets: z.array(z.enum(['desktop', 'shell', 'files'])).max(3).optional(),
+  desktop_available: z.boolean().optional(), files_available: z.boolean().optional(),
   lease: z.object({ id: z.string().max(256), owner: z.string().max(1024), fence: z.number().int().nonnegative(), expires_at: z.number().finite() }).nullable(),
   coordination: z.object({ completion_unknown: z.boolean() }).optional(),
   features: z.record(z.string(), z.object({ available: z.boolean(), limitation: z.string().optional() })).optional(),

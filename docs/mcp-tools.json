@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "get_session",
-      "description": "Report the daemon user and OS session, desktop lock/availability, and independent shell availability.",
+      "description": "Report the daemon user, owner-shared assets, OS session, desktop lock/availability, and independent shell/file availability.",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",

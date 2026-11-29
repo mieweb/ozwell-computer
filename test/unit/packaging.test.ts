@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -23,38 +23,21 @@ describe('maintainer scripts', () => {
 
   describe('postinst in a sandbox (fake systemctl and getent)', () => {
     // [$2 (the previous version), legacy enable links, MainPID of a running legacy session] -> systemctl calls, remaining links
-    function run(prev: string, legacyLinks: string[] = [], legacyPid = 0, migration: { oldUnit?: boolean; active?: boolean; config?: string; migrated?: boolean } = {}) {
+    function run(prev: string, legacyLinks: string[] = [], legacyPid = 0) {
       const dir = mkdtempSync(join(tmpdir(), 'oz-postinst-'));
       try {
         mkdirSync(join(dir, 'bin'));
         mkdirSync(join(dir, 'wants'));
-        writeFileSync(join(dir, 'config'), migration.config ?? 'OZWELL_COMPUTER_PORT=2069\n');
-        if (migration.migrated) writeFileSync(join(dir, 'config.nebuchadnezzar-migrated'), '');
         for (const l of legacyLinks) spawnSync('ln', ['-s', '/nonexistent', join(dir, 'wants', l)]);
-        const script = read('contrib/postinst')
-          .replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`)
-          .replaceAll('/run/systemd/system', dir)
-          .replaceAll('/etc/default/ozwell-computer', `${dir}/config`);
+        const script = read('contrib/postinst').replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`).replaceAll('/run/systemd/system', dir);
         writeFileSync(join(dir, 'postinst'), script);
-        writeFileSync(join(dir, 'bin/systemctl'), `#!/bin/sh
-echo "systemctl $*" >> ${dir}/calls
-case "$*" in
-  "show -P Id "*) echo ${migration.oldUnit ? 'ozwell-computer.service' : 'nebuchadnezzar.service'} ;;
-  "show -P MainPID "*) echo ${legacyPid} ;;
-  "is-active "*) exit ${migration.active ? 0 : 3} ;;
-esac
-`, { mode: 0o755 });
+        writeFileSync(join(dir, 'bin/systemctl'), `#!/bin/sh\necho "systemctl $*" >> ${dir}/calls\n[ "$1" != show ] || echo ${legacyPid}\n`, { mode: 0o755 });
         writeFileSync(join(dir, 'bin/runuser'), `#!/bin/sh\necho "runuser $*" >> ${dir}/calls\n`, { mode: 0o755 });
         writeFileSync(join(dir, 'bin/getent'), '#!/bin/sh\necho desktop\n', { mode: 0o755 });
         writeFileSync(join(dir, 'calls'), '');
         const r = spawnSync('sh', [join(dir, 'postinst'), 'configure', prev], { env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}` } });
         expect(r.status).toBe(0);
-        return {
-          calls: readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n'),
-          links: spawnSync('ls', [join(dir, 'wants')], { encoding: 'utf8' }).stdout.trim(),
-          config: readFileSync(join(dir, 'config'), 'utf8'),
-          migrated: existsSync(join(dir, 'config.nebuchadnezzar-migrated')),
-        };
+        return { calls: readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n'), links: spawnSync('ls', [join(dir, 'wants')], { encoding: 'utf8' }).stdout.trim() };
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -63,11 +46,10 @@ esac
 
     it('on upgrade restarts only the server', () => {
       expect(run('1.0.0').calls).toEqual([
-        'systemctl show -P Id ozwell-computer.service',
         'systemctl show -P MainPID ozwell-computer-session.service',
         `systemctl stop ${legacy}`,
         'systemctl daemon-reload',
-        'systemctl try-restart nebuchadnezzar.service',
+        'systemctl try-restart ozwell-computer.service',
         'systemctl try-restart ozwell-computer-upgrade.path',
       ]);
     });
@@ -75,11 +57,11 @@ esac
     it('logs a running legacy session out on its bus (its stop helper is gone), then starts the desktop unit', () => {
       // A PID that isn't running, so the wait for the logout ends at once.
       const calls = run('1.0.0', [], 2 ** 22 - 1).calls;
-      expect(calls[2]).toMatch(/^runuser -u desktop -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/desktop-bus\/bus xfce4-session-logout --logout$/);
-      expect(calls.slice(3)).toEqual([
+      expect(calls[1]).toMatch(/^runuser -u desktop -- env DISPLAY=:0 DBUS_SESSION_BUS_ADDRESS=unix:path=\/run\/desktop-bus\/bus xfce4-session-logout --logout$/);
+      expect(calls.slice(2)).toEqual([
         `systemctl stop ${legacy}`,
         'systemctl daemon-reload',
-        'systemctl try-restart nebuchadnezzar.service',
+        'systemctl try-restart ozwell-computer.service',
         'systemctl start ozwell-computer-desktop.service',
         'systemctl try-restart ozwell-computer-upgrade.path',
       ]);
@@ -88,47 +70,7 @@ esac
     it('replaces the separate Xvfb, bus and session units of older versions, keeping them enabled', () => {
       const r = run('1.0.0', legacy.split(' '));
       expect(r.links).toBe('');
-      expect(r.calls[1]).toBe('systemctl enable ozwell-computer-desktop.service');
-    });
-
-    it('migrates an enabled, running old daemon while preserving its desktop and implicit port', () => {
-      const r = run('1.0.0', ['ozwell-computer.service'], 0, { oldUnit: true, active: true, config: '#OZWELL_COMPUTER_PORT=8080\n' });
-      expect(r.links).toBe('');
-      expect(r.calls.slice(0, 4)).toEqual([
-        'systemctl show -P Id ozwell-computer.service',
-        'systemctl is-active --quiet ozwell-computer.service',
-        'systemctl stop ozwell-computer.service',
-        'systemctl enable nebuchadnezzar.service',
-      ]);
-      expect(r.calls).toContain('systemctl start nebuchadnezzar.service');
-      expect(r.calls).not.toContain('systemctl start ozwell-computer-desktop.service');
-      expect(r.config).toMatch(/^OZWELL_COMPUTER_PORT=8080$/m);
-      expect(r.migrated).toBe(true);
-    });
-
-    it('keeps a disabled and stopped old daemon disabled and stopped, preserving an explicit port', () => {
-      const r = run('1.0.0', [], 0, { oldUnit: true, config: 'OZWELL_COMPUTER_PORT=9090\n' });
-      expect(r.calls).not.toContain('systemctl stop ozwell-computer.service');
-      expect(r.calls).not.toContain('systemctl enable nebuchadnezzar.service');
-      expect(r.calls).not.toContain('systemctl start nebuchadnezzar.service');
-      expect(r.calls).toContain('systemctl try-restart nebuchadnezzar.service');
-      expect(r.config).toBe('OZWELL_COMPUTER_PORT=9090\n');
-    });
-
-    it.each([[true, false], [false, true]])('preserves enablement (%s) independently of running state (%s)', (enabled, active) => {
-      const r = run('1.0.0', enabled ? ['ozwell-computer.service'] : [], 0, { oldUnit: true, active });
-      expect(r.calls.includes('systemctl enable nebuchadnezzar.service')).toBe(enabled);
-      expect(r.calls.includes('systemctl start nebuchadnezzar.service')).toBe(active);
-      expect(r.calls.includes('systemctl stop ozwell-computer.service')).toBe(active);
-    });
-
-    it('fresh installs enable the canonical daemon on 2069 and later upgrades respect the migration marker', () => {
-      const r = run('');
-      expect(r.calls).toContain('systemctl enable ozwell-computer-desktop.service nebuchadnezzar.service ozwell-computer-upgrade.path');
-      expect(r.config).toBe('OZWELL_COMPUTER_PORT=2069\n');
-      expect(r.migrated).toBe(true);
-      const upgraded = run('2.0.0', [], 0, { config: '# Use the daemon default.\n', migrated: true });
-      expect(upgraded.config).toBe('# Use the daemon default.\n');
+      expect(r.calls[0]).toBe('systemctl enable ozwell-computer-desktop.service');
     });
   });
 
@@ -137,7 +79,6 @@ esac
     expect(mk).toMatch(/^LEGACY_UNITS := ozwell-computer-session\.service ozwell-computer-xvfb\.service ozwell-computer-dbus\.service$/m);
     expect(mk).toMatch(/systemctl disable --now \$\$u >\/dev\/null 2>&1; rm -f \$\(UNIT_DIR\)\/\$\$u/);
     expect(mk).toMatch(/then systemctl enable ozwell-computer-desktop\.service/);
-    expect(mk).toContain('[ "$(DESTDIR)" != / ] || sh contrib/postinst configure git-install');
   });
 
   it('the upgrade service cannot time out mid-transaction, and the script recovers and waits for locks', () => {
@@ -153,12 +94,12 @@ describe('git update channel', () => {
   const git = /^from_git\(\) \{\n([\s\S]*?)\n\}$/m.exec(sh)?.[1] ?? '';
 
   it('upgrade.sh builds, then stops only the server while installing and starts it again', () => {
-    const order = ['make -C "$SRC" deps build', 'systemctl stop nebuchadnezzar.service', 'install PREFIX=', 'systemctl start nebuchadnezzar.service && healthy'];
+    const order = ['make -C "$SRC" deps build', 'systemctl stop ozwell-computer.service', 'install PREFIX=', 'systemctl start ozwell-computer.service && healthy'];
     const at = order.map((s) => git.indexOf(s));
     expect(at.every((i) => i > -1)).toBe(true);
     expect(at).toEqual([...at].sort((a, b) => a - b));
     const units = [...git.matchAll(/systemctl\s+(?:stop|start|try-restart|restart)\s+([\w.-]+)/g)].map((m) => m[1]);
-    expect(new Set(units)).toEqual(new Set(['nebuchadnezzar.service', 'ozwell-computer-upgrade.path']));
+    expect(new Set(units)).toEqual(new Set(['ozwell-computer.service', 'ozwell-computer-upgrade.path']));
     expect(git.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')).not.toMatch(/xvfb|session|dbus/);
   });
 
@@ -171,14 +112,7 @@ describe('git update channel', () => {
     // Runs the script with FAIL_ON (a `case` pattern over "<command> <args>") failing; returns the outcome.
     function run(dir: string, failOn = '__none__') {
       writeFileSync(join(dir, 'calls'), '');
-      spawnSync('sh', [join(dir, 'upgrade')], { env: {
-        ...process.env,
-        PATH: `${dir}/bin:${process.env.PATH}`,
-        FAIL_ON: failOn,
-        OZWELL_COMPUTER_UPDATE_URL: 'git+https://example.invalid/repo#main',
-        OZWELL_COMPUTER_HOST: '127.0.0.1',
-        OZWELL_COMPUTER_PORT: '',
-      }, stdio: 'ignore' });
+      spawnSync('sh', [join(dir, 'upgrade')], { env: { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, FAIL_ON: failOn, OZWELL_COMPUTER_UPDATE_URL: 'git+https://example.invalid/repo#main' }, stdio: 'ignore' });
       return {
         status: readFileSync(join(dir, 'state/upgrade.status'), 'utf8').split(' ')[0],
         revision: readFileSync(join(dir, 'prefix/REVISION'), 'utf8').trim(),
@@ -190,7 +124,7 @@ describe('git update channel', () => {
       for (const d of ['state', 'prefix', 'src/.git', 'bin']) mkdirSync(join(dir, d), { recursive: true });
       writeFileSync(join(dir, 'prefix/REVISION'), 'old\n');
       writeFileSync(join(dir, 'prefix/package.json'), '{"version":"1.0.0"}');
-      writeFileSync(join(dir, 'upgrade'), sh.replace(/^STATE=.*$/m, `STATE=${dir}/state`).replace('@PREFIX@', `${dir}/prefix`).replace(/^SRC=.*$/m, `SRC=${dir}/src`).replaceAll('/etc/default/ozwell-computer', `${dir}/config`));
+      writeFileSync(join(dir, 'upgrade'), sh.replace(/^STATE=.*$/m, `STATE=${dir}/state`).replace('@PREFIX@', `${dir}/prefix`).replace(/^SRC=.*$/m, `SRC=${dir}/src`));
       for (const c of ['git', 'make', 'systemctl', 'node', 'sleep']) {
         writeFileSync(join(dir, 'bin', c), `#!/bin/sh
 echo "${c} $*" >> ${dir}/calls
@@ -211,10 +145,10 @@ case "${c} $*" in "git -C ${dir}/src rev-parse"*) echo new ;; "make -C ${dir}/sr
       expect(r.calls.map((l) => l.replace(dir, ''))).toEqual([
         'make -C /src deps build',
         'make -C /src system-deps',
-        'systemctl stop nebuchadnezzar.service',
+        'systemctl stop ozwell-computer.service',
         `make -C /src -o build -o system-deps install PREFIX=${dir}/prefix`,
         'systemctl daemon-reload',
-        'systemctl start nebuchadnezzar.service',
+        'systemctl start ozwell-computer.service',
         'systemctl try-restart ozwell-computer-upgrade.path',
       ]);
       expect(readFileSync(join(dir, 'calls'), 'utf8')).toContain('/health');
@@ -224,13 +158,6 @@ case "${c} $*" in "git -C ${dir}/src rev-parse"*) echo new ;; "make -C ${dir}/sr
     it('a failed build leaves the server and the install alone', () => {
       const r = run(fresh(), 'make*deps*');
       expect(r).toMatchObject({ status: 'failed', revision: 'old', calls: [expect.stringContaining('deps build')] });
-    });
-
-    it('health probes use the port preserved by the migration while an updater is already running', () => {
-      const dir = fresh();
-      writeFileSync(join(dir, 'config'), 'OZWELL_COMPUTER_PORT=8080\n');
-      expect(run(dir).status).toBe('succeeded');
-      expect(readFileSync(join(dir, 'calls'), 'utf8')).toContain('http://127.0.0.1:8080/health');
     });
 
     it('a failed system package install leaves the server and the install alone', () => {
@@ -248,10 +175,10 @@ case "${c} $*" in "git -C ${dir}/src rev-parse"*) echo new ;; "make -C ${dir}/sr
         expect(r.revision).toBe('0'.repeat(40));
         // Still a valid install to the server, so it keeps offering the update.
         expect(await readInstalled(join(dir, 'prefix'))).toEqual({ version: '1.0.0', revision: '0'.repeat(40) });
-        expect(r.calls.at(-1)).toBe('systemctl restart nebuchadnezzar.service');
+        expect(r.calls.at(-1)).toBe('systemctl restart ozwell-computer.service');
         const retry = run(dir);
         expect(retry).toMatchObject({ status: 'succeeded', revision: 'new' });
-        expect(retry.calls).toContain('systemctl stop nebuchadnezzar.service');
+        expect(retry.calls).toContain('systemctl stop ozwell-computer.service');
       },
     );
   });
@@ -294,16 +221,16 @@ describe('desktop session', () => {
   const unit = (u: string) => read(`contrib/systemd/${u}.service`);
 
   const desktop = unit('ozwell-computer-desktop');
-  const server = unit('nebuchadnezzar');
+  const server = unit('ozwell-computer');
 
-  it('installs the canonical daemon and command with compatibility aliases and EMP restart prevention', () => {
-    expect(server).toMatch(/^Alias=ozwell-computer\.service neb\.service$/m);
-    expect(server).toMatch(/^RestartPreventExitStatus=70 78$/m);
+  it('keeps the virtual daemon and physical-device agent as separate commands', () => {
     const mk = read('Makefile');
-    expect(mk).toContain('for name in neb nebuchadnezzar ozwell-computer; do ln -sf $(PREFIX)/dist/cli.js');
-    expect(mk).toContain('for name in ozwell-computer neb; do ln -sfn nebuchadnezzar.service');
-    expect(read('contrib/default/ozwell-computer')).toMatch(/^OZWELL_COMPUTER_PORT=2069$/m);
-    expect(read('Dockerfile')).toContain('COPY docker/systemd/nebuchadnezzar.service.d/ /etc/systemd/system/nebuchadnezzar.service.d/');
+    expect(mk).toContain('ln -sf $(PREFIX)/dist/cli.js $(DESTDIR)/usr/bin/ozwell-computer');
+    expect(mk).toContain('for name in neb nebuchadnezzar; do ln -sf $(PREFIX)/dist/neb/cli.js');
+    expect(server).not.toMatch(/^Alias=.*(?:neb|nebuchadnezzar)/m);
+    expect(read('compose.yml')).toMatch(/^name: ozwell-computer$/m);
+    expect(read('compose.yml')).toContain('${OZWELL_COMPUTER_HOST_PORT:-8080}:8080');
+    expect(read('Dockerfile')).toMatch(/^EXPOSE 8080$/m);
   });
 
   it('one system unit runs Xvfb and the Xfce session through xinit and Xsession, in a PAM login session', () => {
@@ -326,7 +253,7 @@ describe('desktop session', () => {
     expect(server).toMatch(/^KillMode=process$/m);
     // Apps it launches (Firefox: hundreds of threads) share its task limit.
     expect(server).toMatch(/^TasksMax=infinity$/m);
-    expect(desktop).not.toMatch(/^(After|Wants|Requires|BindsTo|PartOf|Upholds)=.*(?:nebuchadnezzar|ozwell-computer|neb)\.service/m);
+    expect(desktop).not.toMatch(/^(After|Wants|Requires|BindsTo|PartOf|Upholds)=.*ozwell-computer\.service/m);
     // After= waits for the PAM session (and so the user's bus), not just the fork.
     expect(desktop).toMatch(/^Type=exec$/m);
     for (const u of [server, desktop]) expect(u).toMatch(/^Environment=.*\bDISPLAY=:0\b/m);
@@ -337,7 +264,7 @@ describe('desktop session', () => {
 
   it('postinst restarts only the server on upgrade', () => {
     const restarts = [...read('contrib/postinst').matchAll(/systemctl (?:try-)?restart (.*)/g)].map((m) => m[1]);
-    expect(restarts).toEqual(['nebuchadnezzar.service', 'ozwell-computer-upgrade.path']);
+    expect(restarts).toEqual(['ozwell-computer.service', 'ozwell-computer-upgrade.path']);
   });
 
   it('xfce4-session uses Debian\'s defaults and saves the session on logout', () => {

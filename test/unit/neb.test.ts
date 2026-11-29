@@ -26,7 +26,8 @@ async function setup() {
 
 describe('Neb emergency control', () => {
   it('uses port 2069 and keeps emergency controls local and mutually exclusive', () => {
-    expect(loadConfig({}).config.port).toBe(2069);
+    expect(loadConfig({}).config.port).toBe(8080);
+    expect(loadConfig({}, [], 'neb').config.port).toBe(2069);
     expect(parseArgs(['--emp']).emp).toBe(true);
     expect(parseArgs(['--rearm']).rearm).toBe(true);
     expect(() => parseArgs(['--emp', '--rearm'])).toThrow('either');

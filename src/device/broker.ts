@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { ApiError } from '../errors.js';
 import type { DesktopLease, DeviceRequest } from './protocol.js';
-import { DESKTOP_TOOLS, SHELL_TOOLS } from './session-info.js';
+import { DESKTOP_TOOLS, FILE_TOOLS, SHELL_TOOLS } from './session-info.js';
 
 interface Ledger { fence: number; pending: string[]; uncertain?: boolean }
 
@@ -16,7 +16,17 @@ export class DeviceBroker {
   private writes: Promise<unknown> = Promise.resolve();
   private receipts = new Map<string, { digest: string; result: Promise<unknown> }>();
 
-  constructor(private path: string, private desktopAvailable: () => Promise<void>, private shellAvailable: () => boolean) {}
+  constructor(
+    private path: string,
+    private desktopAvailable: () => Promise<void>,
+    private shellAvailable: () => boolean,
+    private filesAvailable: () => boolean = shellAvailable,
+    private toolAllowed: (name: string) => boolean = () => true,
+  ) {}
+
+  private requireSharedDesktop() {
+    if (!this.toolAllowed('screenshot')) throw new ApiError('permission_denied', 'Desktop access is not shared by the device owner');
+  }
 
   async start() {
     try {
@@ -78,8 +88,10 @@ export class DeviceBroker {
 
   private async perform(request: DeviceRequest, execute: (name: string, args: Record<string, unknown>, caller: string) => Promise<unknown>) {
     if (request.action === 'acquire') {
+      this.requireSharedDesktop();
       if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work has unknown completion; operator reconciliation is required');
       await this.desktopAvailable();
+      this.requireSharedDesktop();
       if (this.uncertain) throw new ApiError('permission_denied', 'Previous desktop work has unknown completion; operator reconciliation is required');
       if (this.current() || this.pending.size) throw new ApiError('permission_denied', 'Desktop is already reserved');
       const ttl = this.ttl(request.ttl_ms);
@@ -88,8 +100,10 @@ export class DeviceBroker {
       return this.current();
     }
     if (request.action === 'renew') {
+      this.requireSharedDesktop();
       const lease = this.verify(request.caller_id, request.lease_id, request.fence);
       await this.desktopAvailable();
+      this.requireSharedDesktop();
       this.verify(request.caller_id, request.lease_id, request.fence);
       lease.expires_at = Date.now() + this.ttl(request.ttl_ms);
       this.lease = lease;
@@ -103,8 +117,10 @@ export class DeviceBroker {
     }
     const desktop = DESKTOP_TOOLS.has(request.name);
     const shell = SHELL_TOOLS.has(request.name);
-    if (!desktop && !shell && request.name !== 'get_session') throw new ApiError('permission_denied', 'This tool is not enabled on the device channel');
-    if (shell && !this.shellAvailable()) throw new ApiError('permission_denied', 'Shell and filesystem access are disabled by the daemon owner');
+    const files = FILE_TOOLS.has(request.name);
+    if ((!desktop && !shell && !files && request.name !== 'get_session') || !this.toolAllowed(request.name)) throw new ApiError('permission_denied', 'This tool is not shared on the device channel');
+    if (shell && !this.shellAvailable()) throw new ApiError('permission_denied', 'Shell access is disabled by the daemon owner');
+    if (files && !this.filesAvailable()) throw new ApiError('permission_denied', 'File access is disabled by the daemon owner');
     if (desktop) {
       if (this.uncertain) throw new ApiError('permission_denied', 'Desktop work has unknown completion; local operator reconciliation is required');
       this.verify(request.caller_id, request.lease_id, request.fence);
@@ -122,6 +138,8 @@ export class DeviceBroker {
         if (this.uncertain) throw new ApiError('permission_denied', 'Desktop work has unknown completion; local operator reconciliation is required');
         this.verify(request.caller_id, request.lease_id, request.fence);
       }
+      if (!this.toolAllowed(request.name) || (shell && !this.shellAvailable()) || (files && !this.filesAvailable()))
+        throw new ApiError('permission_denied', 'This asset is no longer shared by the device owner');
       admitted = true;
       const result = await execute(request.name, request.arguments, request.caller_id);
       if (mutation && this.ambiguous(result)) this.uncertain = true;

@@ -27,13 +27,7 @@ fail() {
 healthy() {
     host=${OZWELL_COMPUTER_HOST:-127.0.0.1}
     case "$host" in 0.0.0.0|::) host=127.0.0.1 ;; *:*) host="[$host]" ;; esac
-    port=${OZWELL_COMPUTER_PORT:-}
-    # The rename can pin an old implicit port while this upgrade process is still
-    # running with its original environment. Read that numeric setting afresh.
-    if [ -z "$port" ]; then
-        port=$(sed -n 's/^OZWELL_COMPUTER_PORT=\([0-9][0-9]*\)$/\1/p' /etc/default/ozwell-computer 2>/dev/null | tail -n 1)
-    fi
-    url="http://$host:${port:-2069}/health"
+    url="http://$host:${OZWELL_COMPUTER_PORT:-8080}/health"
     for _ in $(seq 20); do
         node -e 'fetch(process.argv[1], { signal: AbortSignal.timeout(2000) }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' "$url" && return 0
         sleep 1
@@ -64,16 +58,16 @@ from_git() {
     make -C "$SRC" system-deps || fail
     # Stop only the server (Xvfb and apps open on the desktop keep running): replacing
     # its node_modules, native addons included, under the running process can crash it.
-    systemctl stop nebuchadnezzar.service || fail
+    systemctl stop ozwell-computer.service || fail
     # -o: already done above; don't redo them while the server is down.
     if ! { make -C "$SRC" -o build -o system-deps install PREFIX="$PREFIX" && systemctl daemon-reload \
-        && systemctl start nebuchadnezzar.service && healthy \
+        && systemctl start ozwell-computer.service && healthy \
         && systemctl try-restart ozwell-computer-upgrade.path; }; then
         # A commit no branch head has: the server keeps offering the update and a retry reinstalls
         # (removing REVISION would make it report updates as unsupported).
         echo 0000000000000000000000000000000000000000 > "$PREFIX/REVISION"
         # Restart, not start: a server that already came up has the new revision cached.
-        systemctl restart nebuchadnezzar.service
+        systemctl restart ozwell-computer.service
         fail
     fi
     echo "installed now: $after"

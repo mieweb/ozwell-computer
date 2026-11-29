@@ -18,6 +18,7 @@ import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
 import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
 import { hostname } from 'node:os';
+import { allowsTool } from '../neb/assets.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -62,17 +63,18 @@ export function updateNotice(s: UpdateStatus | null): string | null {
 
 export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   const { desktop, config } = ctx;
-  const mcp = new McpServer({ name: 'nebuchadnezzar', version: ctx.version }, {
+  const mcp = new McpServer({ name: config.service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer', version: ctx.version }, {
     instructions:
-      `Controls a ${desktop.kind === 'x11' ? 'Linux X11' : desktop.kind === 'windows' ? 'native Windows' : 'native macOS'} desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
+      `${config.service === 'neb' ? 'Exposes only the assets selected by this device owner. ' : ''}Controls a ${desktop.kind === 'x11' ? 'Linux X11' : desktop.kind === 'windows' ? 'native Windows' : 'native macOS'} desktop when shared. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
-  (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
-    register(name, config, async (...a: any[]) => {
+  (mcp as any).registerTool = (name: string, definition: unknown, cb: (...a: any[]) => Promise<ToolResult>) => {
+    if (!allowsTool(config, name)) return;
+    return register(name, definition, async (...a: any[]) => {
       const p = principal();
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
@@ -84,6 +86,7 @@ export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
         const res = await wrap(async () => {
           ctx.emergency?.assertSafe();
+          if (!allowsTool(config, name)) throw new ApiError('permission_denied', 'The device owner has not shared this tool');
           if (DESKTOP_TOOLS.has(name) && (desktop.sessionStatus || (desktop.kind === 'x11' && desktop.status().display.connected))) await requireDesktop(ctx);
           return cb(...a);
         });
@@ -95,9 +98,10 @@ export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+  };
 
   mcp.registerTool('get_session', {
-    description: 'Report the daemon user and OS session, desktop lock/availability, and independent shell availability.', inputSchema: {},
+    description: 'Report the daemon user, owner-shared assets, OS session, desktop lock/availability, and independent shell/file availability.', inputSchema: {},
   }, async () => wrap(async () => text(await sessionInfo(ctx))));
 
   mcp.registerTool('screenshot', {
@@ -311,7 +315,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
     sessions.delete(id);
     m.mcpSessions.dec();
     ctx.desktop.presence.leaveByKey(`mcp:${id}`);
-    ctx.log.info({ event: 'neb.agent.disconnected', session: id, agent: e.principal.name }, 'Dream is gone from me — agent disconnected.');
+    ctx.log.info({ session: id, agent: e.principal.name }, ctx.config.service === 'neb' ? 'Dream is gone from me — agent disconnected.' : 'MCP client disconnected');
     void e.transport.close().catch(() => undefined);
   };
   // Reap sessions whose client vanished without DELETE.
@@ -344,7 +348,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
       mcp.server.oninitialized = () => {
         const ci = mcp.server.getClientVersion();
         principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
-        ctx.log.info({ event: 'neb.agent.connected', session: principal.id, agent: principal.name, host: hostname() }, `Signal acquired… dropping you at ${hostname()}… jack in.`);
+        ctx.log.info({ session: principal.id, agent: principal.name, host: hostname() }, ctx.config.service === 'neb' ? `Signal acquired… dropping you at ${hostname()}… jack in.` : 'MCP client connected');
         if (principal.id) ctx.desktop.presence.join({ name: principal.name, kind: 'agent', key: principal.id });
       };
       transport.onclose = () => {

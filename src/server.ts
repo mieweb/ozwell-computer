@@ -29,6 +29,7 @@ import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
 import { desktopRoute, requireDesktop } from './device/session-info.js';
 import type { EmergencyCircuit } from './neb/emergency.js';
+import { assetRoute, requireAsset } from './neb/assets.js';
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = require('../package.json').version;
@@ -122,7 +123,7 @@ export function traceRequests(app: FastifyInstance) {
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   setCpus(ctx.config.cpus);
   setVersion(ctx.version);
-  tracer.setResource({ 'service.version': ctx.version });
+  tracer.setResource({ 'service.version': ctx.version, 'service.name': ctx.config.service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer' });
   const app: FastifyInstance = Fastify({
     loggerInstance: ctx.log as any,
     // Requests from the orchestrator carry its trace context: put the ids on every log line.
@@ -150,7 +151,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwagger, {
     openapi: {
       openapi: '3.1.0',
-      info: { title: 'Nebuchadnezzar', version: ctx.version, description: 'Remote desktop, execution, files and shell through Neb' },
+      info: { title: ctx.config.service === 'neb' ? 'Nebuchadnezzar' : 'ozwell-computer', version: ctx.version, description: ctx.config.service === 'neb' ? 'Owner-selected assets on an actual device' : 'X11 virtual desktop over HTTP' },
       components: {
         securitySchemes: {
           bearer: { type: 'http', scheme: 'bearer' },
@@ -166,6 +167,16 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
 
   app.addHook('onRequest', async () => { ctx.emergency?.assertSafe(); });
   registerAuth(app, { token: ctx.token });
+  app.addHook('onRequest', async (req) => {
+    if (ctx.config.service !== 'neb') return;
+    const path = req.routeOptions?.url ?? req.url.split('?')[0]!;
+    const asset = assetRoute(path);
+    if (asset) { requireAsset(ctx.config, asset); return; }
+    // Neb exposes device control metadata plus explicitly shared surfaces. VM
+    // journal/trace/cookie/update/event APIs do not implicitly become device assets.
+    if (path === '/health' || path === '/mcp' || path === '/api/v1/session' || path === '/api/v1/capabilities' || path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/static/') || path.startsWith('/novnc/') || path.startsWith('/api/docs')) return;
+    if (path.startsWith('/api/') || path.startsWith('/files/')) throw new ApiError('permission_denied', 'This API is not an owner-shared Neb asset');
+  });
   app.addHook('preHandler', async (req) => {
     if (desktopRoute(req.url.split('?')[0]) && (ctx.desktop.sessionStatus || (ctx.desktop.kind === 'x11' && ctx.desktop.status().display.connected)))
       await requireDesktop(ctx);

@@ -14,6 +14,7 @@ import { parseRange, safePath, signedUrl, verifySignature, type SignMethod } fro
 import { deriveKey, generateToken } from '../auth/token.js';
 import { errors, execResult, fsPath, fsStat, jobSummary, jobView, media, ok, prop, record, upload } from './schemas.js';
 import { eventStreams, openSse } from './sse.js';
+import { hasAsset } from '../neb/assets.js';
 
 const MAX_UPLOAD = 2 * 1024 * 1024 * 1024;
 
@@ -72,7 +73,7 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     if (!config.exec) throw new ApiError('permission_denied', 'process and filesystem APIs are disabled (OZWELL_COMPUTER_EXEC=false)');
   };
   const root = config.fsRoot;
-  const display = desktop.kind === 'x11' ? desktop.displayName : undefined;
+  const display = desktop.kind === 'x11' && hasAsset(config, 'desktop') ? desktop.displayName : undefined;
   const jobs = jobsFor(config, desktop);
 
   // Raw uploads: accept any content type as a stream.

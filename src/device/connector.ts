@@ -11,7 +11,8 @@ import type { AppContext } from '../server.js';
 import { buildMcp } from '../mcp/server.js';
 import { toApiError } from '../errors.js';
 import { DeviceBroker } from './broker.js';
-import { daemonUser, DESKTOP_TOOLS, requireDesktop, sessionInfo, SHELL_TOOLS } from './session-info.js';
+import { daemonUser, DESKTOP_TOOLS, FILE_TOOLS, requireDesktop, sessionInfo, SHELL_TOOLS } from './session-info.js';
+import { allowsTool, hasAsset } from '../neb/assets.js';
 import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type OrchestratorFrame } from './protocol.js';
 
 interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string }
@@ -31,7 +32,12 @@ export class DeviceConnector {
   private broker: DeviceBroker;
 
   constructor(private options: Options) {
-    this.broker = new DeviceBroker(`${options.stateFile}.lease.json`, () => requireDesktop(options.ctx), () => options.ctx.config.exec);
+    this.broker = new DeviceBroker(
+      `${options.stateFile}.lease.json`, () => requireDesktop(options.ctx),
+      () => hasAsset(options.ctx.config, 'shell') && options.ctx.config.exec,
+      () => hasAsset(options.ctx.config, 'files') && options.ctx.config.exec,
+      name => allowsTool(options.ctx.config, name),
+    );
   }
 
   async start() {
@@ -182,13 +188,16 @@ export class DeviceConnector {
     const { client } = await this.client('__inventory__');
     const nativeUnsupported = new Set(['drag', 'activate_window', 'launch_app']);
     const tools = (await client.listTools()).tools.map((t) => t.name).filter((name) =>
-      (DESKTOP_TOOLS.has(name) || SHELL_TOOLS.has(name) || name === 'get_session') &&
+      (DESKTOP_TOOLS.has(name) || SHELL_TOOLS.has(name) || FILE_TOOLS.has(name) || name === 'get_session') &&
+      allowsTool(this.options.ctx.config, name) &&
       (this.options.ctx.desktop.kind === 'x11' || !nativeUnsupported.has(name)));
     const status: ComputerDeviceStatus = {
       name: this.options.name ?? hostname(), platform: process.platform, hostname: hostname(), backend: this.options.ctx.desktop.kind,
       user: session.user ?? daemonUser(), session: { state: session.state, session_id: session.session_id, session_generation: session.session_generation, ...(session.reason ? { reason: session.reason } : {}) },
-      shell_available: session.shell_available, tools, lease: this.broker.current(), coordination: this.broker.coordination(),
-      features: this.options.ctx.desktop.status().features,
+      shared_assets: session.shared_assets, desktop_available: session.desktop_available,
+      shell_available: session.shell_available, files_available: session.files_available,
+      tools, lease: this.broker.current(), coordination: this.broker.coordination(),
+      ...(hasAsset(this.options.ctx.config, 'desktop') ? { features: this.options.ctx.desktop.status().features } : {}),
     };
     if (this.ready && this.socket?.readyState === WebSocket.OPEN) this.send(this.socket, { type: 'status', status });
   }

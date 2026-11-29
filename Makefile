@@ -11,7 +11,7 @@ UNIT_DIR := $(DESTDIR)/usr/lib/systemd/system
 XFCONF   := $(DESTDIR)/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
 # Firefox's system-wide extension directory (the id is Firefox's application id).
 FF_EXT   := $(DESTDIR)/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/ozwell-computer@mieweb.com
-UNITS    := nebuchadnezzar.service ozwell-computer-desktop.service ozwell-computer-upgrade.service ozwell-computer-upgrade.path
+UNITS    := ozwell-computer.service ozwell-computer-desktop.service ozwell-computer-upgrade.service ozwell-computer-upgrade.path
 # Replaced by ozwell-computer-desktop.service.
 LEGACY_UNITS := ozwell-computer-session.service ozwell-computer-xvfb.service ozwell-computer-dbus.service
 
@@ -25,7 +25,7 @@ conffile = [ -e $(2) ] || $(INSTALL_DATA) $(1) $(2)
 .PHONY: help deps system-deps build test install deb clean
 
 help:
-	@echo "Nebuchadnezzar (neb)"
+	@echo "ozwell-computer"
 	@echo ""
 	@echo "Targets:"
 	@echo "  deps     install dependencies (npm ci)"
@@ -59,19 +59,19 @@ test:
 install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	$(INSTALL) -d $(DESTAPP) $(DESTAPP)/bin
 	cp -a dist package.json package-lock.json node_modules $(DESTAPP)/
-	chmod 0755 $(DESTAPP)/dist/cli.js
+	chmod 0755 $(DESTAPP)/dist/cli.js $(DESTAPP)/dist/neb/cli.js
 	# Runtime dependencies only, and the release version (the installed app has no git checkout).
 	cd $(DESTAPP) && npm prune --omit=dev --no-audit --no-fund >/dev/null \
 		&& npm pkg set version="$$(cd "$(CURDIR)" && ./package-version node)"
 	$(INSTALL) -m 0755 $(BIN) $(DESTAPP)/bin/
 	$(INSTALL) -d $(DESTDIR)/usr/bin
-	for name in neb nebuchadnezzar ozwell-computer; do ln -sf $(PREFIX)/dist/cli.js $(DESTDIR)/usr/bin/$$name; done
+	ln -sf $(PREFIX)/dist/cli.js $(DESTDIR)/usr/bin/ozwell-computer
+	# Neb is a separate, explicitly configured physical-device agent, not a VM daemon alias.
+	for name in neb nebuchadnezzar; do ln -sf $(PREFIX)/dist/neb/cli.js $(DESTDIR)/usr/bin/$$name; done
 	$(INSTALL) -d $(UNIT_DIR)
 	for u in $(UNITS); do \
 		sed 's|@PREFIX@|$(PREFIX)|g' contrib/systemd/$$u > $(UNIT_DIR)/$$u && chmod 0644 $(UNIT_DIR)/$$u || exit 1; \
 	done
-	# Static aliases also work when the daemon is disabled.
-	for name in ozwell-computer neb; do ln -sfn nebuchadnezzar.service $(UNIT_DIR)/$$name.service; done
 	# Updating a real install from before ozwell-computer-desktop.service (the .deb does this in postinst).
 	[ "$(DESTDIR)" != / ] || { enabled=; for u in $(LEGACY_UNITS); do \
 		[ -e $(UNIT_DIR)/$$u ] || continue; \
@@ -94,8 +94,6 @@ install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	$(INSTALL_DATA) contrib/firefox/extension/* $(FF_EXT)/
 	sed 's|@PREFIX@|$(PREFIX)|g' contrib/firefox/native-messaging-host.json > $(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json
 	$(INSTALL_DATA) contrib/firefox/prefs.js $(DESTDIR)/etc/firefox-esr/ozwell-computer.js
-	# Apply the same daemon rename and port migration for direct git installs.
-	[ "$(DESTDIR)" != / ] || sh contrib/postinst configure git-install
 	# Last: the source commit marks a complete install for in-app updates from git (bin/ozwell-computer-upgrade).
 	rev=$$(git rev-parse --verify -q HEAD 2>/dev/null); if [ -n "$$rev" ]; then echo "$$rev" > $(DESTAPP)/REVISION; else rm -f $(DESTAPP)/REVISION; fi
 

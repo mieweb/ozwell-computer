@@ -5,13 +5,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeviceBroker } from '../../src/device/broker.js';
 import type { DesktopLease, DeviceRequest } from '../../src/device/protocol.js';
 import { reconcileDevice } from '../../src/device/reconcile.js';
+import { desktopSession, requireDesktop, sessionInfo } from '../../src/device/session-info.js';
+import { defaults } from '../../src/config.js';
+import { allowsTool } from '../../src/neb/assets.js';
 
 const directories: string[] = [];
 afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map((p) => rm(p, { recursive: true, force: true }))); });
-async function fixture(available = async () => {}, shell = true) {
+async function fixture(available = async () => {}, shell = true, files = shell, permitted: (name: string) => boolean = () => true) {
   const dir = await mkdtemp(join(tmpdir(), 'ozwell-broker-')); directories.push(dir);
   const path = join(dir, 'lease.json');
-  const broker = new DeviceBroker(path, available, () => shell); await broker.start();
+  const broker = new DeviceBroker(path, available, () => shell, () => files, permitted); await broker.start();
   const execute = vi.fn(async () => ({ ok: true }));
   const send = (request: Omit<DeviceRequest, 'type'>) => broker.handle({ type: 'request', ...request } as DeviceRequest, execute);
   const acquire = (owner: string, id = owner) => send({ id, action: 'acquire', caller_id: owner, ttl_ms: 1000 } as any) as Promise<DesktopLease>;
@@ -39,6 +42,31 @@ describe('local device resource broker', () => {
     await expect(f.send({ id: 'unknown', action: 'call', caller_id: 'a', name: 'new_unreviewed_tool', arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
     const disabled = await fixture(async () => {}, false);
     await expect(disabled.send({ id: 'no-shell', action: 'call', caller_id: 'a', name: 'run_command', arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
+  });
+
+  it('enforces shell-only and files-only sharing independently without probing a desktop', async () => {
+    const available = vi.fn(async () => { throw new Error('Unshared desktop must not be probed'); });
+    const shellConfig = { ...defaults(), service: 'neb' as const, sharedAssets: ['shell' as const], exec: true };
+    const shell = await fixture(available, true, false, name => allowsTool(shellConfig, name));
+    await expect(shell.send({ id: 'shell', action: 'call', caller_id: 'a', name: 'run_command', arguments: {} } as any)).resolves.toEqual({ ok: true });
+    await expect(shell.send({ id: 'files', action: 'call', caller_id: 'a', name: 'read_file', arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
+    await expect(shell.acquire('a', 'desktop')).rejects.toMatchObject({ reason: 'permission_denied' });
+
+    const filesConfig = { ...shellConfig, sharedAssets: ['files' as const] };
+    const files = await fixture(available, false, true, name => allowsTool(filesConfig, name));
+    await expect(files.send({ id: 'read', action: 'call', caller_id: 'a', name: 'read_file', arguments: {} } as any)).resolves.toEqual({ ok: true });
+    await expect(files.send({ id: 'write', action: 'call', caller_id: 'a', name: 'write_file', arguments: {} } as any)).resolves.toEqual({ ok: true });
+    await expect(files.send({ id: 'shell', action: 'call', caller_id: 'a', name: 'run_command', arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
+    await expect(files.send({ id: 'desktop', action: 'call', caller_id: 'a', name: 'click', arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(available).not.toHaveBeenCalled();
+  });
+
+  it('allows a shared desktop with shell and files disabled', async () => {
+    const config = { ...defaults(), service: 'neb' as const, sharedAssets: ['desktop' as const], exec: false };
+    const f = await fixture(async () => {}, false, false, name => allowsTool(config, name));
+    const lease = await f.acquire('a');
+    await expect(f.send({ id: 'click', action: 'call', caller_id: 'a', name: 'click', arguments: {}, lease_id: lease.id, fence: lease.fence } as any)).resolves.toEqual({ ok: true });
+    for (const name of ['run_command', 'read_file', 'write_file']) await expect(f.send({ id: name, action: 'call', caller_id: 'a', name, arguments: {} } as any)).rejects.toMatchObject({ reason: 'permission_denied' });
   });
 
   it('does not replay duplicate requests and keeps resources occupied while work settles', async () => {
@@ -103,5 +131,21 @@ describe('local device resource broker', () => {
     await unlink(`${identity}.lock`);
     await expect(reconcileDevice(identity, true)).resolves.toEqual({ reconciled: true, fence: 11 });
     expect(JSON.parse(await readFile(`${identity}.lease.json`, 'utf8'))).toEqual({ fence: 11, pending: [], uncertain: false });
+  });
+});
+
+describe('device status without desktop sharing', () => {
+  it.each(([[], ['shell'], ['files']] as Array<Array<'desktop' | 'shell' | 'files'>>).map(assets => ({ assets })))('reports selected assets $assets without touching a native backend', async ({ assets }) => {
+    const session = vi.fn(async () => { throw new Error('Native session must not be read'); });
+    const status = vi.fn(() => { throw new Error('Native driver must not be inspected'); });
+    const ctx = {
+      config: { ...defaults(), service: 'neb' as const, sharedAssets: assets, exec: assets.includes('shell') || assets.includes('files') },
+      desktop: { kind: 'windows' as const, displayName: 'unshared', sessionStatus: session, status },
+    } as any;
+    expect(await desktopSession(ctx)).toMatchObject({ state: 'unavailable', reason: expect.stringContaining('not shared') });
+    expect(await sessionInfo(ctx)).toMatchObject({ state: 'unavailable', shared_assets: assets, desktop_available: false, shell_available: assets.includes('shell'), files_available: assets.includes('files') });
+    await expect(requireDesktop(ctx)).rejects.toMatchObject({ reason: 'permission_denied' });
+    expect(session).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
   });
 });

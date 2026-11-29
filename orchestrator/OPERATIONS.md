@@ -15,63 +15,20 @@ One MCP endpoint for a whole Ozwell workspace that gives every user their own
 ozwell-computers. It creates, lists and destroys computers through a pluggable
 provider, and proxies every ozwell-computer tool with an extra `instance_id` argument.
 
-The execution daemon inside each computer is **Nebuchadnezzar** (`neb`). Its
-standalone/image default is **2069**. Managed Docker and opensource-server
-providers explicitly set `OZWELL_COMPUTER_PORT=8080` and keep their existing 8080
-endpoints. Package/image names, service units,
-`OZWELL_COMPUTER_*` settings and existing MCP/HTTP identifiers retain their
-ozwell-computer names. Both `neb` and `nebuchadnezzar` run the daemon;
-`ozwell-computer` remains a CLI alias. The orchestrator
-continues to listen on 8090; its management routes are distinct from Neb’s local
-execution endpoint.
+The managed runtime is **ozwell-computer**, the virtual Linux/X11 desktop
+service on port **8080**. Its `ozwell-computer` command / `dist/cli.js`,
+`ozwell-computer.service`, container/Compose identities and `OZWELL_COMPUTER_*`
+settings retain their existing meaning.
 
-Neb emits `Mark III No. 11 — Nebuchadnezzar — remote access daemon.` at startup.
-The reverse channel logs `Signal acquired… dropping you at [host]… jack in.`
-when ready and `Dream is gone from me — remote signal lost.` when disconnected.
-Use the existing structured log fields,
-trace IDs and service-unit names for operational queries; the plaque is a startup
-identifier rather than a new logging protocol.
-
-## Local EMP and recovery
-
-The local operator can run `neb --emp` using the same backend and token-file
-selection as the running daemon. Neb persists `neb.emp` beside its token file by
-default; `--emp-file` or `NEB_EMP_FILE` chooses a different per-daemon path. Use
-the same path for daemon startup and local EMP/rearm commands. Neb closes reverse
-and HTTP/MCP/WebSocket access and refuses new
-remote work. Container/process restart does not re-enable access.
-Different token filenames in the same directory still share `neb.emp`; separate
-token parent directories or explicit EMP paths are required for independent
-daemons. Only one running daemon can own a given EMP path.
-
-The running daemon checks request admission and schedules a monitor every 100 ms;
-that is not a guaranteed deadline when the event loop is blocked. On EMP
-it logs `Sentinels approaching. EMP fired — remote access severed.` and exits 70;
-startup against an existing latch exits 78. Service supervisors must preserve
-the latch and leave recovery to the local operator.
-
-Inspect the machine and any ongoing commands or acquisitions. Stop the daemon or
-its supervising service, run `neb --rearm` locally with the matching state
-configuration, then restart normally. A running daemon cannot be rearmed. The
-orchestrator has no tool or route to clear this latch. Keep its state on the same
-persistent volume as the token; replacing the container or token state is not a
-recovery procedure. The [root README](../README.md#local-emergency-stop-emp)
-contains CLI examples.
-
-EMP does not undo earlier actions or guarantee that detached jobs have stopped.
-Check their actual state before reopening access. Preserve any unresolved
-coordination ledger and reconcile it separately after verifying the device is
-idle. A provider may still report the container running while Neb is unavailable;
-availability failure must not be interpreted as permission to clear the latch.
-The local CLI is not a security boundary against shell code already running as
-the same OS account.
-
-The repository-root development Compose project is now `nebuchadnezzar`, service
-`neb`. An existing default project's token/latch volume can be retained with
-`-p ozwell-computer` or `COMPOSE_PROJECT_NAME=ozwell-computer`. Deliberately stop
-the old service with its previous Compose configuration before starting the new
-one; no old container is removed automatically. This concerns the computer
-development stack, not the orchestrator Compose commands below.
+**Nebuchadnezzar** (`neb` / `nebuchadnezzar`, `dist/neb/cli.js`) is a separate
+actual-device agent on port **2069** with `NEB_*` settings. It requires a local
+owner checklist for desktop, shell and files. Fresh defaults are all ON; a saved
+subset or none is preserved. Local `neb configure` opens the checklist, and
+noninteractive setup uses an explicit `--share` set.
+Its local EMP/rearm controls apply only to Neb, not to managed computer VMs or
+containers. See the [device pilot](README.md#runnable-reverse-channel-pilot) and
+[local Neb configuration](../README.md#nebuchadnezzar-actual-device-agent).
+The orchestrator itself continues to listen on 8090.
 
 ## How it works
 
@@ -150,7 +107,7 @@ sequenceDiagram
     participant C as MCP client
     participant O as Orchestrator
     participant P as Provider
-    participant I as Neb (execution daemon)
+    participant I as ozwell-computer
     C->>O: tools/call create_computer (display_name)
     O->>P: create(owner = user, displayName)
     P-->>O: Computer: id, status, internalUrl, externalUrl, token
@@ -200,7 +157,7 @@ sequenceDiagram
     participant C as MCP client
     participant O as Orchestrator
     participant P as Provider
-    participant I as Neb (execution daemon)
+    participant I as ozwell-computer
     C->>O: tools/call screenshot (instance_id, args)
     O->>P: get(instance_id)
     P-->>O: Computer

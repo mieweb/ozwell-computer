@@ -45,7 +45,7 @@ export default async function webRoutes(app: FastifyInstance, ctx: AppContext) {
     reply
       .header('cache-control', 'no-store')
       .header('content-security-policy', csp);
-    return ctx.desktop.kind !== 'x11'
+    return ctx.config.service === 'neb' || ctx.desktop.kind !== 'x11'
       ? reply.type('text/html; charset=utf-8').send(nativeHtml())
       : reply.sendFile('index.html', { cacheControl: false });
   };
