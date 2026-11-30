@@ -2,9 +2,11 @@
 
 ## Outcome and status
 
-Implement the product contract in [README.md](README.md): a self-hosted control
+Implement the product contract and delivery phases below: a self-hosted control
 plane for authenticated people and agents, outbound device connections, WebAuthn
 approval for individual devices and enforced resource coordination.
+The [Orchestrator guide](../docs/orchestrator.md) documents the runnable system;
+the [Neb guide](../docs/neb.md) documents actual-device installation and sharing.
 
 Support local testing with SQLite and no external services, and a cluster
 installation with PostgreSQL. Both run with or without opensource-server. Preserve
@@ -232,7 +234,7 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 [`src/mcp.ts`](src/mcp.ts), [`src/instance-client.ts`](src/instance-client.ts),
 [`src/providers/types.ts`](src/providers/types.ts),
 [`../src/backend.ts`](../src/backend.ts). Runnable deployment instructions are in
-[OPERATIONS.md](OPERATIONS.md).
+[the Orchestrator guide](../docs/orchestrator.md).
 
 ## Deployment profiles and integration boundaries
 

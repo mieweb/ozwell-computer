@@ -14,7 +14,7 @@ try {
   if ($LASTEXITCODE -ne 0 -or -not $packed[0].filename) { throw 'npm pack failed.' }
   Move-Item -LiteralPath (Join-Path $stage $packed[0].filename) -Destination (Join-Path $stage 'ozwell-computer.tgz')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'neb.ps1'), (Join-Path $PSScriptRoot 'start-windows.ps1'), (Join-Path $PSScriptRoot 'install-windows-task.ps1') -Destination $stage
-  Copy-Item -LiteralPath (Join-Path $root 'docs\native-windows.md') -Destination $stage
+  Copy-Item -LiteralPath (Join-Path $root 'docs\neb.md'), (Join-Path $root 'docs\orchestrator.md') -Destination $stage
   $archive = Join-Path $OutputDirectory 'nebuchadnezzar-windows.zip'
   Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
   Write-Output $archive

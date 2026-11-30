@@ -23,13 +23,13 @@ The VNC server is written in TypeScript and runs in-process; it talks to X throu
 xdotool. The design takes ideas from [CUA](https://github.com/trycua/cua) but is not
 wire-compatible with it.
 
-Neb attaches to an actual [Mac](docs/native-macos.md), [Windows](docs/native-windows.md)
+Neb attaches to an actual [Mac](docs/neb.md#macos), [Windows](docs/neb.md#windows)
 or Linux host. The owner chooses which desktop, shell and file APIs to share;
 all three are ON for a fresh Neb until the owner saves a different selection. The computer service continues
 to provide its virtual X11 desktop.
 
-The [registered-device orchestrator pilot](orchestrator/README.md#runnable-reverse-channel-pilot)
-connects Linux, macOS and [Windows](docs/native-windows.md) daemons through outbound
+The [registered-device orchestrator pilot](docs/orchestrator.md#runnable-reverse-channel-pilot)
+connects Linux, macOS and [Windows](docs/neb.md#windows) daemons through outbound
 authenticated channels. Each daemon reports its OS user/session and desktop lock
 state separately from explicitly enabled shell access. OIDC/MCP harness
 authorization is tracked as wave two in [the implementation plan](orchestrator/plan.md).
@@ -83,7 +83,7 @@ flowchart TB
     desk --- apps
 ```
 
-1. **Orchestrator** ([orchestrator/](orchestrator/README.md)): the single MCP endpoint
+1. **Orchestrator** ([guide](docs/orchestrator.md)): the single MCP endpoint
    most clients use. Its managed-computer path is stateless and per user: it adds `list_computers`,
    `create_computer`, `get_computer` and `destroy_computer`, and proxies every
    ozwell-computer tool with an extra `instance_id`. It authenticates Ozwell with a
@@ -355,70 +355,15 @@ When no token is configured, one is generated and stored in
 
 ## Nebuchadnezzar: actual-device agent
 
-Neb (`neb` or `nebuchadnezzar`) runs on the device under the owner's OS account.
-Its separate checkout entry point is `node dist/neb/cli.js`; its default port is
-2069 and its token is `~/.config/nebuchadnezzar/token`. The npm package is still
-`@mieweb/ozwell-computer`. Installing that package supplies both products.
+Neb runs on an actual Mac, Windows or Linux device under its owner's OS account.
+Its separate commands are `neb` / `nebuchadnezzar` (`node dist/neb/cli.js` from a
+checkout), with port 2069 and `NEB_*` settings. First setup offers desktop, shells
+and files as checked options; saved selections are preserved across restarts.
 
-A fresh Neb enables desktop, shell and files by default. Run the local checklist
-to review what this device shares; all three boxes start checked on first setup,
-and the owner can uncheck categories before saving. An existing saved subset or
-`none` remains authoritative and is never expanded automatically. Stop a running
-Neb before changing its effective policy, then start or restart it:
-
-```bash
-npm ci
-npm run build
-node dist/neb/cli.js configure
-node dist/neb/cli.js --host 127.0.0.1 --update-url off
-```
-
-In the terminal menu, Up/Down moves, Space toggles a checkbox and Enter saves.
-Esc or Ctrl+C cancels without writing. Reopening setup loads the saved choices
-exactly. The Files label shows its root; `neb configure --fs-root /path/to/files`
-selects another root for file sharing on save. This is a terminal setup menu.
-
-Choose only the assets needed:
-
-| Local configuration | APIs enabled |
-|---|---|
-| `neb configure` | Interactive desktop/shell/files checklist; first setup checks all three, then the owner reviews and saves |
-| `neb configure --share desktop` | Desktop capture/input, windows, accessibility and clipboard, subject to OS consent and session availability |
-| `neb configure --share shell` | Commands and terminals; no desktop SDK startup, session probe or capture |
-| `neb configure --share files --fs-root /path/to/shared/files` | File APIs rooted at the selected directory; the default file root is the owner's home |
-| `neb configure --share desktop,shell,files` | All three asset categories |
-| `neb configure --share none` | Status/diagnostics only |
-
-The persistent policy defaults to `~/.config/nebuchadnezzar/sharing.json`.
-`--sharing-file` chooses a separate policy for each agent, and must be supplied to
-both `configure` and daemon startup. Neb snapshots the policy at startup;
-configuration changes require a daemon restart. With no saved policy, all three
-assets are enabled. `neb configure` opens the checklist in a terminal; unattended
-configuration requires an explicit `--share` choice. `--share` belongs to `configure`,
-and `--exec`/`--no-exec` are not Neb sharing controls. A local sharing choice
-restricts the agent's tools; it does not issue a remote orchestrator grant.
-
-Desktop sharing still requires OS permissions and an available login session.
-When the desktop is locked or inactive, desktop APIs refuse access while any
-owner-enabled shell/file APIs remain usable. Omitting desktop sharing avoids
-native desktop SDK startup. The [Mac](docs/native-macos.md) and
-[Windows](docs/native-windows.md) guides describe consent, per-user startup and
-platform limits. On Linux, Neb attaches to the user's existing `$DISPLAY`; it does
-not create a virtual Xvfb desktop.
-
-`GET /api/v1/session` and MCP `get_session` report `shared_assets`,
-`desktop_available`, `shell_available` and `files_available` alongside the user
-and session state, distinguishing owner API selection from OS lock.
-
-These categories are not a sandbox. An unrestricted shell runs as the same OS
-account and can access that account's files or applications beyond the dedicated
-file/desktop APIs. The file root limits the file APIs, not shell commands.
-
-Neb's startup plaque is
-`Mark III No. 11 — Nebuchadnezzar — remote access daemon.` The reverse channel
-announces `Signal acquired… dropping you at [host]… jack in.` when ready and
-`Dream is gone from me — remote signal lost.` on disconnect. Structured log fields
-and trace IDs remain available; access tokens are not included in those messages.
+The [Neb guide](docs/neb.md) covers the sharing checklist, installation on each
+platform, OS permissions, per-user sessions, configuration, EMP and verification.
+The [Orchestrator guide](docs/orchestrator.md) explains connecting multiple Neb
+devices and managed virtual computers to one MCP endpoint.
 
 ## Computer-service configuration
 
@@ -461,46 +406,9 @@ access is appropriate.
 
 ## Local emergency stop (EMP)
 
-EMP applies to Neb only; it does not control the ozwell-computer VM/container service.
-`neb --emp` latches a local emergency stop. Neb closes its reverse connection and
-HTTP/MCP/WebSocket access and refuses new remote work. The default latch is
-`neb.emp` in the token file’s directory; `--emp-file` or `NEB_EMP_FILE` selects an
-explicit path. Persist that state so restarting the process or its service cannot
-silently restore access. Different token filenames in the same parent directory
-share that default latch and owner marker. Independently controlled daemons need
-separate token-file parent directories or distinct explicit `--emp-file` paths.
-
-Use the same backend and token-file selection as the daemon you intend to stop.
-For an installed daemon with an explicit token path:
-
-```bash
-neb --emp --emp-file /path/to/neb/neb.emp
-```
-
-After inspecting the machine, stop the daemon/service and rearm it locally, then
-restart it with its normal configuration:
-
-```bash
-neb --rearm --emp-file /path/to/neb/neb.emp
-```
-
-Rearm requires the daemon to be stopped. EMP and rearm are local CLI operations;
-there is no HTTP, MCP or orchestrator tool that clears the latch. The OS user must
-have access to the daemon’s state files. Keep the latch and token state persistent
-in container deployments.
-Local CLI control is not a security boundary against code already running as the
-same OS account with shell/filesystem authority; EMP does not sandbox that account.
-
-The daemon checks the latch at request admission and schedules a monitor every
-100 ms. That interval is not a guaranteed deadline when the event loop is blocked. When
-tripped, it logs `Sentinels approaching. EMP fired — remote access severed.` and
-exits with code 70. Startup with an existing latch exits with code 78. Run the
-daemon with the same `--emp-file` when using the explicit commands above.
-
-EMP cuts access; it does not roll back completed work or guarantee cancellation
-of detached background commands. Inspect ongoing processes, acquisitions and
-physical equipment before rearming. An unresolved coordination ledger still needs
-its separate local reconciliation; rearm does not assert that prior work is idle.
+EMP controls Neb's remote access, separately from the virtual computer service.
+See [Neb's EMP and recovery instructions](docs/neb.md#emp) for local trip/rearm,
+persistent state and the limits of emergency disconnection.
 
 ## API quick tour
 

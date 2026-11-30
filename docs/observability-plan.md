@@ -198,7 +198,7 @@ All scrape routes are served **only on the internal listener**.
     `?token=` URLs.
 - pino keeps writing to stdout. `@opentelemetry/instrumentation-pino` adds
   `trace_id`/`span_id` and sends records over OTLP to VictoriaLogs.
-- The admin CLI (`bin/admin`, see `orchestrator/README.md`) preloads the same
+- The admin CLI (`bin/admin`, see [Orchestrator admin CLI](orchestrator.md#admin-cli)) preloads the same
   `telemetry.ts`: its audit lines (`component: admin`, one per create, delete and update,
   with the operator) and its `admin <command>` / `provider.*` spans reach VictoriaLogs
   and VictoriaTraces when the OTLP endpoints are set, as the service
@@ -400,7 +400,7 @@ All scrape routes are served **only on the internal listener**.
       that started them returned early.
   - **Orchestrator logs.**
 - **Alerting:** provisioned from `orchestrator/deploy/grafana/provisioning/alerting/`
-  (see the Alerting decision and the orchestrator README, "Alerts"). Rule groups:
+  (see the Alerting decision and [Orchestrator alerts](orchestrator.md#alerts)). Rule groups:
   `orchestrator` (down, creates/starts failing, internal tool-call errors, provider API
   errors, service discovery, slow creates, log shipping, logged errors), `computers`
   (unreachable, cgroup pressure, memory near the limit) and `stack` (component down,
@@ -414,8 +414,7 @@ All scrape routes are served **only on the internal listener**.
 
 Issue #71. An MCP client (an LLM assistant) investigates incidents through one MCP server,
 [`grafana/mcp-grafana`](https://github.com/grafana/mcp-grafana), with Grafana's read-only
-view of all three signals. Setup and client configuration: `orchestrator/README.md`,
-"LLM access for root-cause analysis".
+view of all three signals. Setup and client configuration: [Orchestrator root-cause analysis](orchestrator.md#llm-access-for-root-cause-analysis).
 
 ```
 MCP client ──Bearer MCP_GRAFANA_SERVER_TOKEN──► grafana-mcp 127.0.0.1:8000
