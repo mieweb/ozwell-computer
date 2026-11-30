@@ -52,7 +52,7 @@ The "Later" items are not.
 | Grafana auth | Local admin only, with credentials set in compose. Dashboards are committed to the repo and read-only in the UI. |
 | Grafana access | Grafana publishes its own dedicated port (`GRAFANA_PORT`, default 3000). The existing external reverse proxy handles routing and TLS. The orchestrator does not proxy Grafana. |
 | Alerting | Grafana Alerting only (no vmalert, no Alertmanager), declarative: rules, contact point, notification policy and templates in `orchestrator/deploy/grafana/provisioning/alerting/`, read at Grafana startup. Email only for now, SMTP from `.env` (`GF_SMTP_*`), recipients `ALERT_EMAIL_TO`. Notifications only: no paging. Grouped by `alertname` and `provider`. Every rule has `severity` (`critical`/`warning`) for routing later. Per-computer rules are gated on `up{job="orchestrator"}` instead of inhibition, and keep their state while it is down. What each alert means: `docs/alerts.md`. Alerts carry `instance_id`, never owner emails or tool arguments; emails link to the Instance drill-down. |
-| Replicas | One orchestrator replica, two briefly during an update: `docker rollout orchestrator` (docker-rollout plugin) starts the new one, then the old one drains. Caddy (`proxy`) owns port 8090 and retries refused connections on the other replica. Computer logs may be pulled twice for the few seconds of overlap. |
+| Replicas | One orchestrator replica, two briefly during an update: `docker rollout orchestrator` (docker-rollout plugin) starts the new one, then the old one drains. Caddy (`proxy`) publishes `127.0.0.1:8080` for the external reverse proxy and retries refused connections on the other replica. Computer logs may be pulled twice for the few seconds of overlap. |
 | Retention | Metrics 30 days, logs 14 days, traces 7 days. |
 | LLM access (RCA) | One MCP server, `grafana/mcp-grafana` (pinned), as `grafana-mcp` in `orchestrator/compose.yml`, over Streamable HTTP. Not the VictoriaMetrics/Logs/Traces MCP servers, and the backends are unchanged. Metrics through the VictoriaMetrics datasource, logs through VictoriaLogs (mcp-grafana's Loki tools speak LogsQL to it), traces through a Tempo datasource on VictoriaTraces' Tempo API (its trace tools are Tempo-only). See "LLM access for root-cause analysis" below. |
 | LLM access: credentials | One shared Grafana Viewer service account (`mcp`), with a token minted on every `docker compose up` by the one-shot `grafana-mcp-token` and older tokens revoked; nothing set by hand. Callers authenticate to grafana-mcp with a separate token, `MCP_GRAFANA_SERVER_TOKEN` from `.env`. No per-person attribution for now. |
@@ -77,7 +77,7 @@ The "Later" items are not.
 ```
 ┌───────────────────────────── orchestrator host (compose) ─────────────────────────────┐
 │ orchestrator                                                                          │
-│  public :8090   POST /mcp, GET /health                                                │
+│  HTTPS edge :443 ──► Caddy :8080 ──► orchestrator :8080 (POST /mcp, GET /health)      │
 │  internal :8091 GET /metrics, /sd, /instances/:id/metrics                             │
 │  OTel SDK ──OTLP traces──► VictoriaTraces                                             │
 │           ──OTLP logs────► VictoriaLogs                                               │

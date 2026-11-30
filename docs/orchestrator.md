@@ -14,7 +14,7 @@ Platform installation and local owner setup belong in the [Neb guide](neb.md).
 
 | Component | Role | Default listener and entry point |
 |---|---|---|
-| **Orchestrator** | Authenticated discovery, enrollment, routing and optional virtual-computer provisioning | `127.0.0.1:8090`, `npm start` in `orchestrator/` |
+| **Orchestrator** | Authenticated discovery, enrollment, routing and optional virtual-computer provisioning | `127.0.0.1:8080`, `npm start` in `orchestrator/` |
 | **Nebuchadnezzar** | Executes on an actual Mac, Windows or Linux device under its OS account and local sharing policy | `2069`, `neb` / `nebuchadnezzar`, or `dist/neb/cli.js` |
 | **ozwell-computer** | Runs a virtual Linux/X11 desktop in a container or VM | `8080`, `ozwell-computer` or `dist/cli.js` |
 
@@ -26,25 +26,37 @@ runs independently of either execution runtime.
 
 ```mermaid
 flowchart LR
-    clients["People and MCP agents"] -->|"Bearer token + trusted caller labels"| orch["Orchestrator · 8090"]
-    orch --- registry[("SQLite registry · device mode")]
-    subgraph actual["Actual devices · existing OS accounts and sessions"]
-        mac["Neb · macOS · 2069"]
-        win["Neb · Windows · 2069"]
-        linux["Neb · Linux host/X11 · 2069"]
+    clients["People and MCP agents"]
+    subgraph actual["Actual devices"]
+        mac["Neb on macOS"]
+        win["Neb on Windows"]
+        linux["Neb on Linux"]
     end
-    mac -->|"Outbound authenticated WebSocket"| orch
-    win -->|"Outbound authenticated WebSocket"| orch
-    linux -->|"Outbound authenticated WebSocket"| orch
+    subgraph server["Orchestrator server"]
+        edge["nginx · orchestrator.example.com:443"]
+        orch["Orchestrator · 127.0.0.1:8080"]
+        registry[("Device registry")]
+        edge -->|"HTTP + WebSocket upgrade"| orch
+        orch --- registry
+    end
+    clients -->|"HTTPS /mcp"| edge
+    mac -->|"Outbound WSS"| edge
+    win -->|"Outbound WSS"| edge
+    linux -->|"Outbound WSS"| edge
     orch -->|"Optional create/list/start/destroy"| provider["Docker or opensource-server API"]
-    provider --> vm["ozwell-computer · virtual Linux/X11 · 8080"]
+    provider --> vm["ozwell-computer · separate VM or container · 8080"]
     orch -->|"Direct MCP proxy · instance_id"| vm
 ```
 
-The arrows from Neb describe connection establishment: tool calls and results
-travel both ways over that channel. A registered device needs no publicly
-reachable inbound port. Provider-backed computers use the separate direct HTTP
-proxy path; enabling a provider does not enroll devices or grant access to them.
+Every Neb must be able to reach the proxy hostname over the internet, a LAN or a
+VPN. Neb enrolls over HTTPS, then opens an authenticated WebSocket through the
+same proxy. Orchestrator sends tool calls and receives results over that existing
+connection. A device can stay behind NAT with its local port 2069 closed to
+inbound traffic. For a provider-backed virtual computer, Orchestrator initiates
+the connection to the instance URL supplied by the provider.
+
+The device registry stores device identities and ownership (SQLite by default).
+Other databases could serve the same role once their storage adapters are implemented.
 
 ## Runnable reverse-channel pilot
 
@@ -85,8 +97,11 @@ These are POSIX shell examples; platform-specific device startup commands are in
 [neb.md](neb.md). Keep the token file private. `npm start` loads
 `orchestrator/.env` when present; environment variables take precedence. Ensure
 an existing `.env` has no `PROVIDER_URI` if this run should disable provisioning.
-The listener defaults to `127.0.0.1:8090`; device mode cannot disable
-authentication.
+The listener defaults to `127.0.0.1:8080`. Device mode requires authentication.
+For a same-host debug run with ozwell-computer already on 8080, add
+`ORCHESTRATOR_PORT=8090` to the start command. For direct loopback access, use
+`http://127.0.0.1:8090` for Neb's `--orchestrator`, the admin CLI's `--url`
+and the MCP client's origin.
 
 SQLite defaults to `orchestrator.sqlite` in the platform's user-data directory:
 
@@ -103,13 +118,21 @@ and `DEPLOYMENT_MODE=cluster` fail startup; the implemented profile is `local`.
 Use one process/replica for device mode. Independent SQLite files and a shared
 network-mounted WAL file do not provide cluster coordination.
 
-For remote devices, set a fixed HTTPS `ORCHESTRATOR_PUBLIC_URL`, reachable from
-the devices and clients. Put a TLS ingress in front of the listener that supports
-WebSocket upgrades and streaming MCP responses. Keep the device's
-`--orchestrator` origin consistent with it. HTTP is supported only for loopback
-pilot connections. Machine enrollment and connector routes use their own
-credentials; do not put a browser-login redirect in their path. A provider's
-browser identity system is not automatically an Orchestrator identity adapter.
+For remote devices, set `ORCHESTRATOR_PUBLIC_URL=https://orchestrator.example.com`
+in the server environment before starting Orchestrator, substituting a hostname
+the devices can resolve and reach. Configure nginx on that host to terminate TLS
+on 443 and forward requests to `http://127.0.0.1:8080`. Forward WebSocket
+upgrades at `/device/v1/connect` and allow streaming MCP responses at `/mcp`.
+Neb's `--orchestrator` must match that HTTPS origin. For local debugging, HTTP
+is supported on loopback. Machine enrollment and connector routes authenticate
+with their own credentials and must be reachable without a browser-login redirect.
+The provider's browser login handles a separate identity boundary.
+
+When upgrading an existing proxied server from 8090, point nginx at the new
+upstream port and keep the external HTTPS origin. Enrolled devices continue to
+use that origin. If devices were enrolled directly against
+`http://127.0.0.1:8090`, keep the old port explicitly or enroll them with fresh
+connector state at the new origin.
 
 ### Enroll and connect a device
 
@@ -133,14 +156,16 @@ On the target, install its backend and review local sharing as described in
 ```bash
 node dist/neb/cli.js configure
 node dist/neb/cli.js --update-url off \
-  --orchestrator http://127.0.0.1:8090 \
+  --orchestrator https://orchestrator.example.com \
   --enrollment-token-file /tmp/ozwell-device-enrollment \
   --connector-state-file "$HOME/.config/nebuchadnezzar/device.json" \
   --device-name "My device session"
 ```
 
-Installed `neb` is equivalent to `node dist/neb/cli.js`. Automatic backend
-selection uses macOS, Windows or Linux/X11. A Linux host attaches to an existing
+Use your proxy's hostname in the command above. When Neb and Orchestrator are
+both on your development machine, use `--orchestrator http://127.0.0.1:8080`
+with the default listener. Installed `neb` is equivalent to `node dist/neb/cli.js`.
+Automatic backend selection uses macOS, Windows or Linux/X11. A Linux host attaches to an existing
 `$DISPLAY`; Neb does not create an Xvfb desktop. For Windows shell quoting,
 login-task setup and OS permissions, use the platform instructions in the Neb
 guide rather than copying the POSIX command verbatim.
@@ -212,7 +237,8 @@ adapter or interlock before these leases can be treated as instrument ownership.
 
 ### Use MCP: device and virtual-computer catalogs
 
-Point a Streamable HTTP MCP client at `http://127.0.0.1:8090/mcp` with:
+Point a Streamable HTTP MCP client at `https://orchestrator.example.com/mcp`
+through your proxy, or `http://127.0.0.1:8080/mcp` locally. Supply these headers.
 
 ```text
 Authorization: Bearer <ORCHESTRATOR_TOKEN>
@@ -373,10 +399,12 @@ docker compose -f compose.device.yml up -d --build
 ```
 
 [compose.device.yml](../orchestrator/compose.device.yml) runs one device-mode
-Orchestrator, binds loopback port 8090 and persists the whole SQLite directory in
-`device-state`. Its public URL is the local pilot origin; remote deployment needs
-an explicit Compose override for `ORCHESTRATOR_PUBLIC_URL` and a suitable TLS
-ingress. The provider/observability Compose stack below is a different profile.
+Orchestrator, publishes `127.0.0.1:8080` by default and persists the whole SQLite
+directory in `device-state`. For remote devices, set `ORCHESTRATOR_PUBLIC_URL`
+to the HTTPS proxy origin in `.env`. For a same-host debug run, set
+`ORCHESTRATOR_PUBLISH_PORT=8090` to publish on an alternate loopback port.
+Compose uses the published port for its default local enrollment origin. The
+provider/observability Compose stack below is a different profile.
 
 Mount the SQLite parent directory, not just the database file. Make it writable
 by the runtime account and retain journal/WAL files. Stop the process for a cold
@@ -453,7 +481,7 @@ the environment take precedence.
 | `PROVIDER_URI` | required in provider-only mode; optional in device mode | provider and its settings; the scheme selects the provider |
 | `ORCHESTRATOR_TOKEN` | (required) | pre-shared key; Ozwell sends `Authorization: Bearer <psk>` |
 | `ORCHESTRATOR_AUTH_DISABLED` | `false` | provider-only development escape hatch; no PSK, so any caller can claim any user. Rejected in device mode |
-| `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT` | `127.0.0.1` / `8090` | listen address |
+| `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT` | `127.0.0.1` / `8080` | listen address |
 | `TOOL_CATALOG` | `../docs/mcp-tools.json` | proxied tool definitions |
 | `ORCHESTRATOR_MAX_INSTANCES` | unlimited | computers each user may have |
 | `COMPUTER_FRAME_ANCESTORS` | none | origins (e.g. `https://app.example.com`) allowed to embed the viewer in an iframe; passed to computers when they are created as `OZWELL_COMPUTER_FRAME_ANCESTORS`, so existing computers keep their value |
@@ -483,7 +511,7 @@ Rollout on the orchestrator host:
    `MCP_GRAFANA_SERVER_TOKEN=…`.
 3. `sudo systemctl disable --now ozwell-computer-orchestrator`
 4. `docker compose up -d --build`, then `deploy/smoke.sh`.
-5. Reverse proxy: the orchestrator is on `127.0.0.1:8090` (`ORCHESTRATOR_PUBLISH_PORT`). Add Grafana at
+5. Point the reverse proxy at `127.0.0.1:8080`, or the port set in `ORCHESTRATOR_PUBLISH_PORT`. Add Grafana at
    `127.0.0.1:3000` and set `GF_SERVER_ROOT_URL` in `.env` to its public URL. If
    grafana-mcp should be reachable from other machines, add it at `127.0.0.1:8000` and set
    `GRAFANA_MCP_ALLOWED_HOSTS` to its public hostname (see "LLM access for root-cause
@@ -620,7 +648,7 @@ docker rollout -f compose.yml -f compose.docker.yml orchestrator
 docker compose -f compose.yml -f compose.docker.yml up -d
 ```
 
-`proxy` (Caddy) owns port 8090 and sends calls to whichever orchestrators are running.
+`proxy` (Caddy) publishes host port 8080 by default and sends calls to whichever orchestrators are running.
 A stopping orchestrator finishes its in-flight calls (up to 11 min) and refuses new ones,
 which Caddy retries on the new one. Plain `docker compose up -d` still updates the
 orchestrator, but by stopping it first: calls wait up to 30 s in Caddy for the new one.

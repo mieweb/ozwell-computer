@@ -17,7 +17,7 @@ services:
         required: false
     environment:
       ORCHESTRATOR_HOST: 0.0.0.0
-      ORCHESTRATOR_PORT: 8090
+      ORCHESTRATOR_PORT: 8080
       # Internal listener for vmagent; vmagent gets the same token.
       ORCHESTRATOR_INTERNAL_HOST: 0.0.0.0
       ORCHESTRATOR_INTERNAL_PORT: 8091
@@ -26,9 +26,9 @@ services:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://victoriatraces:10428/insert/opentelemetry/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://victorialogs:9428/insert/opentelemetry/v1/logs
       ORCHESTRATOR_LOG_SHIP_URL: http://victorialogs:9428/insert/journald/upload
-    # No ports: `proxy` publishes 8090, so `docker rollout` can run two replicas at once.
+    # No ports: `proxy` publishes 8080, so `docker rollout` can run two replicas at once.
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then((r) => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1))"]
       interval: 2s
       timeout: 2s
       retries: 3
@@ -44,7 +44,7 @@ services:
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile, --watch]
     volumes: [./deploy/caddy:/etc/caddy:ro]
     ports:
-      - "${ORCHESTRATOR_BIND:-127.0.0.1}:${ORCHESTRATOR_PUBLISH_PORT:-8090}:8090"
+      - "${ORCHESTRATOR_BIND:-127.0.0.1}:${ORCHESTRATOR_PUBLISH_PORT:-8080}:8080"
 
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.156.0

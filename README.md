@@ -41,19 +41,22 @@ Managed Linux computers use four layers. The orchestrator manages lifecycle
 readiness checks (`GET /health`) and proxied MCP calls. That deployment needs
 network access from the orchestrator to the provider API and every managed computer.
 The Docker and opensource-server providers use the computer service on port 8080.
-Neb runs separately on actual devices, with a default listener on 2069.
-Registered devices instead maintain outbound authenticated channels; they need
-neither a provisioning provider nor an inbound control port. The diagram shows the
-managed-computer path. Its lower layers also run independently: a container
-(layer 3) without an orchestrator, or the X11 server (layer 4) without a container.
+Each Neb on an actual device opens an outbound connection to the Orchestrator's
+HTTPS hostname. The hostname must be reachable from every participating device,
+over the Internet or a private network. The reverse proxy forwards HTTP and
+WebSocket upgrades to Orchestrator on port 8080. A managed virtual computer also
+uses port 8080 on its own address. For same-host debugging, either service can
+use a different host port. The virtual desktop can also run independently.
 
 ```mermaid
 flowchart TB
     agent["MCP client<br/>(Ozwell workspace, agents)"]
     human["Person<br/>(browser)"]
+    neb["Neb on each actual device"]
+    edge["nginx reverse proxy<br/>reachable HTTPS hostname · 443"]
 
     subgraph L1["Layer 1: Orchestrator"]
-        orch["ozwell-computer-orchestrator<br/>POST /mcp"]
+        orch["ozwell-computer-orchestrator<br/>HTTP · 8080"]
     end
 
     subgraph L2["Layer 2: Provider"]
@@ -71,7 +74,9 @@ flowchart TB
         end
     end
 
-    agent -->|"MCP, PSK + X-Ozwell-User-*"| orch
+    agent -->|"HTTPS /mcp"| edge
+    neb -->|"outbound HTTPS enrollment + WSS"| edge
+    edge -->|"HTTP + WebSocket upgrade"| orch
     orch --> prov
     prov -->|"create / inspect / delete containers"| runtime
     runtime -->|"runs"| systemd

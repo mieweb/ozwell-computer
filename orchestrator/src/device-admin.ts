@@ -15,7 +15,7 @@ Commands:
   release <device_id> --lease-file <file>  Release the saved lease
   revoke <device_id>                      Revoke this registration and close its channel
 
-Options: --url <origin> (default http://127.0.0.1:8090), --ttl-ms <1000..300000>
+Options: --url <origin> (default http://127.0.0.1:8080), --ttl-ms <1000..300000>
 The management token and trusted owner/agent headers are a pilot trust boundary;
 they are not individual-user OAuth credentials. No credential is placed in a URL.`;
 
@@ -38,7 +38,7 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   const expected = command === 'call' ? 3 : ['enroll', 'list'].includes(command) ? 1 : 2;
   if (positional.length !== expected) throw new Error(`Unexpected command arguments for ${command}; use --help`);
   if (!options['token-file'] || !options.user) throw new Error('--token-file and --user are required');
-  const base = new URL(options.url || 'http://127.0.0.1:8090');
+  const base = new URL(options.url || 'http://127.0.0.1:8080');
   if (base.username || base.password || base.search || base.hash || base.pathname !== '/' || !['http:', 'https:'].includes(base.protocol)) throw new Error('--url must be an HTTP(S) origin without credentials');
   if (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) throw new Error('Remote requests require HTTPS');
   const credential = (await readFile(options['token-file'], 'utf8')).trim();

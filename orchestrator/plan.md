@@ -87,9 +87,12 @@ desktop work until explicit local reconciliation; shell access remains separate.
 
 The computer's Compose project/service remain `ozwell-computer`; its VM desktop
 and lifecycle are not renamed. Neb attaches to actual Mac/Windows/Linux sessions.
-Linux Neb targets an existing `$DISPLAY` and cannot spawn Xvfb. The orchestrator
-continues to use 8090 locally. Enrollment, inventory, remote grants and routing
-belong to the orchestrator; the chosen runtime performs permitted local operations.
+Linux Neb targets an existing `$DISPLAY` and cannot spawn Xvfb. Orchestrator
+listens on port 8080 on its own server. Every Neb must be able to reach the HTTPS
+origin advertised by `ORCHESTRATOR_PUBLIC_URL` for enrollment and its outbound
+WebSocket connection. A same-host debug setup can override Orchestrator's port.
+Enrollment, inventory, remote grants and routing belong to the orchestrator;
+the chosen runtime performs permitted local operations.
 
 The owner runs local `neb configure` to open an interactive desktop/shell/files
 checklist. First setup starts with all boxes checked; Up/Down moves, Space

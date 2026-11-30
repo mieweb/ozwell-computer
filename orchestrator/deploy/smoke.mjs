@@ -23,7 +23,7 @@ async function waitFor(what, check, secs = 90) {
   }
 }
 
-const r = await timed('http://127.0.0.1:8090/mcp', {
+const r = await timed('http://127.0.0.1:8080/mcp', {
   method: 'POST',
   headers: {
     authorization: `Bearer ${process.env.ORCHESTRATOR_TOKEN}`, 'x-ozwell-user-id': 'smoke-test',

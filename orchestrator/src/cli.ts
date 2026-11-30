@@ -4,7 +4,7 @@
 //   ORCHESTRATOR_TOKEN   pre-shared key Ozwell sends as a Bearer token (required unless
 //                        ORCHESTRATOR_AUTH_DISABLED=true, for local development only)
 //   ORCHESTRATOR_HOST    listen address (default 127.0.0.1)
-//   ORCHESTRATOR_PORT    listen port (default 8090)
+//   ORCHESTRATOR_PORT    listen port (default 8080)
 //   TOOL_CATALOG         path to the ozwell-computer tool catalog (default ../docs/mcp-tools.json)
 //   ORCHESTRATOR_MAX_INSTANCES  computers each user may have (default unlimited)
 //   COMPUTER_FRAME_ANCESTORS  origins allowed to embed new computers' viewers in an iframe
@@ -91,7 +91,7 @@ const app = deviceMode
   : await buildServer({ ...legacy!, psk: psk as string | null });
 app.log.info({ provider: provider?.scheme ?? 'disabled', deviceMode, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
-await app.listen({ host, port: Number(env.ORCHESTRATOR_PORT || 8090) });
+await app.listen({ host, port: Number(env.ORCHESTRATOR_PORT || 8080) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
 const sdAddress = env.ORCHESTRATOR_SD_ADDRESS || `${sdHost.includes(':') ? `[${sdHost}]` : sdHost}:${rawInternal}`;
 const internal = rawInternal && provider ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;

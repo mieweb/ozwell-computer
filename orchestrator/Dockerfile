@@ -15,6 +15,6 @@ COPY src/device/protocol.ts /app/src/device/protocol.ts
 ENV ORCHESTRATOR_DATA_DIR=/var/lib/ozwell-orchestrator
 RUN mkdir -p /var/lib/ozwell-orchestrator && chown node:node /var/lib/ozwell-orchestrator
 USER node
-EXPOSE 8090 8091
+EXPOSE 8080 8091
 # telemetry.ts first, so its instrumentations see fastify, pino, undici and http load.
 CMD ["node", "--import", "./src/telemetry.ts", "src/cli.ts"]

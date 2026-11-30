@@ -5,10 +5,10 @@
 	auto_https off
 }
 
-:8090 {
+:8080 {
 	reverse_proxy {
 		# Every orchestrator replica, from compose DNS, re-resolved every second.
-		dynamic a orchestrator 8090 {
+		dynamic a orchestrator 8080 {
 			refresh 1s
 			versions ipv4
 		}
