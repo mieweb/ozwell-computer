@@ -237,7 +237,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Memory",
+      "title": "Memory in use",
       "datasource": {
         "type": "prometheus",
         "uid": "victoriametrics"
@@ -250,7 +250,31 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes"
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.85
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          }
         },
         "overrides": []
       },
@@ -261,12 +285,13 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "max by (instance_id) (ozwell_cgroup_memory_bytes{scope=\"container\", instance_id=~\"$instance_id\"})",
+          "expr": "1 - max by (instance_id) (ozwell_memory_available_bytes{instance_id=~\"$instance_id\"}) / max by (instance_id) (ozwell_memory_total_bytes{instance_id=~\"$instance_id\"})",
           "legendFormat": "{{instance_id}}",
           "exemplar": false
         }
       ],
-      "id": 7
+      "id": 7,
+      "description": "Share of the memory the computer can use that is in use, not counting page cache: 1 - ozwell_memory_available_bytes / ozwell_memory_total_bytes. Total is the tightest cgroup limit or /proc/meminfo (LXCFS shows a Proxmox LXC's allocation). \"Computer low on memory\" alerts above 85% for 15 minutes."
     },
     {
       "type": "timeseries",

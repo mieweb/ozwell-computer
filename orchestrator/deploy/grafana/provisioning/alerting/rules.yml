@@ -307,8 +307,10 @@ groups:
           summary: 'Computer {{ $labels.instance_id }} is stalled on {{ $labels.resource }}'
           description: 'Stalled {{ with $values.B }}{{ humanizePercentage .Value }}{{ end }} of the time (cgroup pressure), for 10 min.'
 
+      # The uid predates the rule measuring available memory: kept, so Grafana updates the
+      # provisioned rule instead of leaving the old one behind.
       - uid: ozwell-computer-memory-near-limit
-        title: Computer near its memory limit
+        title: Computer low on memory
         condition: C
         data:
           - refId: A
@@ -317,27 +319,29 @@ groups:
             model:
               refId: A
               instant: true
-              # Share of the memory limit in use (0-1). memory.current includes page cache,
-              # which the kernel reclaims near the limit: sustained (10 min) and the
-              # pressure rule tell real trouble.
+              # Share of its memory in use (0-1), not counting page cache. Not memory.current
+              # against memory.max: that counts cache, and a Proxmox LXC's limit is outside
+              # its cgroup namespace, so memory.max reads "max" there (exported as 0): the
+              # ratio was +Inf, which the reduce step drops, and it never fired (#81).
+              # Total and available also use LXCFS's /proc/meminfo: src/metrics.ts.
               expr: |
                 (
-                  max by (instance_id, provider) (ozwell_cgroup_memory_bytes{job="computers", scope="container"})
-                  / max by (instance_id, provider) (ozwell_cgroup_memory_limit_bytes{job="computers"})
+                  1 - max by (instance_id, provider) (ozwell_memory_available_bytes{job="computers"})
+                    / max by (instance_id, provider) (ozwell_memory_total_bytes{job="computers"})
                   or on() vector(0)
                 )
                 and on() (max(up{job="orchestrator"}) == 1)
           - *reduce
           - refId: C
             datasourceUid: __expr__
-            model: { refId: C, type: threshold, expression: B, conditions: [{ evaluator: { type: gt, params: [0.9] } }] }
-        for: 10m
+            model: { refId: C, type: threshold, expression: B, conditions: [{ evaluator: { type: gt, params: [0.85] } }] }
+        for: 15m
         noDataState: KeepLast
         execErrState: KeepLast
         labels: { severity: warning }
         annotations:
-          summary: 'Computer {{ $labels.instance_id }} uses {{ with $values.B }}{{ humanizePercentage .Value }}{{ end }} of its memory limit'
-          description: Above 90% of the container's memory limit for 10 minutes.
+          summary: 'Computer {{ $labels.instance_id }} is low on memory: {{ with $values.B }}{{ humanizePercentage .Value }}{{ end }} in use'
+          description: Above 85% of the memory it can use (page cache counts as free) for 15 minutes, before it slows down on memory pressure or processes are killed.
 
   # ---- The observability stack itself (vmagent's self-monitoring jobs) ----
   - orgId: 1

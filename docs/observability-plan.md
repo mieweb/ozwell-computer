@@ -403,7 +403,7 @@ All scrape routes are served **only on the internal listener**.
   (see the Alerting decision and the orchestrator README, "Alerts"). Rule groups:
   `orchestrator` (down, creates/starts failing, internal tool-call errors, provider API
   errors, service discovery, slow creates, log shipping, logged errors), `computers`
-  (unreachable, cgroup pressure, memory near the limit) and `stack` (component down,
+  (unreachable, cgroup pressure, low on memory) and `stack` (component down,
   disk low or read-only, ingestion errors, remote-write backlog). What each means and what
   to do: [alerts.md](alerts.md). There is no X display rule: the computer's server stops
   with X, so it shows as unreachable. While the orchestrator is down, computer alerts keep

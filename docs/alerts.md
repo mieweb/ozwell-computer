@@ -41,7 +41,7 @@ Thresholds are first guesses and may be tuned.
 | [Orchestrator logging errors](#orchestrator-logging-errors) | warning | The orchestrator logged several errors. |
 | [Running computer unreachable](#running-computer-unreachable) | warning | A running computer doesn't answer. |
 | [Computer stalled on memory/CPU/I/O](#computer-stalled-on-memorycpuio) | warning | A computer is starved of a resource. |
-| [Computer near its memory limit](#computer-near-its-memory-limit) | warning | A computer is close to running out of memory. |
+| [Computer low on memory](#computer-low-on-memory) | warning | A computer is close to running out of memory. |
 | [Stack component down](#stack-component-down) | warning | A monitoring service is down. |
 | [Stack storage low or read-only](#stack-storage-low-or-read-only) | warning | A monitoring database is running out of disk. |
 | [Stack ingestion errors](#stack-ingestion-errors) | warning | Monitoring data is being dropped. |
@@ -183,16 +183,20 @@ These only fire while the orchestrator is up (see "How the emails work").
   a memory limit that's too small, a busy host.
 - **First:** Instance drill-down: pressure, memory and CPU panels, and per-service usage.
 
-### Computer near its memory limit
+### Computer low on memory
 
 `ozwell-computer-memory-near-limit` · warning
 
-- **Means:** the computer uses more than 90% of its memory limit; it may start killing
-  processes. Includes file cache, which is freed when needed, so check pressure too.
-- **Fires when:** above 90% of the limit for 10 minutes.
-- **Likely causes:** as above.
-- **First:** Instance drill-down memory panels; if pressure is also high, raise the limit
-  or stop what's running.
+- **Means:** the computer has used most of the memory it can have. Nothing is wrong yet,
+  but if usage keeps growing it slows down on memory pressure and then processes are
+  killed. This is the early warning: investigate while the computer still responds.
+- **Fires when:** more than 85% of its memory is in use for 15 minutes. Page cache counts
+  as free, as in `free`'s "available". Its memory is the tightest of its cgroup limits
+  and `/proc/meminfo`, where LXCFS shows a Proxmox LXC's allocation.
+- **Likely causes:** a process that leaks (Memory by command shows which), many browser
+  tabs or a heavy build, an allocation that's too small for the work.
+- **First:** Instance drill-down: Memory in use and Memory by command, to find what's
+  growing. Close or restart it, or raise the computer's memory.
 
 ## The monitoring stack
 
