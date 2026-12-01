@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import pino from 'pino';
 import type { BrowserBridge } from '../../src/browser/bridge.js';
+import { spawn } from 'node:child_process';
 import {
-  chromiumCookie, findFirefoxProfile, importFirefoxSession, importRecordPath, mozLz4, parseSessionStore, readCookieDatabase,
+  chromiumCookie, findFirefoxProfile, stopFirefox, importFirefoxSession, importRecordPath, mozLz4, parseSessionStore, readCookieDatabase,
   readSessionStore,
 } from '../../src/browser/firefox-import.js';
 import { loadConfig } from '../../src/config.js';
@@ -143,6 +144,39 @@ describe('reading the profile', () => {
   });
 });
 
+describe('stopping Firefox', () => {
+  const start = (script: string) => spawn('sh', ['-c', script], { stdio: 'ignore' });
+  const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+
+  it('closes its only window (a normal quit that writes the session)', async () => {
+    const ff = start('sleep 60');
+    const closed: string[] = [];
+    const windows = {
+      list: async () => [{ id: '0x1400002', pid: ff.pid! }, { id: '0x1600003', pid: 4242 }],
+      close: async (id: string) => { closed.push(id); ff.kill('SIGKILL'); },
+    };
+    expect(await stopFirefox([ff.pid!], windows, 2000)).toBe('window');
+    expect(closed).toEqual(['0x1400002']);
+  });
+
+  it('with several windows sends SIGTERM instead (closing them one by one would lose all but the last)', async () => {
+    const ff = start('sleep 60');
+    const closed: string[] = [];
+    const windows = { list: async () => [{ id: '0x1', pid: ff.pid! }, { id: '0x2', pid: ff.pid! }], close: async (id: string) => { closed.push(id); } };
+    expect(await stopFirefox([ff.pid!], windows, 2000)).toBe('sigterm');
+    expect(closed).toEqual([]);
+    expect(gone(ff.pid!)).toBe(true);
+  });
+
+  it('kills a Firefox that ignores both', async () => {
+    const ff = start('trap "" TERM; while :; do sleep 1; done');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await stopFirefox([ff.pid!], null, 300)).toBe('sigkill');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(gone(ff.pid!)).toBe(true);
+  });
+});
+
 describe('importing into Chromium', () => {
   function firefoxHome(home = tmp()) {
     const p = join(home, '.config/mozilla/firefox/abc.default-esr');
@@ -166,13 +200,13 @@ describe('importing into Chromium', () => {
     const home = firefoxHome();
     const { steps, bridge, launch } = fakes();
     const stopped: number[][] = [];
-    const r = await importFirefoxSession({ bridge, log, launch, home, connectWaitMs: 1000, findPids: async () => [691], stop: async (p) => { stopped.push(p); return true; } });
+    const r = await importFirefoxSession({ bridge, log, launch, home, connectWaitMs: 1000, findPids: async () => [691], stop: async (p) => { stopped.push(p); return 'window'; } });
     expect(stopped).toEqual([[691]]);
     expect(steps).toEqual([
       'launch chromium', 'wait 1000', 'cookies.set authentik_session', 'cookies.set pref',
       'launch chromium https://a.example/1 https://masterdaily.dev.webchart.app/webchart.cgi',
     ]);
-    expect(r).toMatchObject({ firefox_was_running: true, firefox_quit_cleanly: true, tabs: 2, cookies: 1, cookies_failed: 1 });
+    expect(r).toMatchObject({ firefox_was_running: true, firefox_stopped_by: 'window', tabs: 2, cookies: 1, cookies_failed: 1 });
     // The record has counts, never cookie values.
     const saved = readFileSync(importRecordPath(home), 'utf8');
     expect(JSON.parse(saved)).toEqual(r);
@@ -200,7 +234,7 @@ describe('importing into Chromium', () => {
 
   it('records it when Chromium\'s extension never connects', async () => {
     const { bridge, launch } = fakes(false);
-    const r = await importFirefoxSession({ bridge, log, launch, home: firefoxHome(), connectWaitMs: 10, findPids: async () => [691], stop: async () => true });
+    const r = await importFirefoxSession({ bridge, log, launch, home: firefoxHome(), connectWaitMs: 10, findPids: async () => [691], stop: async () => 'sigterm' });
     expect(r).toMatchObject({ cookies: 0, error: expect.stringContaining('did not connect') });
   });
 

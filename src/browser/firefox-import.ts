@@ -5,11 +5,16 @@
  *
  *  1. If the user has no Firefox profile, it records that and never looks again (so a
  *     Firefox someone installs later is left alone).
- *  2. Otherwise it asks a running Firefox to quit (SIGTERM: Firefox saves its session and
- *     exits, as from the menu; SIGKILL after a minute), so it also stops using memory.
- *  3. It reads the profile: the open tabs and session cookies from the session store
- *     (sessionstore.jsonlz4, written on quit), and the persistent cookies from
- *     cookies.sqlite. Only the default container's first-party cookies, as the cookie API.
+ *  2. Otherwise it closes a running Firefox, so it also stops using memory. With one
+ *     window, it closes that window: Firefox quits as from its menu and writes its final
+ *     session (sessionstore.jsonlz4). Closing several one by one would keep only the last
+ *     in the session, so then (and if the window doesn't close within 30 s) it sends
+ *     SIGTERM, which ends Firefox without that final write: the import then has the
+ *     session Firefox saved while running (within 15 s of a change, an hour when idle).
+ *     SIGKILL after another 30 s.
+ *  3. It reads the profile: the open tabs and session cookies from the newest session
+ *     store file, and the persistent cookies from cookies.sqlite. Only the default
+ *     container's first-party cookies, as the cookie API.
  *  4. It starts Chromium if Firefox was running, waits for the extension, sets the cookies
  *     through it, and then opens the tabs.
  *  5. It records the outcome (counts only) in ~/.config/ozwell-computer/firefox-import.json.
@@ -213,21 +218,43 @@ export async function firefoxPids(uid = process.getuid?.()): Promise<number[]> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-/** Ask Firefox to quit (it saves the session on SIGTERM), then kill what's left after `ms`. */
-export async function stopFirefox(pids: number[], ms = 60_000): Promise<boolean> {
-  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+/** Waits up to `ms` for the processes to exit; whether they did. */
+async function exited(pids: number[], ms: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (pids.some(alive) && Date.now() < deadline) await sleep(250);
-  const clean = !pids.some(alive);
+  return !pids.some(alive);
+}
+
+/** A desktop window, as the window manager lists it. */
+export interface DesktopWindow { id: string; pid?: number | null }
+
+/** How Firefox was stopped: by closing its window (a normal quit), by SIGTERM, or killed. */
+export type StopMethod = 'window' | 'sigterm' | 'sigkill';
+
+/**
+ * Stops Firefox: closes its window if it has exactly one (a normal quit, which writes the
+ * final session), else, or if that takes longer than `ms`, SIGTERM; SIGKILL after another
+ * `ms`.
+ */
+export async function stopFirefox(pids: number[], windows: { list: () => Promise<DesktopWindow[]>; close: (id: string) => Promise<void> } | null,
+  ms = 30_000): Promise<StopMethod> {
+  const own = windows ? (await windows.list().catch(() => [] as DesktopWindow[])).filter((w) => w.pid != null && pids.includes(w.pid)) : [];
+  if (own.length === 1) {
+    await windows!.close(own[0].id).catch(() => undefined);
+    if (await exited(pids, ms)) return 'window';
+  }
+  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+  if (await exited(pids, ms)) return 'sigterm';
   for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
-  return clean;
+  return 'sigkill';
 }
 
 export interface ImportResult {
   at: string;
   profile: string | null;
   firefox_was_running?: boolean;
-  firefox_quit_cleanly?: boolean;
+  /** How Firefox was closed (see stopFirefox). */
+  firefox_stopped_by?: StopMethod;
   tabs?: number;
   cookies?: number;
   cookies_failed?: number;
@@ -242,8 +269,10 @@ export interface ImportOptions {
   home?: string;
   /** How long to wait for Chromium's extension after starting it. */
   connectWaitMs?: number;
+  /** The desktop's windows, to close Firefox's as a normal quit. */
+  windows?: { list: () => Promise<DesktopWindow[]>; close: (id: string) => Promise<void> } | null;
   findPids?: () => Promise<number[]>;
-  stop?: (pids: number[]) => Promise<boolean>;
+  stop?: (pids: number[]) => Promise<StopMethod>;
 }
 
 export const importRecordPath = (home = homedir()) => join(home, '.config', 'ozwell-computer', 'firefox-import.json');
@@ -263,10 +292,10 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
 
   const pids = await (o.findPids ?? firefoxPids)();
   const running = pids.length > 0;
-  let clean = true;
+  let stoppedBy: StopMethod | undefined;
   if (running) {
-    o.log.info({ pids }, 'firefox import: asking Firefox to quit and save its session');
-    clean = await (o.stop ?? stopFirefox)(pids);
+    o.log.info({ pids }, 'firefox import: closing Firefox');
+    stoppedBy = await (o.stop ?? ((p) => stopFirefox(p, o.windows ?? null)))(pids);
   }
   const session = await readSessionStore(profile).catch((e) => {
     o.log.warn({ err: (e as Error).message }, 'firefox import: cannot read the session store');
@@ -281,7 +310,7 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
   for (const c of [...session.cookies, ...stored]) byKey.set(`${c.host}|${c.path}|${c.name}`, c);
   const cookies = [...byKey.values()];
 
-  const result: ImportResult = { at: new Date().toISOString(), profile, firefox_was_running: running, firefox_quit_cleanly: clean, tabs: session.tabs.length, cookies: 0, cookies_failed: 0 };
+  const result: ImportResult = { at: new Date().toISOString(), profile, firefox_was_running: running, ...(stoppedBy ? { firefox_stopped_by: stoppedBy } : {}), tabs: session.tabs.length, cookies: 0, cookies_failed: 0 };
   if (!cookies.length && !session.tabs.length) return save(result);
 
   if (running) await o.launch('chromium', []).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot start Chromium'));

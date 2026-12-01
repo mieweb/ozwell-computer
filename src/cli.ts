@@ -15,6 +15,7 @@ import { BrowserBridge } from './browser/bridge.js';
 import { browserSocketPath } from './browser/protocol.js';
 import { importFirefoxSession } from './browser/firefox-import.js';
 import { launchDetached } from './routes/windows.js';
+import { parseWindowId } from './x11/windows.js';
 
 /**
  * Mirror of our output onto a terminal named by OZWELL_COMPUTER_CONSOLE. The container's
@@ -211,7 +212,11 @@ async function main() {
   if (config.open) openInBrowser(openUrl, log);
   // Earlier versions drove Firefox: bring its tabs and cookies over to Chromium, once.
   if (browser && config.firefoxImport) {
-    void importFirefoxSession({ bridge: browser, log, launch: (command, args) => launchDetached(desktop.x.displayName, command, args) })
+    const windows = {
+      list: () => desktop.ctl().windows.list(),
+      close: (id: string) => desktop.ctl().windows.close(parseWindowId(id)),
+    };
+    void importFirefoxSession({ bridge: browser, log, windows, launch: (command, args) => launchDetached(desktop.x.displayName, command, args) })
       .catch((e) => log.warn({ err: (e as Error).message }, 'firefox import failed'));
   }
 
