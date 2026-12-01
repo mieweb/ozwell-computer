@@ -94,10 +94,14 @@ install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	rm -rf $(DESTAPP)/xdg
 	$(INSTALL_DATA) contrib/xfce/applications/*.desktop $(DESTDIR)/usr/share/applications/
 	# Chromium: the extension behind the cookie API and its native messaging host manifest (the
-	# host itself is bin/ozwell-computer-browser-host).
-	$(INSTALL) -d $(CR_EXT) $(DESTDIR)/etc/chromium/native-messaging-hosts
+	# host itself is bin/ozwell-computer-browser-host); policies (reopen the previous session,
+	# no password manager or sign-in) and flags (no first run or keyring, AT-SPI on). Not
+	# conffiles: replaced on upgrade, like the extension.
+	$(INSTALL) -d $(CR_EXT) $(DESTDIR)/etc/chromium/native-messaging-hosts $(DESTDIR)/etc/chromium/policies/managed $(DESTDIR)/etc/chromium.d
 	$(INSTALL_DATA) contrib/chromium/extension/* $(CR_EXT)/
 	sed 's|@PREFIX@|$(PREFIX)|g' contrib/chromium/native-messaging-host.json > $(DESTDIR)/etc/chromium/native-messaging-hosts/ozwell_computer.json
+	$(INSTALL_DATA) contrib/chromium/policies.json $(DESTDIR)/etc/chromium/policies/managed/ozwell-computer.json
+	$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer
 	# Older versions drove Firefox instead (the .deb removes these itself; a git install doesn't).
 	rm -rf '$(DESTDIR)/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/ozwell-computer@mieweb.com' \
 		$(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json $(DESTDIR)/etc/firefox-esr/ozwell-computer.js

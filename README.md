@@ -118,7 +118,7 @@ ozwell-computer-desktop`) it logs out with xfce4-session's `SaveOnExit` turned o
 (Debian leaves it off), which saves the session. The next start restores session-aware apps (those started from the panel or
 dock, such as xfce4-terminal and Thunar) with their window positions. Chromium isn't a
 session client, so it isn't reopened; started again, it reopens its previous tabs
-(`docker/chromium/policies.json`). Apps launched through the API aren't session clients
+(`/etc/chromium/policies/managed/ozwell-computer.json`). Apps launched through the API aren't session clients
 either and aren't restored. The session lives in the `desktop`
 user's home (`~/.cache/sessions`), so it survives `docker restart` but not a new
 container.
@@ -449,6 +449,15 @@ extension in) and a socket only the `desktop` user can open,
 this leaves Chromium as it is for the sites it visits (`navigator.webdriver` stays
 false). `GET /api/v1/capabilities` reports `features.browser.available` while it is
 connected.
+
+The package also configures Chromium for an unattended desktop:
+- policies in `/etc/chromium/policies/managed/ozwell-computer.json`: reopen the previous
+  session; no password manager, autofill, sign-in, sync, promotions or background mode;
+- `/etc/chromium.d/ozwell-computer`, which `/usr/bin/chromium` sources at every start:
+  no first-run pages, no desktop keyring (`--password-store=basic`), no crash-restore
+  bubble, and `ACCESSIBILITY_ENABLED=1` so web pages show up in `/api/v1/a11y/*`.
+
+Both are replaced on upgrade; put your own settings in other files in those directories.
 
 Earlier versions drove Firefox ESR. After an upgrade from one, a Firefox that is still
 running can keep its old extension connected until it closes; the server ignores it, so

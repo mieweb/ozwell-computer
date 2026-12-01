@@ -294,12 +294,15 @@ describe('desktop session', () => {
     expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toMatch(/<property name="dark-mode" type="bool" value="false"\/>/);
   });
 
-  it('Chromium reopens the previous session, without first-run pages or keyring prompts', () => {
-    expect(JSON.parse(read('docker/chromium/policies.json')).RestoreOnStartup).toBe(1);
-    expect(read('Dockerfile')).toContain('COPY docker/chromium/policies.json /etc/chromium/policies/managed/ozwell-computer.json\n');
+  // The package, not the image: upgrades of existing machines (apt or git) need them too.
+  it('the package configures Chromium: reopen the previous session, no first-run pages or keyring prompts', () => {
+    const mk = read('Makefile');
+    expect(JSON.parse(read('contrib/chromium/policies.json')).RestoreOnStartup).toBe(1);
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/policies.json $(DESTDIR)/etc/chromium/policies/managed/ozwell-computer.json\n');
     // /usr/bin/chromium sources every file in /etc/chromium.d.
-    expect(read('Dockerfile')).toContain('COPY docker/chromium/flags /etc/chromium.d/ozwell-computer\n');
-    expect(read('docker/chromium/flags')).toMatch(/^export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"$/m);
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer\n');
+    expect(read('contrib/chromium/flags')).toMatch(/^export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"$/m);
+    expect(read('Dockerfile')).not.toMatch(/chromium/i);
   });
 
   it('Chromium is the browser: a package dependency, in the dock, and exposing AT-SPI', () => {
@@ -308,9 +311,9 @@ describe('desktop session', () => {
     expect(read('Dockerfile')).not.toMatch(/firefox/i);
     expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toContain('<value type="string" value="chromium.desktop"/>');
     // Chromium turns its AT-SPI support on for ACCESSIBILITY_ENABLED=1 (GNOME_ACCESSIBILITY is GTK's).
-    for (const u of ['ozwell-computer', 'ozwell-computer-desktop']) {
-      expect(read(`contrib/systemd/${u}.service`)).toMatch(/^Environment=.*\bACCESSIBILITY_ENABLED=1\b/m);
-    }
+    // From /etc/chromium.d, not the units: an upgrade restarts only the server, and a panel
+    // started by the old desktop unit would launch Chromium without it.
+    expect(read('contrib/chromium/flags')).toMatch(/^export ACCESSIBILITY_ENABLED=1$/m);
   });
 
   describe('moving the dock from Firefox to Chromium', () => {

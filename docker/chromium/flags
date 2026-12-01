@@ -1,7 +1,0 @@
-# Sourced by /usr/bin/chromium (installed from docker/chromium/flags by the image).
-# --no-first-run: no welcome or sign-in pages.
-# --password-store=basic: no desktop keyring to unlock, so don't look for one (cookies and
-#   saved data are encrypted with Chromium's built-in key instead).
-# --hide-crash-restore-bubble: after Chromium was killed, reopen the session
-#   (RestoreOnStartup in policies.json) without the "didn't shut down correctly" bubble.
-export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"

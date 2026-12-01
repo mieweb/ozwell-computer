@@ -56,10 +56,6 @@ RUN --mount=type=bind,from=build,source=/usr/src/ozwell-computer,target=/mnt/src
     && rm /etc/apt/sources.list.d/ozwell-computer.sources; }
 
 # ---- container-only adjustments (not part of the package)
-# Chromium without first-run pages, password-save prompts or keyring prompts, reopening
-# the previous session's tabs (agent-friendly).
-COPY docker/chromium/policies.json /etc/chromium/policies/managed/ozwell-computer.json
-COPY docker/chromium/flags /etc/chromium.d/ozwell-computer
 # systemd logs to the journal only, so with a TTY the container console carries just
 # ozwell-computer's output; the units also read `docker run -e` values from /etc/environment.
 COPY docker/systemd/system.conf.d/ /etc/systemd/system.conf.d/
