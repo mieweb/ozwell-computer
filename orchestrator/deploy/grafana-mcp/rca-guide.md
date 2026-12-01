@@ -42,7 +42,10 @@ dashboards; prefer the Tempo one for traces. Dashboards: Fleet, Instance drill-d
     `trace_spans_shipped_total`, `trace_spans_dropped_total`.
 - Computers, `ozwell_*`: `ozwell_build_info{version}`, `ozwell_x_connected`,
   `ozwell_cgroup_cpu_seconds_total`, `ozwell_cgroup_memory_bytes{scope}` and
-  `_limit_bytes`, `ozwell_cgroup_pressure_seconds_total{resource=cpu|memory|io,
+  `_limit_bytes`, `ozwell_memory_total_bytes` and `ozwell_memory_available_bytes`
+  (`1 - available / total` is the share in use, not counting page cache, also where no
+  cgroup limit is visible, as in a Proxmox LXC; the low-memory alert uses it),
+  `ozwell_cgroup_pressure_seconds_total{resource=cpu|memory|io,
   kind=some|full}` (PSI: take `rate()`; 0.1 means stalled 10% of the time),
   `ozwell_process_pss_bytes{command}`, `ozwell_http_request_duration_seconds{route}`,
   `ozwell_mcp_tool_calls_total{tool, outcome}`, `ozwell_screenshot_seconds`,
@@ -108,7 +111,7 @@ dashboards; prefer the Tempo one for traces. Dashboards: Fleet, Instance drill-d
    you only have a user's email, find their computers through
    `ozwell_orchestrator_computer_info{user="<email>"}`.
 2. Look up the computer: metadata (the info metric), `up{job="computers"}`,
-   `ozwell_build_info`, `ozwell_x_connected`, memory against its limit, pressure.
+   `ozwell_build_info`, `ozwell_x_connected`, memory in use (available vs total), pressure.
 3. Read its journal and the orchestrator's logs around that time (`instance:="<id>"` on
    orchestrator records); look for `warn`/`error`, restarts and upgrades.
 4. Follow `trace_id`s to the traces; for slow or failed calls, compare the

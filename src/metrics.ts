@@ -136,9 +136,11 @@ export function parseCpuMax(text: string): number | null {
   return Number(quota) / Number(period);
 }
 
+/** The directory and each of its parents, up to the filesystem root. */
+const ancestors = (p: string): string[] => (dirname(p) === p ? [p] : [p, ...ancestors(dirname(p))]);
+
 /** CPUs available: the tightest cpu.max quota on the cgroup or its ancestors, capped by scheduler affinity. */
 export function availableCpus(cgroup: string | null, parallelism = availableParallelism()): number {
-  const ancestors = (p: string): string[] => (dirname(p) === p ? [p] : [p, ...ancestors(dirname(p))]);
   const quotas = (cgroup ? ancestors(cgroup) : []).map((p) => {
     try {
       return parseCpuMax(readFileSync(join(p, 'cpu.max'), 'utf8'));
@@ -197,12 +199,88 @@ new client.Gauge({
 
 new client.Gauge({
   name: 'ozwell_cgroup_memory_limit_bytes',
-  help: 'cgroup v2 memory.max of the container (absent when unlimited)',
+  help: 'cgroup v2 memory.max of the container (0 when unlimited or not visible, as in a Proxmox LXC; see ozwell_memory_total_bytes)',
   registers: [registry],
   collect() {
     this.reset();
     const v = cgroupRoot ? readNum(join(cgroupRoot, 'memory.max')) : null;
     if (v !== null) this.set(v);
+  },
+});
+
+/** "Key: <n> kB" lines of /proc/meminfo, in bytes. */
+export function parseMeminfo(text: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of text.matchAll(/^(\w+):\s+(\d+)(?: kB)?$/gm)) out[m[1]] = Number(m[2]) * (m[0].endsWith('kB') ? 1024 : 1);
+  return out;
+}
+
+/** "key <n>" lines of a cgroup v2 memory.stat, in bytes. */
+export function parseMemoryStat(text: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of text.matchAll(/^(\w+) (\d+)$/gm)) out[m[1]] = Number(m[2]);
+  return out;
+}
+
+const readText = (f: string): string => {
+  try { return readFileSync(f, 'utf8'); } catch { return ''; }
+};
+
+/**
+ * Memory the computer has (total) and can still use before reclaim fails and the OOM
+ * killer runs (available): the tightest of /proc/meminfo and every memory.max on its
+ * cgroup and the ancestors it can see. The limit isn't always on the computer's own
+ * cgroup: a Proxmox LXC's is on the parent of the cgroup namespace (invisible, so
+ * memory.max reads "max"), but LXCFS shows it as MemTotal in /proc/meminfo. For a cgroup
+ * with a limit, available is the limit minus what's in use, counting page cache and
+ * reclaimable slab as free, as the kernel's MemAvailable does. Null without /proc/meminfo.
+ */
+export function memoryHeadroom(cgroup: string | null, meminfo: string): { total: number; available: number } | null {
+  const info = parseMeminfo(meminfo);
+  if (info.MemTotal === undefined) return null;
+  let total = info.MemTotal;
+  let available = info.MemAvailable ?? info.MemFree ?? 0;
+  for (const p of cgroup ? ancestors(cgroup) : []) {
+    const limit = readNum(join(p, 'memory.max'));
+    const current = readNum(join(p, 'memory.current'));
+    if (limit === null || current === null) continue;
+    const s = parseMemoryStat(readText(join(p, 'memory.stat')));
+    const reclaimable = (s.active_file ?? 0) + (s.inactive_file ?? 0) + (s.slab_reclaimable ?? 0);
+    total = Math.min(total, limit);
+    available = Math.min(available, Math.max(0, limit - current + Math.min(reclaimable, current)));
+  }
+  return { total, available: Math.min(available, total) };
+}
+
+let headroomCache: { at: number; data: ReturnType<typeof memoryHeadroom> } | null = null;
+const headroom = () => {
+  if (!headroomCache || Date.now() - headroomCache.at > 500) {
+    headroomCache = { at: Date.now(), data: memoryHeadroom(cgroupRoot, readText('/proc/meminfo')) };
+  }
+  return headroomCache.data;
+};
+
+new client.Gauge({
+  name: 'ozwell_memory_total_bytes',
+  help: 'Memory the container can use: the lower of its tightest cgroup memory.max and /proc/meminfo MemTotal ' +
+    '(under LXCFS, the LXC\'s limit). Present even when no cgroup limit is visible, unlike ozwell_cgroup_memory_limit_bytes',
+  registers: [registry],
+  collect() {
+    this.reset();
+    const h = headroom();
+    if (h) this.set(h.total);
+  },
+});
+
+new client.Gauge({
+  name: 'ozwell_memory_available_bytes',
+  help: 'Memory the container can still use without swapping or OOM kills (page cache counts as free, as in MemAvailable): ' +
+    'the lower of /proc/meminfo MemAvailable and each cgroup limit\'s headroom. 1 - available/total is the share in use',
+  registers: [registry],
+  collect() {
+    this.reset();
+    const h = headroom();
+    if (h) this.set(h.available);
   },
 });
 
