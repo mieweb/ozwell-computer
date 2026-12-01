@@ -26,7 +26,8 @@ export function readMetrics(text: string): Metrics {
     else if (name === 'ozwell_memory_available_bytes') available = v;
     else if (name === 'ozwell_vnc_sent_bytes_total') out.vnc = v;
   }
-  if (total !== undefined && available !== undefined) {
+  // Unset unlabelled gauges are exported as 0 (prom-client), so 0 means "unknown" here.
+  if (total && available !== undefined) {
     out.mem = total - available;
     out.limit = total;
   }

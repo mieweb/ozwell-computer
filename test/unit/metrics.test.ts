@@ -56,6 +56,9 @@ describe('memory headroom', () => {
     expect([t.mem, t.limit]).toEqual([600, 1000]);
     const old = readMetrics('ozwell_cgroup_memory_bytes{scope="container",unit=""} 900\nozwell_cgroup_memory_limit_bytes 1000\n');
     expect([old.mem, old.limit]).toEqual([900, 1000]);
+    // No /proc/meminfo: the gauges still export 0, which must not hide the cgroup readings.
+    const unread = readMetrics('ozwell_cgroup_memory_bytes{scope="container",unit=""} 900\nozwell_cgroup_memory_limit_bytes 1000\nozwell_memory_total_bytes 0\nozwell_memory_available_bytes 0\n');
+    expect([unread.mem, unread.limit]).toEqual([900, 1000]);
   });
 });
 
