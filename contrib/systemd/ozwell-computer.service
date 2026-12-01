@@ -11,6 +11,9 @@ WorkingDirectory=~
 StateDirectory=ozwell-computer
 StateDirectoryMode=0700
 Environment=DISPLAY=:0 OZWELL_COMPUTER_TOKEN_FILE=/var/lib/ozwell-computer/token
+# Earlier versions drove Firefox: on the first start of this one, close it and open its
+# tabs, with its cookies, in Chromium (src/browser/firefox-import.ts).
+Environment=OZWELL_COMPUTER_FIREFOX_IMPORT=1
 # Apps launched through the API join the desktop's session bus and expose AT-SPI
 # GNOME_ACCESSIBILITY=1: GTK apps only expose AT-SPI when told an AT is present (Chromium
 # gets its ACCESSIBILITY_ENABLED=1 from /etc/chromium.d/ozwell-computer).

@@ -1,0 +1,303 @@
+/**
+ * Moves the desktop user's Firefox session into Chromium, once. Earlier versions drove
+ * Firefox ESR; this one drives Chromium, which starts with an empty profile. On the first
+ * server start of this version:
+ *
+ *  1. If the user has no Firefox profile, it records that and never looks again (so a
+ *     Firefox someone installs later is left alone).
+ *  2. Otherwise it asks a running Firefox to quit (SIGTERM: Firefox saves its session and
+ *     exits, as from the menu; SIGKILL after a minute), so it also stops using memory.
+ *  3. It reads the profile: the open tabs and session cookies from the session store
+ *     (sessionstore.jsonlz4, written on quit), and the persistent cookies from
+ *     cookies.sqlite. Only the default container's first-party cookies, as the cookie API.
+ *  4. It starts Chromium if Firefox was running, waits for the extension, sets the cookies
+ *     through it, and then opens the tabs.
+ *  5. It records the outcome (counts only) in ~/.config/ozwell-computer/firefox-import.json.
+ *
+ * Sites see the same cookies, so a login usually carries over; one that ties its session
+ * to the browser (user agent, client hints) may ask to sign in again.
+ */
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import type { Logger } from 'pino';
+import type { BrowserBridge } from './bridge.js';
+
+/** A cookie as Firefox keeps it, in cookies.sqlite or the session store. */
+export interface FirefoxCookie {
+  host: string; name: string; value: string; path: string;
+  secure: boolean; httpOnly: boolean;
+  /** Firefox's nsICookie value: 0 None, 1 Lax, 2 Strict, 256 not set. */
+  sameSite: number;
+  /** Unix seconds; undefined for a session cookie. */
+  expires?: number;
+}
+
+export interface FirefoxSession { tabs: string[]; cookies: FirefoxCookie[] }
+
+/** Decompresses Firefox's mozLz4 files: "mozLz40\0", the size, then one LZ4 block. */
+export function mozLz4(buf: Buffer): Buffer {
+  if (buf.length < 12 || buf.toString('latin1', 0, 8) !== 'mozLz40\0') throw new Error('not a mozLz4 file');
+  const out = Buffer.alloc(buf.readUInt32LE(8));
+  let i = 12;
+  let o = 0;
+  const length = (n: number) => {
+    if (n !== 15) return n;
+    for (;;) {
+      if (i >= buf.length) throw new Error('truncated LZ4 block');
+      const b = buf[i++];
+      n += b;
+      if (b !== 255) return n;
+    }
+  };
+  while (i < buf.length) {
+    const token = buf[i++];
+    const literals = length(token >> 4);
+    if (i + literals > buf.length || o + literals > out.length) throw new Error('corrupt LZ4 block');
+    o += buf.copy(out, o, i, i + literals);
+    i += literals;
+    if (i >= buf.length) break; // the last sequence has literals only
+    if (i + 2 > buf.length) throw new Error('truncated LZ4 block');
+    const offset = buf.readUInt16LE(i);
+    i += 2;
+    const match = length(token & 15) + 4;
+    if (offset === 0 || offset > o || o + match > out.length) throw new Error('corrupt LZ4 block');
+    for (let s = o - offset, end = o + match; o < end;) out[o++] = out[s++];
+  }
+  if (o !== out.length) throw new Error('corrupt LZ4 block');
+  return out;
+}
+
+/** "key=value" lines of an ini file, by section. */
+function ini(text: string): Map<string, Map<string, string>> {
+  const sections = new Map<string, Map<string, string>>();
+  let cur: Map<string, string> | null = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const sec = /^\[(.*)\]$/.exec(line);
+    if (sec) { cur = new Map(); sections.set(sec[1], cur); continue; }
+    const eq = line.indexOf('=');
+    if (cur && eq > 0) cur.set(line.slice(0, eq), line.slice(eq + 1));
+  }
+  return sections;
+}
+
+const exists = (p: string) => stat(p).then(() => true, () => false);
+
+/**
+ * The profile Debian's Firefox ESR uses: the install's default in installs.ini, else the
+ * Default=1 profile in profiles.ini. Newer versions keep them in ~/.config/mozilla/firefox
+ * (as on the fleet), older ones in ~/.mozilla/firefox.
+ */
+export async function findFirefoxProfile(home = homedir()): Promise<string | null> {
+  for (const root of [join(home, '.config', 'mozilla', 'firefox'), join(home, '.mozilla', 'firefox')]) {
+    const resolve = (path: string, relative = true) => (relative && !isAbsolute(path) ? join(root, path) : path);
+    const candidates: string[] = [];
+    const installs = await readFile(join(root, 'installs.ini'), 'utf8').catch(() => '');
+    for (const s of ini(installs).values()) if (s.get('Default')) candidates.push(resolve(s.get('Default')!));
+    const profiles = ini(await readFile(join(root, 'profiles.ini'), 'utf8').catch(() => ''));
+    const listed = [...profiles.entries()].filter(([name, s]) => name.startsWith('Profile') && s.get('Path'));
+    const path = (s: Map<string, string>) => resolve(s.get('Path')!, s.get('IsRelative') !== '0');
+    for (const [, s] of listed) if (s.get('Default') === '1') candidates.push(path(s));
+    for (const [, s] of listed) candidates.push(path(s));
+    for (const c of candidates) if (await exists(join(c, 'prefs.js'))) return c;
+  }
+  return null;
+}
+
+/** Firefox's own sameSite numbers to the extension API's. */
+function sameSite(c: FirefoxCookie): 'no_restriction' | 'lax' | 'strict' | 'unspecified' {
+  if (c.sameSite === 1) return 'lax';
+  if (c.sameSite === 2) return 'strict';
+  // An explicit None is only valid (and only kept by Chromium) on a secure cookie.
+  if (c.sameSite === 0 && c.secure) return 'no_restriction';
+  return 'unspecified';
+}
+
+/** The chrome.cookies.set details that recreate a Firefox cookie. */
+export function chromiumCookie(c: FirefoxCookie): Record<string, unknown> {
+  const host = c.host.replace(/^\./, '');
+  const literalIpv6 = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  return {
+    url: `${c.secure ? 'https' : 'http'}://${literalIpv6}${c.path}`,
+    name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly,
+    sameSite: sameSite(c),
+    // Without a domain Chromium sets a host-only cookie, as Firefox's host without a dot.
+    ...(c.host.startsWith('.') ? { domain: c.host } : {}),
+    ...(c.expires !== undefined ? { expirationDate: c.expires } : {}),
+  };
+}
+
+interface SessionStore {
+  windows?: { tabs?: { entries?: { url?: string }[]; index?: number; hidden?: boolean }[] }[];
+  cookies?: { host?: string; name?: string; value?: string; path?: string; secure?: boolean; httponly?: boolean; sameSite?: number;
+    originAttributes?: { userContextId?: number; privateBrowsingId?: number; partitionKey?: string; firstPartyDomain?: string } }[];
+}
+
+/** Open tabs (http and https only) and session cookies from a session store file. */
+export function parseSessionStore(json: SessionStore): FirefoxSession {
+  const tabs: string[] = [];
+  for (const w of json.windows ?? []) {
+    for (const t of w.tabs ?? []) {
+      if (t.hidden || !t.entries?.length) continue;
+      const url = t.entries[Math.min(Math.max((t.index ?? t.entries.length) - 1, 0), t.entries.length - 1)]?.url;
+      if (url && /^https?:\/\//i.test(url)) tabs.push(url);
+    }
+  }
+  const cookies: FirefoxCookie[] = [];
+  for (const c of json.cookies ?? []) {
+    const oa = c.originAttributes ?? {};
+    if (oa.userContextId || oa.privateBrowsingId || oa.partitionKey || oa.firstPartyDomain) continue;
+    if (!c.host || !c.name) continue;
+    cookies.push({ host: c.host, name: c.name, value: c.value ?? '', path: c.path || '/', secure: !!c.secure, httpOnly: !!c.httponly, sameSite: c.sameSite ?? 256 });
+  }
+  return { tabs, cookies };
+}
+
+/** The newest of the session store files: sessionstore.jsonlz4 is written when Firefox quits. */
+export async function readSessionStore(profile: string): Promise<FirefoxSession> {
+  let newest: { path: string; mtime: number } | null = null;
+  for (const f of ['sessionstore.jsonlz4', 'sessionstore-backups/recovery.jsonlz4', 'sessionstore-backups/previous.jsonlz4']) {
+    const s = await stat(join(profile, f)).catch(() => null);
+    if (s && (!newest || s.mtimeMs > newest.mtime)) newest = { path: join(profile, f), mtime: s.mtimeMs };
+  }
+  if (!newest) return { tabs: [], cookies: [] };
+  return parseSessionStore(JSON.parse(mozLz4(await readFile(newest.path)).toString('utf8')));
+}
+
+/** Persistent first-party cookies of the default container that haven't expired. */
+export async function readCookieDatabase(profile: string, now = Date.now() / 1000): Promise<FirefoxCookie[]> {
+  const db = join(profile, 'cookies.sqlite');
+  if (!(await exists(db))) return [];
+  // A copy: never touch Firefox's own files (or its lock), and include its write-ahead log.
+  const dir = await mkdtemp(join(tmpdir(), 'oz-firefox-cookies-'));
+  try {
+    await copyFile(db, join(dir, 'cookies.sqlite'));
+    await copyFile(`${db}-wal`, join(dir, 'cookies.sqlite-wal')).catch(() => undefined);
+    const { DatabaseSync } = await import('node:sqlite');
+    const conn = new DatabaseSync(join(dir, 'cookies.sqlite'));
+    try {
+      const rows = conn.prepare(`SELECT host, name, value, path, expiry, isSecure, isHttpOnly, sameSite FROM moz_cookies
+        WHERE originAttributes = ''`).all() as { host: string; name: string; value: string; path: string; expiry: number;
+        isSecure: number; isHttpOnly: number; sameSite: number }[];
+      return rows.flatMap((r) => {
+        // Seconds in older profiles, milliseconds in newer ones.
+        const expires = r.expiry > 1e11 ? r.expiry / 1000 : r.expiry;
+        if (!r.host || !r.name || !(expires > now)) return [];
+        return [{ host: r.host, name: r.name, value: r.value ?? '', path: r.path || '/', secure: !!r.isSecure, httpOnly: !!r.isHttpOnly, sameSite: r.sameSite, expires }];
+      });
+    } finally {
+      conn.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** PIDs of this user's Firefox main processes (not content or helper processes). */
+export async function firefoxPids(uid = process.getuid?.()): Promise<number[]> {
+  const pids: number[] = [];
+  for (const p of await readdir('/proc').catch(() => [] as string[])) {
+    if (!/^\d+$/.test(p)) continue;
+    const comm = (await readFile(`/proc/${p}/comm`, 'utf8').catch(() => '')).trim();
+    if (!/^firefox(-esr|-bin)?$/.test(comm)) continue;
+    const status = await readFile(`/proc/${p}/status`, 'utf8').catch(() => '');
+    if (uid !== undefined && Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) !== uid) continue;
+    const cmdline = await readFile(`/proc/${p}/cmdline`, 'utf8').catch(() => '');
+    if (cmdline.split('\0').includes('-contentproc')) continue;
+    pids.push(Number(p));
+  }
+  return pids;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+/** Ask Firefox to quit (it saves the session on SIGTERM), then kill what's left after `ms`. */
+export async function stopFirefox(pids: number[], ms = 60_000): Promise<boolean> {
+  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch { /* gone */ } }
+  const deadline = Date.now() + ms;
+  while (pids.some(alive) && Date.now() < deadline) await sleep(250);
+  const clean = !pids.some(alive);
+  for (const pid of pids) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return clean;
+}
+
+export interface ImportResult {
+  at: string;
+  profile: string | null;
+  firefox_was_running?: boolean;
+  firefox_quit_cleanly?: boolean;
+  tabs?: number;
+  cookies?: number;
+  cookies_failed?: number;
+  error?: string;
+}
+
+export interface ImportOptions {
+  bridge: BrowserBridge;
+  log: Logger;
+  /** Starts a program on the desktop (launchDetached). */
+  launch: (command: string, args: string[]) => Promise<unknown>;
+  home?: string;
+  /** How long to wait for Chromium's extension after starting it. */
+  connectWaitMs?: number;
+  findPids?: () => Promise<number[]>;
+  stop?: (pids: number[]) => Promise<boolean>;
+}
+
+export const importRecordPath = (home = homedir()) => join(home, '.config', 'ozwell-computer', 'firefox-import.json');
+
+/** Runs the import unless it already ran (or found nothing) for this user. */
+export async function importFirefoxSession(o: ImportOptions): Promise<ImportResult | null> {
+  const home = o.home ?? homedir();
+  const record = importRecordPath(home);
+  if (await exists(record)) return null;
+  const save = async (r: ImportResult) => {
+    await mkdir(dirname(record), { recursive: true });
+    await writeFile(record, JSON.stringify(r, null, 2) + '\n', { mode: 0o600 });
+    return r;
+  };
+  const profile = await findFirefoxProfile(home);
+  if (!profile) return save({ at: new Date().toISOString(), profile: null });
+
+  const pids = await (o.findPids ?? firefoxPids)();
+  const running = pids.length > 0;
+  let clean = true;
+  if (running) {
+    o.log.info({ pids }, 'firefox import: asking Firefox to quit and save its session');
+    clean = await (o.stop ?? stopFirefox)(pids);
+  }
+  const session = await readSessionStore(profile).catch((e) => {
+    o.log.warn({ err: (e as Error).message }, 'firefox import: cannot read the session store');
+    return { tabs: [], cookies: [] } as FirefoxSession;
+  });
+  const stored = await readCookieDatabase(profile).catch((e) => {
+    o.log.warn({ err: (e as Error).message }, 'firefox import: cannot read cookies.sqlite');
+    return [] as FirefoxCookie[];
+  });
+  // Session cookies first, so a persistent cookie of the same name, host and path wins.
+  const byKey = new Map<string, FirefoxCookie>();
+  for (const c of [...session.cookies, ...stored]) byKey.set(`${c.host}|${c.path}|${c.name}`, c);
+  const cookies = [...byKey.values()];
+
+  const result: ImportResult = { at: new Date().toISOString(), profile, firefox_was_running: running, firefox_quit_cleanly: clean, tabs: session.tabs.length, cookies: 0, cookies_failed: 0 };
+  if (!cookies.length && !session.tabs.length) return save(result);
+
+  if (running) await o.launch('chromium', []).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot start Chromium'));
+  // Not started by us: whenever someone starts Chromium.
+  if (!(await o.bridge.whenConnected(running ? (o.connectWaitMs ?? 120_000) : Infinity))) {
+    return save({ ...result, error: 'Chromium\'s extension did not connect; nothing was imported' });
+  }
+  for (const c of cookies) {
+    try {
+      await o.bridge.call('cookies.set', chromiumCookie(c));
+      result.cookies!++;
+    } catch {
+      result.cookies_failed!++;
+    }
+  }
+  if (session.tabs.length) await o.launch('chromium', session.tabs).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot open the tabs'));
+  o.log.info({ ...result, profile: undefined }, 'firefox import: done');
+  return save(result);
+}

@@ -189,6 +189,18 @@ export class BrowserBridge {
     return last ?? null;
   }
 
+  /** Whether an extension is connected (one profile), waiting up to `ms` (Infinity: until one is). */
+  async whenConnected(ms: number): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      if (this.info()) return true;
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      // Wake up now and then: a connection can also become usable by another one closing.
+      await this.waitForConnection(Math.min(left, 5000));
+    }
+  }
+
   /** Resolves when an extension connects, or after `ms`. */
   private waitForConnection(ms: number): Promise<void> {
     return new Promise((resolve) => {
