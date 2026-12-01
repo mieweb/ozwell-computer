@@ -245,6 +245,14 @@ export class BrowserBridge {
     this.send<BrowserInfo>(conn, 'browser.info', {}).then((info) => {
       if (!this.conns.has(conn)) return;
       conn.info = { name: String(info?.name ?? 'unknown'), version: String(info?.version ?? ''), profile: String(info?.profile ?? '') };
+      if (conn.info.name === 'Firefox') {
+        // The Firefox extension of an earlier version, whose native host was still running
+        // when the package was upgraded: it reconnects after server restarts until Firefox
+        // closes. Calls go to Chromium only, so leave it connected (dropping it would just
+        // make the host reconnect every second) but never use it.
+        this.log.info({ browser: conn.info }, 'ignoring the Firefox extension of an earlier version; cookie calls go to Chromium');
+        return;
+      }
       this.ready.push(conn);
       this.log.info({ browser: conn.info }, 'browser extension connected');
       for (const w of [...this.waiters]) w();

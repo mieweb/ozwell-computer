@@ -450,6 +450,14 @@ this leaves Chromium as it is for the sites it visits (`navigator.webdriver` sta
 false). `GET /api/v1/capabilities` reports `features.browser.available` while it is
 connected.
 
+Earlier versions drove Firefox ESR. After an upgrade from one, a Firefox that is still
+running can keep its old extension connected until it closes; the server ignores it, so
+calls only ever go to Chromium. Before each server start,
+`bin/ozwell-computer-migrate-browser` moves a dock launcher that still opens the stock
+Firefox ESR to Chromium, and the package does the same for a kept copy of
+`/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`; launchers someone edited
+are left alone.
+
 **Long-running commands:** `run_command` waits up to `wait_ms` (default 25 s, max 50 s,
 under typical 60 s MCP client timeouts). If the command finishes, it returns the result.
 Otherwise it returns `state: "running"` with a `job_id` and the command keeps going;

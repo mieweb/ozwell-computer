@@ -106,7 +106,7 @@ class FakeChromium {
   readonly jar = new Map<string, WebExtCookie>();
   fail: string | null = null;
 
-  constructor(readonly profile = 'profile-a') {}
+  constructor(readonly profile = 'profile-a', readonly name = 'Chromium') {}
   silent = false;
   private socket: Socket | null = null;
 
@@ -133,7 +133,7 @@ class FakeChromium {
       s.write(Buffer.concat([Buffer.from([3, 0, 0, 0]), Buffer.from('{{{')]));
     }
     if (this.stale && method !== 'browser.info') s.write(frame({ id: id.replace(/^[^.]*/, 'old-server'), result: [{ name: 'stale' }] }));
-    if (method === 'browser.info') return s.write(frame({ id, result: { name: 'Chromium', version: '156.0.8078.114', profile: this.profile } }));
+    if (method === 'browser.info') return s.write(frame({ id, result: { name: this.name, version: this.name === 'Firefox' ? '153.0' : '156.0.8078.114', profile: this.profile } }));
     if (this.silent) return;
     if (this.fail) return s.write(frame({ id, error: this.fail }));
     s.write(frame({ id, result: this.handle(method, params) }));
@@ -275,6 +275,27 @@ describe('browser cookie API', () => {
     expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(200);
     expect(again.calls.at(-1)?.method).toBe('cookies.getAll');
     again.disconnect();
+  });
+
+  // Its native host can outlive an upgrade from the Firefox version and reconnect.
+  it('never uses the Firefox extension of an earlier version, alone or next to Chromium', async () => {
+    const legacy = new FakeChromium('firefox-profile', 'Firefox');
+    await legacy.connect(bridge.path);
+    try {
+      for (let i = 0; i < 50 && !legacy.calls.length; i++) await new Promise((r) => setTimeout(r, 10));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(bridge.info()).toBeNull();
+      expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(404);
+      await connected();
+      expect(bridge.ambiguous()).toBe(false);
+      expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(200);
+      expect(cr.calls.at(-1)?.method).toBe('cookies.getAll');
+      expect(legacy.calls.map((c) => c.method)).toEqual(['browser.info']);
+      // Left connected, so its host doesn't keep reconnecting.
+      expect([...bridge['conns']].some((c: any) => c.info?.name === 'Firefox' && !c.socket.destroyed)).toBe(true);
+    } finally {
+      legacy.disconnect();
+    }
   });
 
   it('survives replies that are not one (null, other JSON, not JSON)', async () => {

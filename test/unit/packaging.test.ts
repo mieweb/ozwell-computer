@@ -30,7 +30,8 @@ describe('maintainer scripts', () => {
         mkdirSync(join(dir, 'bin'));
         mkdirSync(join(dir, 'wants'));
         for (const l of legacyLinks) spawnSync('ln', ['-s', '/nonexistent', join(dir, 'wants', l)]);
-        const script = read('contrib/postinst').replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`).replaceAll('/run/systemd/system', dir);
+        const script = read('contrib/postinst').replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`).replaceAll('/run/systemd/system', dir)
+          .replaceAll('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml', `${dir}/xfce4-panel.xml`);
         writeFileSync(join(dir, 'postinst'), script);
         writeFileSync(join(dir, 'bin/systemctl'), `#!/bin/sh\necho "systemctl $*" >> ${dir}/calls\n[ "$1" != show ] || echo ${legacyPid}\n`, { mode: 0o755 });
         writeFileSync(join(dir, 'bin/runuser'), `#!/bin/sh\necho "runuser $*" >> ${dir}/calls\n`, { mode: 0o755 });
@@ -212,7 +213,7 @@ case "${c} $*" in "git -C ${dir}/src rev-parse"*) echo new ;; "make -C ${dir}/sr
     // As bin/ozwell-computer-upgrade runs it: build is skipped, a changed template is still regenerated.
     const upgrade = dry('-W', 'bin/ozwell-computer-upgrade.in', '-o', 'build', '-o', 'system-deps', 'install', 'PREFIX=/x', 'DESTDIR=/tmp/oz-stage');
     expect(upgrade).toContain(gen);
-    expect(upgrade).toContain('install -m 0755 bin/ozwell-computer-browser-host bin/ozwell-computer-upgrade /tmp/oz-stage/x/bin/');
+    expect(upgrade).toContain('install -m 0755 bin/ozwell-computer-browser-host bin/ozwell-computer-migrate-browser bin/ozwell-computer-upgrade /tmp/oz-stage/x/bin/');
     expect(dry('-W', 'bin/ozwell-computer-upgrade.in', 'build')).toContain("sed 's|@PREFIX@|/opt/ozwell-computer|g' bin/ozwell-computer-upgrade.in");
     expect(read('.gitignore')).toMatch(/^\/bin\/\*\n!\/bin\/\*\.in\n!\/bin\/Makefile$/m);
   });
@@ -310,6 +311,87 @@ describe('desktop session', () => {
     for (const u of ['ozwell-computer', 'ozwell-computer-desktop']) {
       expect(read(`contrib/systemd/${u}.service`)).toMatch(/^Environment=.*\bACCESSIBILITY_ENABLED=1\b/m);
     }
+  });
+
+  describe('moving the dock from Firefox to Chromium', () => {
+    const firefox = '<property name="items" type="array"><value type="string" value="firefox-esr.desktop"/></property>';
+    const chromium = '<property name="items" type="array"><value type="string" value="chromium.desktop"/></property>';
+
+    it('the stock panel config docks Chromium; make install and postinst move a kept older copy', () => {
+      expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toContain(chromium);
+      const mk = read('Makefile');
+      expect(mk).toContain(`FIREFOX_LAUNCHER  := ${firefox}\n`);
+      expect(mk).toContain(`CHROMIUM_LAUNCHER := ${chromium}\n`);
+      expect(mk).toContain("sed -i 's|$(FIREFOX_LAUNCHER)|$(CHROMIUM_LAUNCHER)|' $(XFCONF)/xfce4-panel.xml");
+      // ...after the conffile copy, which keeps an existing file.
+      expect(mk.indexOf('$(FIREFOX_LAUNCHER)|')).toBeGreaterThan(mk.indexOf('for f in contrib/xfce/xfconf/*.xml'));
+      expect(read('contrib/postinst')).toContain(`sed -i 's|${firefox}|${chromium}|' "$panel"`);
+    });
+
+    it('the server unit runs the user migration before each start, never failing it', () => {
+      expect(read('contrib/systemd/ozwell-computer.service')).toMatch(/^ExecStartPre=-@PREFIX@\/bin\/ozwell-computer-migrate-browser$/m);
+    });
+
+    describe('ozwell-computer-migrate-browser in a sandbox (fake HOME and xfconf-query)', () => {
+      const stock = '[Desktop Entry]\nName=Firefox ESR\nExec=/usr/lib/firefox-esr/firefox-esr %u\nIcon=firefox-esr\n' +
+        'X-XFCE-Source=file:///usr/share/applications/firefox-esr.desktop\n';
+      const chromiumEntry = '[Desktop Entry]\nName=Chromium\nExec=/usr/bin/chromium %U\n\n[Desktop Action new-window]\nExec=/usr/bin/chromium\n';
+      // launcher files (dir/name -> content) and xfconf items (property -> value) -> resulting files and xfconf-query sets
+      function run(files: Record<string, string>, items: Record<string, string> = {}) {
+        const dir = mkdtempSync(join(tmpdir(), 'oz-migrate-'));
+        try {
+          mkdirSync(join(dir, 'bin'));
+          writeFileSync(join(dir, 'chromium.desktop'), chromiumEntry);
+          for (const [f, content] of Object.entries(files)) {
+            mkdirSync(join(dir, 'home/.config/xfce4/panel', f, '..'), { recursive: true });
+            writeFileSync(join(dir, 'home/.config/xfce4/panel', f), content);
+          }
+          // xfconf-query, with the channel's properties as files (path with / as _).
+          mkdirSync(join(dir, 'xfconf'));
+          for (const [prop, v] of Object.entries(items)) writeFileSync(join(dir, 'xfconf', prop.replaceAll('/', '_')), v);
+          writeFileSync(join(dir, 'bin/xfconf-query'), `#!/bin/sh
+d=${dir}/xfconf
+case "$*" in
+  "-c xfce4-panel -l") ls "$d" | tr _ /; exit 0 ;;
+  *" -s "*) echo "$*" >> ${dir}/sets; printf %s "$8" > "$d/$(echo "$4" | tr / _)"; exit 0 ;;
+esac
+f="$d/$(echo "$4" | tr / _)"
+[ -f "$f" ] || exit 1
+printf 'Value is an array with 1 items:\\n\\n%s\\n' "$(cat "$f")"
+`, { mode: 0o755 });
+          const script = read('bin/ozwell-computer-migrate-browser.in').replaceAll('/usr/share/applications/chromium.desktop', join(dir, 'chromium.desktop'));
+          writeFileSync(join(dir, 'migrate'), script);
+          const env = { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: join(dir, 'home') };
+          for (let i = 0; i < 2; i++) expect(spawnSync('sh', [join(dir, 'migrate')], { env }).status).toBe(0);
+          const out: Record<string, string> = {};
+          for (const f of Object.keys(files)) out[f] = readFileSync(join(dir, 'home/.config/xfce4/panel', f), 'utf8');
+          let sets: string[] = [];
+          try { sets = readFileSync(join(dir, 'sets'), 'utf8').trim().split('\n'); } catch { /* none */ }
+          return { files: out, sets };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+
+      it('replaces the panel\'s copy of the stock Firefox ESR launcher with Chromium\'s, under the same name', () => {
+        const r = run({ 'launcher-11/17948588922.desktop': stock, 'launcher-10/1.desktop': '[Desktop Entry]\nName=Terminal\nExec=xfce4-terminal\n' });
+        expect(r.files['launcher-11/17948588922.desktop']).toBe(chromiumEntry + '\n');
+        expect(r.files['launcher-10/1.desktop']).toContain('Exec=xfce4-terminal');
+      });
+
+      it('leaves an edited Firefox launcher alone', () => {
+        const edited = stock.replace('%u', 'https://intranet.example/ %u');
+        expect(run({ 'launcher-11/2.desktop': edited }).files['launcher-11/2.desktop']).toBe(edited);
+        const renamed = stock.replace('Name=Firefox ESR', 'Name=Intranet');
+        expect(run({ 'launcher-11/2.desktop': renamed }).files['launcher-11/2.desktop']).toBe(renamed);
+      });
+
+      it('points a launcher that still names firefox-esr.desktop at chromium.desktop, and nothing else', () => {
+        const r = run({}, { '/plugins/plugin-11/items': 'firefox-esr.desktop', '/plugins/plugin-10/items': '/usr/share/applications/xfce4-terminal.desktop' });
+        // Once: the second run finds it done.
+        expect(r.sets).toEqual(['-c xfce4-panel -p /plugins/plugin-11/items -t string -s chromium.desktop --force-array']);
+      });
+    });
   });
 
   // The package, not the image: in-app upgrades (apt or git) must bring the cookie API along.
