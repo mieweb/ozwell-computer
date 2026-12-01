@@ -459,9 +459,22 @@ The package also configures Chromium for an unattended desktop:
 
 Both are replaced on upgrade; put your own settings in other files in those directories.
 
-Earlier versions drove Firefox ESR. After an upgrade from one, a Firefox that is still
-running can keep its old extension connected until it closes; the server ignores it, so
-calls only ever go to Chromium. Before each server start,
+Earlier versions drove Firefox ESR. On the first start after an upgrade from one, the
+server moves the desktop user's Firefox session to Chromium (`src/browser/firefox-import.ts`,
+turned on by `OZWELL_COMPUTER_FIREFOX_IMPORT=1` in the packaged service):
+- It closes a running Firefox: through its window when it has one, which is a normal quit
+  that saves the session, otherwise with SIGTERM.
+- It reads the open tabs and session cookies from Firefox's session store, and the other
+  cookies from `cookies.sqlite`.
+- It starts Chromium, sets the cookies through the extension, and opens the tabs, so
+  signed-in sites usually stay signed in. A site that ties its session to the browser
+  may ask to sign in again.
+- It records what it did (counts only) in `~/.config/ozwell-computer/firefox-import.json`
+  and never runs again, also when there was no Firefox profile.
+
+A Firefox that is still running (e.g. the import couldn't close it) can keep its old
+extension connected until it closes; the server ignores it, so calls only ever go to
+Chromium. Before each server start,
 `bin/ozwell-computer-migrate-browser` moves a dock launcher that still opens the stock
 Firefox ESR to Chromium, and the package does the same for a kept copy of
 `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`; launchers someone edited
