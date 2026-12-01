@@ -28,7 +28,7 @@ describe('browser bridge protocol', () => {
     expect(() => new FrameReader().push(h)).toThrow(/exceeds/);
   });
 
-  it('the socket lives in the session runtime directory, shared with Firefox', () => {
+  it('the socket lives in the session runtime directory, shared with Chromium', () => {
     expect(browserSocketPath({ XDG_RUNTIME_DIR: '/run/user/1000' }, 1000)).toBe('/run/user/1000/ozwell-computer/browser.sock');
     expect(browserSocketPath({}, 1001)).toBe('/run/user/1001/ozwell-computer/browser.sock');
   });
@@ -100,8 +100,8 @@ interface WebExtCookie {
   sameSite: string; session: boolean; expirationDate?: number; storeId: string;
 }
 
-/** A stand-in for the native host plus extension, with a cookie store that behaves like Firefox's. */
-class FakeFirefox {
+/** A stand-in for the native host plus extension, with a cookie store that behaves like Chromium's. */
+class FakeChromium {
   readonly calls: { method: string; params: any }[] = [];
   readonly jar = new Map<string, WebExtCookie>();
   fail: string | null = null;
@@ -133,7 +133,7 @@ class FakeFirefox {
       s.write(Buffer.concat([Buffer.from([3, 0, 0, 0]), Buffer.from('{{{')]));
     }
     if (this.stale && method !== 'browser.info') s.write(frame({ id: id.replace(/^[^.]*/, 'old-server'), result: [{ name: 'stale' }] }));
-    if (method === 'browser.info') return s.write(frame({ id, result: { name: 'Firefox', version: '153.0', profile: this.profile } }));
+    if (method === 'browser.info') return s.write(frame({ id, result: { name: 'Chromium', version: '156.0.8078.114', profile: this.profile } }));
     if (this.silent) return;
     if (this.fail) return s.write(frame({ id, error: this.fail }));
     s.write(frame({ id, result: this.handle(method, params) }));
@@ -156,7 +156,7 @@ class FakeFirefox {
       if (p.expirationDate !== undefined && p.expirationDate < Date.now() / 1000) { this.jar.delete(key); return null; }
       const c: WebExtCookie = {
         name: p.name, value: p.value, domain, hostOnly: p.domain === undefined, path: p.path, secure: p.secure, httpOnly: p.httpOnly ?? false,
-        sameSite: p.sameSite ?? 'unspecified', session: p.expirationDate === undefined, storeId: 'firefox-default',
+        sameSite: p.sameSite ?? 'unspecified', session: p.expirationDate === undefined, storeId: '0',
         ...(p.expirationDate !== undefined ? { expirationDate: p.expirationDate } : {}),
       };
       this.jar.set(key, c);
@@ -170,7 +170,7 @@ describe('browser cookie API', () => {
   let dir: string;
   let bridge: BrowserBridge;
   let app: FastifyInstance;
-  let ff: FakeFirefox;
+  let cr: FakeChromium;
   let running = false;
 
   beforeAll(async () => {
@@ -180,7 +180,7 @@ describe('browser cookie API', () => {
     ({ app } = await makeApp({}, 'secret-token', null, bridge));
   });
   afterEach(async () => {
-    ff?.disconnect();
+    cr?.disconnect();
     running = false;
     for (let i = 0; i < 50 && bridge.info(); i++) await new Promise((r) => setTimeout(r, 10));
   });
@@ -193,10 +193,10 @@ describe('browser cookie API', () => {
   const req = (method: 'GET' | 'PUT' | 'DELETE', url: string, payload?: object) =>
     app.inject({ method, url, headers: auth, ...(payload ? { payload } : {}) });
   const connected = async () => {
-    ff = new FakeFirefox();
-    await ff.connect(bridge.path);
+    cr = new FakeChromium();
+    await cr.connect(bridge.path);
     for (let i = 0; i < 50 && !bridge.info(); i++) await new Promise((r) => setTimeout(r, 10));
-    expect(bridge.info()).toEqual({ name: 'Firefox', version: '153.0', profile: 'profile-a' });
+    expect(bridge.info()).toEqual({ name: 'Chromium', version: '156.0.8078.114', profile: 'profile-a' });
   };
 
   it('the socket is private to the server\'s user', () => {
@@ -204,7 +204,7 @@ describe('browser cookie API', () => {
     expect(statSync(join(dir, 'run')).mode & 0o777).toBe(0o700);
   });
 
-  it('without Firefox, calls fail at once with target_unavailable and capabilities say why', async () => {
+  it('without Chromium, calls fail at once with target_unavailable and capabilities say why', async () => {
     const t0 = Date.now();
     const r = await req('GET', '/api/v1/browser/cookies');
     expect(Date.now() - t0).toBeLessThan(1000);
@@ -214,7 +214,7 @@ describe('browser cookie API', () => {
     expect(caps.features.browser).toMatchObject({ available: false, limitation: expect.stringContaining('not running') });
   });
 
-  it('while Firefox starts, a call waits for its extension to connect', async () => {
+  it('while Chromium starts, a call waits for its extension to connect', async () => {
     running = true;
     const pending = req('GET', '/api/v1/browser/cookies');
     await new Promise((r) => setTimeout(r, 200));
@@ -237,7 +237,7 @@ describe('browser cookie API', () => {
         expect(Date.now() - t0).toBeLessThan(1000);
       } finally {
         bridge['opts'].browserRunning = slow;
-        ff.disconnect();
+        cr.disconnect();
         for (let i = 0; i < 50 && bridge.info(); i++) await new Promise((res) => setTimeout(res, 10));
       }
     }
@@ -245,14 +245,14 @@ describe('browser cookie API', () => {
 
   it('ignores replies to a previous server\'s requests, which a surviving host may still deliver', async () => {
     await connected();
-    ff.stale = true;
+    cr.stale = true;
     const r = await req('GET', '/api/v1/browser/cookies?domain=nothing.example');
     expect(r.json()).toEqual({ cookies: [] });
   });
 
-  it('refuses to pick between Firefox profiles, but not between connections of one', async () => {
+  it('refuses to pick between Chromium profiles, but not between connections of one', async () => {
     await connected();
-    const other = new FakeFirefox('profile-b');
+    const other = new FakeChromium('profile-b');
     await other.connect(bridge.path);
     const both = async () => { for (let i = 0; i < 50 && !bridge.ambiguous(); i++) await new Promise((r) => setTimeout(r, 10)); };
     try {
@@ -260,16 +260,16 @@ describe('browser cookie API', () => {
       const r = await req('GET', '/api/v1/browser/cookies');
       expect(r.statusCode).toBe(404);
       expect(r.json().error.message).toMatch(/more than one profile/);
-      expect((await req('GET', '/api/v1/capabilities')).json().features.browser).toEqual({ available: false, limitation: 'Firefox is running with more than one profile' });
+      expect((await req('GET', '/api/v1/capabilities')).json().features.browser).toEqual({ available: false, limitation: 'Chromium is running with more than one profile' });
       expect(other.calls.map((c) => c.method)).toEqual(['browser.info']);
-      expect(ff.calls.map((c) => c.method)).toEqual(['browser.info']);
+      expect(cr.calls.map((c) => c.method)).toEqual(['browser.info']);
     } finally {
       other.disconnect();
     }
     for (let i = 0; i < 50 && bridge.ambiguous(); i++) await new Promise((r) => setTimeout(r, 10));
     expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(200);
     // A second connection from the same profile (its host reconnecting) is just the newer one.
-    const again = new FakeFirefox('profile-a');
+    const again = new FakeChromium('profile-a');
     await again.connect(bridge.path);
     for (let i = 0; i < 50 && bridge['ready'].length < 2; i++) await new Promise((r) => setTimeout(r, 10));
     expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(200);
@@ -279,16 +279,16 @@ describe('browser cookie API', () => {
 
   it('survives replies that are not one (null, other JSON, not JSON)', async () => {
     await connected();
-    ff.junk = true;
+    cr.junk = true;
     // The first well-formed reply with the request's id answers it: here, an error.
     const r = await req('GET', '/api/v1/browser/cookies');
     expect(r.statusCode).toBe(400);
-    expect(r.json().error.message).toBe('Firefox: {"toString":null}');
-    ff.junk = false;
+    expect(r.json().error.message).toBe('Chromium: {"toString":null}');
+    cr.junk = false;
     expect((await req('GET', '/api/v1/browser/cookies')).statusCode).toBe(200);
   });
 
-  it('uses hosts in the form Firefox stores them (127.1 is 127.0.0.1)', async () => {
+  it('uses hosts in the form Chromium stores them (127.1 is 127.0.0.1)', async () => {
     await connected();
     const set = (await req('PUT', '/api/v1/browser/cookies', { name: 'ip', value: 'x', domain: '127.1' })).json();
     expect(set).toMatchObject({ domain: '127.0.0.1', host_only: true });
@@ -311,23 +311,23 @@ describe('browser cookie API', () => {
     const dom = await req('PUT', '/api/v1/browser/cookies', { name: 'sid', value: 'd', domain: '.Example.com', secure: true, http_only: true, same_site: 'none', expires: 4e9 });
     expect(dom.statusCode).toBe(200);
     expect(dom.json()).toEqual({ name: 'sid', value: 'd', domain: '.example.com', host_only: false, path: '/', secure: true, http_only: true, same_site: 'none', expires: 4e9 });
-    expect(ff.calls.find((c) => c.method === 'cookies.set')?.params).toEqual({
+    expect(cr.calls.find((c) => c.method === 'cookies.set')?.params).toEqual({
       url: 'https://example.com/', name: 'sid', value: 'd', path: '/', secure: true, domain: '.example.com', httpOnly: true, sameSite: 'no_restriction', expirationDate: 4e9,
     });
     const host = await req('PUT', '/api/v1/browser/cookies', { name: 'sid', value: 'h', domain: 'example.com', path: '/app' });
     expect(host.json()).toEqual({ name: 'sid', value: 'h', domain: 'example.com', host_only: true, path: '/app', secure: false, http_only: false, same_site: 'unspecified', expires: null });
-    expect(ff.calls.filter((c) => c.method === 'cookies.set').at(-1)?.params).toEqual({ url: 'http://example.com/app', name: 'sid', value: 'h', path: '/app', secure: false, httpOnly: false });
+    expect(cr.calls.filter((c) => c.method === 'cookies.set').at(-1)?.params).toEqual({ url: 'http://example.com/app', name: 'sid', value: 'h', path: '/app', secure: false, httpOnly: false });
 
     // A cookie as listed can be set again as is.
     const again = await req('PUT', '/api/v1/browser/cookies', { ...host.json(), value: 'h2' });
     expect(again.json()).toEqual({ ...host.json(), value: 'h2' });
-    expect(ff.calls.filter((c) => c.method === 'cookies.set').at(-1)?.params).toEqual({ url: 'http://example.com/app', name: 'sid', value: 'h2', path: '/app', secure: false, httpOnly: false });
+    expect(cr.calls.filter((c) => c.method === 'cookies.set').at(-1)?.params).toEqual({ url: 'http://example.com/app', name: 'sid', value: 'h2', path: '/app', secure: false, httpOnly: false });
 
     const all = (await req('GET', '/api/v1/browser/cookies?domain=.example.com')).json().cookies;
     expect(all.map((c: any) => `${c.domain}${c.path}=${c.value}`)).toEqual(['.example.com/=d', 'example.com/app=h2']);
-    expect(ff.calls.at(-1)).toEqual({ method: 'cookies.getAll', params: { domain: 'example.com' } });
+    expect(cr.calls.at(-1)).toEqual({ method: 'cookies.getAll', params: { domain: 'example.com' } });
     await req('GET', '/api/v1/browser/cookies?name=sid&url=https://example.com/');
-    expect(ff.calls.at(-1)?.params).toEqual({ name: 'sid', url: 'https://example.com/' });
+    expect(cr.calls.at(-1)?.params).toEqual({ name: 'sid', url: 'https://example.com/' });
   });
 
   it('deletes by exact domain, on every path or one', async () => {
@@ -356,29 +356,29 @@ describe('browser cookie API', () => {
     [{ name: 'a', value: 'b;c', domain: 'example.com' }, /value must not/],
     [{ name: 'a', value: 'b', domain: 'example.com', same_site: 'none' }, /requires secure/],
     [{ name: 'a', value: 'b', domain: '.example.com', host_only: true }, /host_only disagrees/],
-  ])('rejects %j before calling Firefox', async (body, message) => {
+  ])('rejects %j before calling Chromium', async (body, message) => {
     await connected();
     const r = await req('PUT', '/api/v1/browser/cookies', body);
     expect(r.statusCode).toBe(400);
     expect(r.json().error.message).toMatch(message);
-    expect(ff.calls.map((c) => c.method)).toEqual(['browser.info']);
+    expect(cr.calls.map((c) => c.method)).toEqual(['browser.info']);
   });
 
-  it('reports Firefox\'s errors as invalid_request', async () => {
+  it('reports Chromium\'s errors as invalid_request', async () => {
     await connected();
-    ff.fail = 'Permission denied to set cookie';
+    cr.fail = 'Permission denied to set cookie';
     const r = await req('PUT', '/api/v1/browser/cookies', { name: 'a', value: 'b', domain: 'example.com' });
     expect(r.statusCode).toBe(400);
-    expect(r.json().error).toEqual({ reason: 'invalid_request', message: 'Firefox: Permission denied to set cookie' });
+    expect(r.json().error).toEqual({ reason: 'invalid_request', message: 'Chromium: Permission denied to set cookie' });
   });
 
-  it('fails calls that Firefox does not answer, or drops', async () => {
+  it('fails calls that Chromium does not answer, or drops', async () => {
     await connected();
-    ff.silent = true;
+    cr.silent = true;
     expect((await req('GET', '/api/v1/browser/cookies')).json().error.message).toMatch(/did not answer/);
     const pending = req('GET', '/api/v1/browser/cookies');
     await new Promise((r) => setTimeout(r, 50));
-    ff.disconnect();
+    cr.disconnect();
     expect((await pending).json().error).toMatchObject({ reason: 'target_unavailable', message: expect.stringMatching(/disconnected/) });
   });
 });

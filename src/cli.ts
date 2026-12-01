@@ -169,7 +169,7 @@ async function main() {
   const a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, desktop);
   const updater = offline ? null
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
-  // Firefox's extension connects here for the cookie API (exec-gated, like file access).
+  // Chromium's extension connects here for the cookie API (exec-gated, like file access).
   const browser = offline || !config.exec ? null : new BrowserBridge(browserSocketPath(), log);
   const app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
 

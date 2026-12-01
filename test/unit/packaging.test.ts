@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -241,7 +242,7 @@ describe('desktop session', () => {
     expect(server).toMatch(/^Requires=ozwell-computer-desktop\.service$/m);
     expect(server).toMatch(/^After=ozwell-computer-desktop\.service /m);
     expect(server).toMatch(/^KillMode=process$/m);
-    // Apps it launches (Firefox: hundreds of threads) share its task limit.
+    // Apps it launches (a browser: hundreds of threads) share its task limit.
     expect(server).toMatch(/^TasksMax=infinity$/m);
     expect(desktop).not.toMatch(/^(After|Wants|Requires|BindsTo|PartOf|Upholds)=.*ozwell-computer\.service/m);
     // After= waits for the PAM session (and so the user's bus), not just the fork.
@@ -292,26 +293,45 @@ describe('desktop session', () => {
     expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toMatch(/<property name="dark-mode" type="bool" value="false"\/>/);
   });
 
-  it('Firefox restores the previous session', () => {
-    expect(JSON.parse(read('docker/firefox/policies.json')).policies.Homepage.StartPage).toBe('previous-session');
+  it('Chromium reopens the previous session, without first-run pages or keyring prompts', () => {
+    expect(JSON.parse(read('docker/chromium/policies.json')).RestoreOnStartup).toBe(1);
+    expect(read('Dockerfile')).toContain('COPY docker/chromium/policies.json /etc/chromium/policies/managed/ozwell-computer.json\n');
+    // /usr/bin/chromium sources every file in /etc/chromium.d.
+    expect(read('Dockerfile')).toContain('COPY docker/chromium/flags /etc/chromium.d/ozwell-computer\n');
+    expect(read('docker/chromium/flags')).toMatch(/^export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"$/m);
+  });
+
+  it('Chromium is the browser: a package dependency, in the dock, and exposing AT-SPI', () => {
+    expect(read('.fpm')).toMatch(/^--depends chromium$/m);
+    expect(read('.fpm')).not.toMatch(/firefox/);
+    expect(read('Dockerfile')).not.toMatch(/firefox/i);
+    expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toContain('<value type="string" value="chromium.desktop"/>');
+    // Chromium turns its AT-SPI support on for ACCESSIBILITY_ENABLED=1 (GNOME_ACCESSIBILITY is GTK's).
+    for (const u of ['ozwell-computer', 'ozwell-computer-desktop']) {
+      expect(read(`contrib/systemd/${u}.service`)).toMatch(/^Environment=.*\bACCESSIBILITY_ENABLED=1\b/m);
+    }
   });
 
   // The package, not the image: in-app upgrades (apt or git) must bring the cookie API along.
-  it('the package installs the cookie extension, its native messaging host, and the pref that starts it', () => {
+  it('the package installs the cookie extension and its native messaging host', () => {
     const mk = read('Makefile');
-    const manifest = JSON.parse(read('contrib/firefox/extension/manifest.json'));
-    const host = JSON.parse(read('contrib/firefox/native-messaging-host.json'));
-    const id = manifest.browser_specific_settings.gecko.id;
-    // Debian's Firefox loads (unsigned) extensions from the system scope, by id.
-    expect(mk).toContain(`/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/${id}`);
-    expect(manifest.permissions).toEqual(expect.arrayContaining(['cookies', 'nativeMessaging', 'storage', '<all_urls>']));
-    expect(host.allowed_extensions).toEqual([id]);
-    expect(read('contrib/firefox/extension/background.js')).toContain(`connectNative('${host.name}')`);
+    const manifest = JSON.parse(read('contrib/chromium/extension/manifest.json'));
+    const host = JSON.parse(read('contrib/chromium/native-messaging-host.json'));
+    // The extension's id is fixed by its public key: the first 128 bits of its SHA-256, as a-p.
+    const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
+      .map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.permissions).toEqual(expect.arrayContaining(['cookies', 'nativeMessaging', 'storage', 'alarms']));
+    expect(manifest.host_permissions).toEqual(['<all_urls>']);
+    expect(host.allowed_origins).toEqual([`chrome-extension://${id}/`]);
+    expect(read('contrib/chromium/extension/background.js')).toContain(`connectNative('${host.name}')`);
     expect(host.path).toBe('@PREFIX@/bin/ozwell-computer-browser-host');
-    expect(mk).toContain(`> $(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/${host.name}.json`);
+    // Debian's /usr/bin/chromium loads every extension in /usr/share/chromium/extensions.
+    expect(mk).toMatch(/^CR_EXT\s+:= \$\(DESTDIR\)\/usr\/share\/chromium\/extensions\/ozwell-computer$/m);
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/extension/* $(CR_EXT)/');
+    expect(mk).toContain(`> $(DESTDIR)/etc/chromium/native-messaging-hosts/${host.name}.json`);
     expect(read('bin/ozwell-computer-browser-host.in')).toContain('@PREFIX@/dist/browser/native-host.js');
-    // Without it, an extension installed after the profile was created starts one Firefox restart late.
-    expect(read('contrib/firefox/prefs.js')).toMatch(/^pref\("extensions\.startupScanScopes", 8\);$/m);
-    expect(mk).toContain('contrib/firefox/prefs.js $(DESTDIR)/etc/firefox-esr/ozwell-computer.js');
+    // A git install that used to drive Firefox drops its extension, host and pref.
+    expect(mk).toContain('$(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json $(DESTDIR)/etc/firefox-esr/ozwell-computer.js');
   });
 });
