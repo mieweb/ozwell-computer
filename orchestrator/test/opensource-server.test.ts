@@ -140,6 +140,7 @@ describe('opensource-server provider', () => {
     expect(raw._put.restart).toBe(true);
     expect(raw.environmentVars).toMatchObject({ OZWELL_ORCHESTRATOR_OWNER: 'u-6', OZWELL_ORCHESTRATOR_START_REQUESTED: expect.any(String) });
     expect(raw.environmentVars.OZWELL_COMPUTER_TOKEN).toMatch(/\S/);
+    expect(raw.environmentVars.OZWELL_COMPUTER_PORT).toBe('8080');
     await expect(p.start('ozc-doesnotexi')).rejects.toThrow(/not found/);
   });
 

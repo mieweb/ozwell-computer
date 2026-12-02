@@ -59,13 +59,15 @@ test:
 install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	$(INSTALL) -d $(DESTAPP) $(DESTAPP)/bin
 	cp -a dist package.json package-lock.json node_modules $(DESTAPP)/
-	chmod 0755 $(DESTAPP)/dist/cli.js
+	chmod 0755 $(DESTAPP)/dist/cli.js $(DESTAPP)/dist/neb/cli.js
 	# Runtime dependencies only, and the release version (the installed app has no git checkout).
 	cd $(DESTAPP) && npm prune --omit=dev --no-audit --no-fund >/dev/null \
 		&& npm pkg set version="$$(cd "$(CURDIR)" && ./package-version node)"
 	$(INSTALL) -m 0755 $(BIN) $(DESTAPP)/bin/
 	$(INSTALL) -d $(DESTDIR)/usr/bin
 	ln -sf $(PREFIX)/dist/cli.js $(DESTDIR)/usr/bin/ozwell-computer
+	# Neb is a separate, explicitly configured physical-device agent, not a VM daemon alias.
+	for name in neb nebuchadnezzar; do ln -sf $(PREFIX)/dist/neb/cli.js $(DESTDIR)/usr/bin/$$name; done
 	$(INSTALL) -d $(UNIT_DIR)
 	for u in $(UNITS); do \
 		sed 's|@PREFIX@|$(PREFIX)|g' contrib/systemd/$$u > $(UNIT_DIR)/$$u && chmod 0644 $(UNIT_DIR)/$$u || exit 1; \

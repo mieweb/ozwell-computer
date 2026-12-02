@@ -14,7 +14,7 @@ import type { Logger } from 'pino';
 import type { Config } from './config.js';
 import { registerAuth, redactUrl } from './auth/plugin.js';
 import { ApiError, toApiError } from './errors.js';
-import type { Desktop } from './desktop.js';
+import type { DesktopBackend, AccessibilityBackend } from './backend.js';
 import coreRoutes from './routes/core.js';
 import windowRoutes from './routes/windows.js';
 import execRoutes from './routes/exec.js';
@@ -23,26 +23,30 @@ import browserRoutes from './routes/browser.js';
 import webRoutes, { webBuild } from './web/routes.js';
 import vncRoutes from './vnc/routes.js';
 import mcpRoutes from './mcp/server.js';
-import type { A11y } from './a11y/atspi.js';
 import type { BrowserBridge } from './browser/bridge.js';
 import type { Updater } from './update.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
+import { desktopRoute, requireDesktop } from './device/session-info.js';
+import type { EmergencyCircuit } from './neb/emergency.js';
+import { assetRoute, requireAsset } from './neb/assets.js';
 
 const require = createRequire(import.meta.url);
 export const VERSION: string = require('../package.json').version;
 
 export interface AppContext {
   config: Config;
-  desktop: Desktop;
+  desktop: DesktopBackend;
   token: string | null;
   version: string;
-  a11y: A11y | null;
+  a11y: AccessibilityBackend | null;
   ptyAvailable: boolean;
   updater: Updater | null;
   /** The link to Firefox's ozwell-computer extension (cookies), or null when not running. */
   browser: BrowserBridge | null;
   log: Logger;
+  /** Local emergency latch, shared by HTTP and the outbound connector. */
+  emergency?: EmergencyCircuit;
 }
 
 const show = (v: unknown) => (v === undefined ? 'nothing' : JSON.stringify(v).slice(0, 80));
@@ -119,7 +123,7 @@ export function traceRequests(app: FastifyInstance) {
 export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   setCpus(ctx.config.cpus);
   setVersion(ctx.version);
-  tracer.setResource({ 'service.version': ctx.version });
+  tracer.setResource({ 'service.version': ctx.version, 'service.name': ctx.config.service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer' });
   const app: FastifyInstance = Fastify({
     loggerInstance: ctx.log as any,
     // Requests from the orchestrator carry its trace context: put the ids on every log line.
@@ -147,7 +151,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwagger, {
     openapi: {
       openapi: '3.1.0',
-      info: { title: 'ozwell-computer', version: ctx.version, description: 'Control an X11 desktop over HTTP' },
+      info: { title: ctx.config.service === 'neb' ? 'Nebuchadnezzar' : 'ozwell-computer', version: ctx.version, description: ctx.config.service === 'neb' ? 'Owner-selected assets on an actual device' : 'X11 virtual desktop over HTTP' },
       components: {
         securitySchemes: {
           bearer: { type: 'http', scheme: 'bearer' },
@@ -161,7 +165,22 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   });
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
+  app.addHook('onRequest', async () => { ctx.emergency?.assertSafe(); });
   registerAuth(app, { token: ctx.token });
+  app.addHook('onRequest', async (req) => {
+    if (ctx.config.service !== 'neb') return;
+    const path = req.routeOptions?.url ?? req.url.split('?')[0]!;
+    const asset = assetRoute(path);
+    if (asset) { requireAsset(ctx.config, asset); return; }
+    // Neb exposes device control metadata plus explicitly shared surfaces. VM
+    // journal/trace/cookie/update/event APIs do not implicitly become device assets.
+    if (path === '/health' || path === '/mcp' || path === '/api/v1/session' || path === '/api/v1/capabilities' || path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/static/') || path.startsWith('/novnc/') || path.startsWith('/api/docs')) return;
+    if (path.startsWith('/api/') || path.startsWith('/files/')) throw new ApiError('permission_denied', 'This API is not an owner-shared Neb asset');
+  });
+  app.addHook('preHandler', async (req) => {
+    if (desktopRoute(req.url.split('?')[0]) && (ctx.desktop.sessionStatus || (ctx.desktop.kind === 'x11' && ctx.desktop.status().display.connected)))
+      await requireDesktop(ctx);
+  });
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
   await app.register(fastifyStatic, { root: novncDir, prefix: '/novnc/', decorateReply: false, index: false });

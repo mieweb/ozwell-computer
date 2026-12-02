@@ -67,7 +67,7 @@ dashboards; prefer the Tempo one for traces. Dashboards: Fleet, Instance drill-d
   Example: `service.name:="ozwell-computer-orchestrator" severity_text:~"warn|error" | fields _time, _msg, component, err, instance, trace_id`.
 - Computers: their journal, `OZWELL_INSTANCE_ID:="<id>"`, also tagged `OZWELL_USER`
   (email), `OZWELL_PROVIDER` and `_SYSTEMD_UNIT` (the server is
-  `ozwell-computer.service`; updates `ozwell-computer-upgrade.service`). `PRIORITY` is
+  `ozwell-computer.service`; updates remain `ozwell-computer-upgrade.service`). `PRIORITY` is
   syslog (0–7) and `level` its name. The server's lines are pino JSON in `_msg`, with
   `trace_id` inside the JSON: search for it as a word,
   `OZWELL_INSTANCE_ID:="<id>" "<trace_id>"`.
@@ -99,6 +99,11 @@ dashboards; prefer the Tempo one for traces. Dashboards: Fleet, Instance drill-d
   `span.exec.state`, `span.process.exit.code`, `span.exec.timed_out`; no command line),
   `a11y.tree` / `.find` / `.act`. A background command's `exec` span lasts until the
   command ends, after its tool call returned.
+- Neb is a separate actual-device agent: its service/trace identity is
+  `nebuchadnezzar`, rather than an alias for `ozwell-computer`. The managed-computer
+  instance queries do not imply that enrolled-device telemetry is collected.
+  Scope Neb queries to its actual available telemetry. Orchestrator/admin service
+  names and `ozwell_*` metrics retain their existing meanings.
 - `get_tempo_trace` with a `trace_id` from a log line or a search result shows the whole
   call, orchestrator and computer.
 - `list_tempo_attribute_names`: call it **without** `scope` (with one, VictoriaTraces

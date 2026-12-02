@@ -38,10 +38,14 @@ describe('MCP tools', () => {
   it('exposes the full tool set', async () => {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      'activate_window', 'click', 'command_output', 'delete_cookie', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies',
+      'activate_window', 'click', 'command_output', 'delete_cookie', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies', 'get_session',
       'get_ui_tree', 'hotkey', 'launch_app', 'list_windows', 'move', 'press_key', 'read_file', 'run_command', 'screenshot', 'scroll',
       'set_clipboard', 'set_cookie', 'type_text', 'ui_action', 'update_computer', 'write_file',
     ]);
+  });
+
+  it('get_session identifies the daemon account and independent desktop/shell state', async () => {
+    expect(await tool('get_session')).toMatchObject({ backend: 'x11', state: 'available', shell_available: true, user: { name: 'desktop' } });
   });
 
   it('update_computer installs an announced update, or says why it cannot', async () => {

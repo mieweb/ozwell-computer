@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "erasableSyntaxOnly": false
+  },
+  "include": ["test/device-connector.integration.test.ts", "../src/types/modules.d.ts"],
+  "exclude": []
+}

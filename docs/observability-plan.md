@@ -34,7 +34,7 @@ The "Later" items are not.
 | Operation timeout | 10 minutes, configurable. |
 | Instance logs | Pulled through a new `/api/v1/logs/entries`, a gatewayd-compatible subset implemented with `journalctl` (not the gatewayd package, not `sd-journal`). Journal Export Format forwarded to VictoriaLogs `/insert/journald/upload`. Polling only. Older instances without the route are skipped and re-checked. |
 | Journal access | `ozwell-computer.service` gets `SupplementaryGroups=systemd-journal`, in the image and the `.deb` alike. The `desktop` user's processes (agent commands, the terminal) can read the whole journal as a result, including on bare metal: accepted. |
-| Log units | All journald units are collected. Dashboards filter to `ozwell-computer.service` by default. |
+| Log units | All journald units are collected. Managed-computer dashboards default to `ozwell-computer.service`. Neb is a separate actual-device agent; its optional `nebuchadnezzar.service` filter applies only when that journal is present in collected data. |
 | Cursor on restart | Resume from "now". A small gap is acceptable. |
 | Drain before destroy | No. |
 | Logs as an MCP tool | No. |
@@ -52,7 +52,7 @@ The "Later" items are not.
 | Grafana auth | Local admin only, with credentials set in compose. Dashboards are committed to the repo and read-only in the UI. |
 | Grafana access | Grafana publishes its own dedicated port (`GRAFANA_PORT`, default 3000). The existing external reverse proxy handles routing and TLS. The orchestrator does not proxy Grafana. |
 | Alerting | Grafana Alerting only (no vmalert, no Alertmanager), declarative: rules, contact point, notification policy and templates in `orchestrator/deploy/grafana/provisioning/alerting/`, read at Grafana startup. Email only for now, SMTP from `.env` (`GF_SMTP_*`), recipients `ALERT_EMAIL_TO`. Notifications only: no paging. Grouped by `alertname` and `provider`. Every rule has `severity` (`critical`/`warning`) for routing later. Per-computer rules are gated on `up{job="orchestrator"}` instead of inhibition, and keep their state while it is down. What each alert means: `docs/alerts.md`. Alerts carry `instance_id`, never owner emails or tool arguments; emails link to the Instance drill-down. |
-| Replicas | One orchestrator replica, two briefly during an update: `docker rollout orchestrator` (docker-rollout plugin) starts the new one, then the old one drains. Caddy (`proxy`) owns port 8090 and retries refused connections on the other replica. Computer logs may be pulled twice for the few seconds of overlap. |
+| Replicas | One orchestrator replica, two briefly during an update: `docker rollout orchestrator` (docker-rollout plugin) starts the new one, then the old one drains. Caddy (`proxy`) publishes `127.0.0.1:8080` for the external reverse proxy and retries refused connections on the other replica. Computer logs may be pulled twice for the few seconds of overlap. |
 | Retention | Metrics 30 days, logs 14 days, traces 7 days. |
 | LLM access (RCA) | One MCP server, `grafana/mcp-grafana` (pinned), as `grafana-mcp` in `orchestrator/compose.yml`, over Streamable HTTP. Not the VictoriaMetrics/Logs/Traces MCP servers, and the backends are unchanged. Metrics through the VictoriaMetrics datasource, logs through VictoriaLogs (mcp-grafana's Loki tools speak LogsQL to it), traces through a Tempo datasource on VictoriaTraces' Tempo API (its trace tools are Tempo-only). See "LLM access for root-cause analysis" below. |
 | LLM access: credentials | One shared Grafana Viewer service account (`mcp`), with a token minted on every `docker compose up` by the one-shot `grafana-mcp-token` and older tokens revoked; nothing set by hand. Callers authenticate to grafana-mcp with a separate token, `MCP_GRAFANA_SERVER_TOKEN` from `.env`. No per-person attribution for now. |
@@ -77,7 +77,7 @@ The "Later" items are not.
 ```
 ┌───────────────────────────── orchestrator host (compose) ─────────────────────────────┐
 │ orchestrator                                                                          │
-│  public :8090   POST /mcp, GET /health                                                │
+│  HTTPS edge :443 ──► Caddy :8080 ──► orchestrator :8080 (POST /mcp, GET /health)      │
 │  internal :8091 GET /metrics, /sd, /instances/:id/metrics                             │
 │  OTel SDK ──OTLP traces──► VictoriaTraces                                             │
 │           ──OTLP logs────► VictoriaLogs                                               │
@@ -198,7 +198,7 @@ All scrape routes are served **only on the internal listener**.
     `?token=` URLs.
 - pino keeps writing to stdout. `@opentelemetry/instrumentation-pino` adds
   `trace_id`/`span_id` and sends records over OTLP to VictoriaLogs.
-- The admin CLI (`bin/admin`, see `orchestrator/README.md`) preloads the same
+- The admin CLI (`bin/admin`, see [Orchestrator admin CLI](orchestrator.md#admin-cli)) preloads the same
   `telemetry.ts`: its audit lines (`component: admin`, one per create, delete and update,
   with the operator) and its `admin <command>` / `provider.*` spans reach VictoriaLogs
   and VictoriaTraces when the OTLP endpoints are set, as the service
@@ -389,7 +389,7 @@ All scrape routes are served **only on the internal listener**.
   - **Fleet:** instance count by state, scrape `up`, instance memory and CPU, instance
     HTTP and MCP metrics.
   - **Instance drill-down:** variables for `instance_id`, `unit` and `calls`. The `unit`
-    variable defaults to `ozwell-computer.service`. Alert emails link here.
+    variable defaults to `ozwell-computer.service`. `nebuchadnezzar.service` is a separate device-agent option, not an alias for the VM service. Alert emails link here.
     - **Tool calls on this computer:** the orchestrator's `mcp.tools/call` spans for
       `$instance_id` in the time range: time, tool, duration, status, error type and
       arguments (the command, for `run_command`). Clicking the trace id opens the trace,
@@ -400,7 +400,7 @@ All scrape routes are served **only on the internal listener**.
       that started them returned early.
   - **Orchestrator logs.**
 - **Alerting:** provisioned from `orchestrator/deploy/grafana/provisioning/alerting/`
-  (see the Alerting decision and the orchestrator README, "Alerts"). Rule groups:
+  (see the Alerting decision and [Orchestrator alerts](orchestrator.md#alerts)). Rule groups:
   `orchestrator` (down, creates/starts failing, internal tool-call errors, provider API
   errors, service discovery, slow creates, log shipping, logged errors), `computers`
   (unreachable, cgroup pressure, low on memory) and `stack` (component down,
@@ -414,8 +414,7 @@ All scrape routes are served **only on the internal listener**.
 
 Issue #71. An MCP client (an LLM assistant) investigates incidents through one MCP server,
 [`grafana/mcp-grafana`](https://github.com/grafana/mcp-grafana), with Grafana's read-only
-view of all three signals. Setup and client configuration: `orchestrator/README.md`,
-"LLM access for root-cause analysis".
+view of all three signals. Setup and client configuration: [Orchestrator root-cause analysis](orchestrator.md#llm-access-for-root-cause-analysis).
 
 ```
 MCP client ──Bearer MCP_GRAFANA_SERVER_TOKEN──► grafana-mcp 127.0.0.1:8000

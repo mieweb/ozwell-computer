@@ -10,6 +10,8 @@ import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
 import type { Metrics } from './metrics.ts';
 import type { OpKind, Operation, OperationTracker } from './operations.ts';
 import type { ComputerCache } from './computer-cache.ts';
+import type { DeviceHub } from './device-hub.ts';
+import { callDeviceTool, deviceTools, isDeviceTool } from './device-tools.ts';
 
 const tracer = trace.getTracer('ozwell-computer-orchestrator');
 
@@ -105,6 +107,8 @@ export interface OrchestratorDeps {
   operations?: OperationTracker;
   /** Computers for desktop tool calls (computer-cache.ts); omitted means a lookup per call. */
   cache?: ComputerCache | null;
+  /** Opt-in registered-device pilot; independent from provisioned computer ownership. */
+  devices?: DeviceHub;
 }
 
 /** Is the computer up? (Re-reads it: providers may only learn URLs while it starts.) */
@@ -256,7 +260,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied, ...(deps.devices ? deviceTools : [])] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -283,6 +287,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   });
 
   const callTool = async (name: string, args: Record<string, unknown>): Promise<any> => {
+    if (deps.devices && isDeviceTool(name)) return callDeviceTool(deps.devices, user, name, args);
     // Full arguments by decision (docs/observability-plan.md), set_cookie's value included:
     // secrets are left to the anonymization layer, like PHI.
     deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args }, 'tool call');

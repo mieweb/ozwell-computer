@@ -223,6 +223,16 @@ describe('desktop session', () => {
   const desktop = unit('ozwell-computer-desktop');
   const server = unit('ozwell-computer');
 
+  it('keeps the virtual daemon and physical-device agent as separate commands', () => {
+    const mk = read('Makefile');
+    expect(mk).toContain('ln -sf $(PREFIX)/dist/cli.js $(DESTDIR)/usr/bin/ozwell-computer');
+    expect(mk).toContain('for name in neb nebuchadnezzar; do ln -sf $(PREFIX)/dist/neb/cli.js');
+    expect(server).not.toMatch(/^Alias=.*(?:neb|nebuchadnezzar)/m);
+    expect(read('compose.yml')).toMatch(/^name: ozwell-computer$/m);
+    expect(read('compose.yml')).toContain('${OZWELL_COMPUTER_HOST_PORT:-8080}:8080');
+    expect(read('Dockerfile')).toMatch(/^EXPOSE 8080$/m);
+  });
+
   it('one system unit runs Xvfb and the Xfce session through xinit and Xsession, in a PAM login session', () => {
     expect(desktop).toMatch(/^User=desktop$/m);
     expect(desktop).toMatch(/^PAMName=ozwell-computer$/m);

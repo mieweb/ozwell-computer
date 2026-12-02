@@ -376,6 +376,7 @@ describe('providers', () => {
     await docker.close();
     expect(created[0].Env).toContain('OZWELL_COMPUTER_FRAME_ANCESTORS=https://app.ozwell.ai');
     expect(created[0].Env).toContain(`OZWELL_COMPUTER_TOKEN=${c.token}`);
+    expect(created[0].Env).toContain('OZWELL_COMPUTER_PORT=8080');
   });
 });
 

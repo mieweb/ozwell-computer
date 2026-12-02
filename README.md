@@ -1,6 +1,18 @@
 # ozwell-computer
 
-One HTTP port that serves an X11 desktop to people and to agents:
+This repository ships two distinct runtimes in the same npm package:
+
+| Runtime | Purpose | Entry point | Default port |
+|---|---|---|---|
+| `ozwell-computer` | A virtual Linux/X11 desktop in a container or VM | `ozwell-computer` or `node dist/cli.js` | 8080 |
+| Nebuchadnezzar | An owner-configured agent on an actual device | `neb`, `nebuchadnezzar` or `node dist/neb/cli.js` | 2069 |
+
+The computer service retains its existing container, systemd service, command and
+`OZWELL_COMPUTER_*` configuration. Neb has its own entry point, `NEB_*` settings,
+local state and sharing policy. They reuse implementation and HTTP/MCP protocols;
+the commands are separate products, not aliases for each other.
+
+One HTTP port serves an X11 desktop to people and agents:
 
 - `/`: a noVNC viewer for humans, with presence cursors, local clipboard sharing and special keys
 - `/api/v1/*`: JSON API for screenshots, input, windows, clipboard, accessibility, processes, files and Firefox's cookies (Swagger UI at `/api/docs`, OpenAPI at `/api/docs/json`)
@@ -11,22 +23,44 @@ The VNC server is written in TypeScript and runs in-process; it talks to X throu
 xdotool. The design takes ideas from [CUA](https://github.com/trycua/cua) but is not
 wire-compatible with it.
 
+Neb attaches to an actual [Mac](docs/neb.md#macos), [Windows](docs/neb.md#windows)
+or Linux host. The owner chooses which desktop, shell and file APIs to share;
+all three are ON for a fresh Neb until the owner saves a different selection. The computer service continues
+to provide its virtual X11 desktop.
+
+Orchestrator has a separate Node.js package, `@mieweb/ozwell-orchestrator`.
+Install its Linux service with `npx` using a release or the pull request's CI
+tarball. [Linux installation](docs/orchestrator.md#install-the-linux-system-service)
+
+The [registered-device orchestrator pilot](docs/orchestrator.md#runnable-reverse-channel-pilot)
+connects Linux, macOS and [Windows](docs/neb.md#windows) daemons through outbound
+authenticated channels. Each daemon reports its OS user/session and desktop lock
+state separately from explicitly enabled shell access. OIDC/MCP harness
+authorization is tracked as wave two in [the implementation plan](orchestrator/plan.md).
+
 ## Architecture
 
-The suite has four layers. The orchestrator manages a computer's lifecycle (create,
-list, destroy) through the provider, but talks to the ozwell-computer server directly
-for readiness checks (`GET /health`) and proxied MCP tool calls. A deployment therefore
-needs network access from the orchestrator to both the provider API and every computer.
-The lower layers work on their own: you can run the container (layer 3) without an
-orchestrator, or the server (layer 4) without the container.
+Managed Linux computers use four layers. The orchestrator manages lifecycle
+(create, list, destroy) through the provider and talks directly to the computer service for
+readiness checks (`GET /health`) and proxied MCP calls. That deployment needs
+network access from the orchestrator to the provider API and every managed computer.
+The Docker and opensource-server providers use the computer service on port 8080.
+Each Neb on an actual device opens an outbound connection to the Orchestrator's
+HTTPS hostname. The hostname must be reachable from every participating device,
+over the Internet or a private network. The reverse proxy forwards HTTP and
+WebSocket upgrades to Orchestrator on port 8080. A managed virtual computer also
+uses port 8080 on its own address. For same-host debugging, either service can
+use a different host port. The virtual desktop can also run independently.
 
 ```mermaid
 flowchart TB
     agent["MCP client<br/>(Ozwell workspace, agents)"]
     human["Person<br/>(browser)"]
+    neb["Neb on each actual device"]
+    edge["nginx reverse proxy<br/>reachable HTTPS hostname · 443"]
 
     subgraph L1["Layer 1: Orchestrator"]
-        orch["ozwell-computer-orchestrator<br/>POST /mcp"]
+        orch["ozwell-computer-orchestrator<br/>HTTP · 8080"]
     end
 
     subgraph L2["Layer 2: Provider"]
@@ -39,12 +73,14 @@ flowchart TB
         systemd["systemd (PID 1)"]
         desk["Xvfb :0, D-Bus,<br/>xfwm4 + xfce4-panel, AT-SPI"]
         apps["apps: terminal, Thunar, Firefox"]
-        subgraph L4["Layer 4: ozwell-computer (this repo)"]
-            server["server on :8080<br/>/ viewer, /api/v1, /mcp, /websockify"]
+        subgraph L4["Layer 4: ozwell-computer"]
+            server["ozwell-computer on :8080<br/>/ viewer, /api/v1, /mcp, /websockify"]
         end
     end
 
-    agent -->|"MCP, PSK + X-Ozwell-User-*"| orch
+    agent -->|"HTTPS /mcp"| edge
+    neb -->|"outbound HTTPS enrollment + WSS"| edge
+    edge -->|"HTTP + WebSocket upgrade"| orch
     orch --> prov
     prov -->|"create / inspect / delete containers"| runtime
     runtime -->|"runs"| systemd
@@ -56,11 +92,12 @@ flowchart TB
     desk --- apps
 ```
 
-1. **Orchestrator** ([orchestrator/](orchestrator/README.md)): the single MCP endpoint
-   most clients use. It is stateless and per user: it adds `list_computers`,
+1. **Orchestrator** ([guide](docs/orchestrator.md)): the single MCP endpoint
+   most clients use. Its managed-computer path is stateless and per user: it adds `list_computers`,
    `create_computer`, `get_computer` and `destroy_computer`, and proxies every
    ozwell-computer tool with an extra `instance_id`. It authenticates Ozwell with a
-   pre-shared key and scopes every call to `X-Ozwell-User-Id`.
+   pre-shared key and scopes every call to `X-Ozwell-User-Id`. Registered-device
+   mode adds a durable registry and reverse-channel routing.
 2. **Provider** ([orchestrator/src/providers/](orchestrator/src/providers/types.ts)): the
    adapter to a computer runtime, selected by `PROVIDER_URI`'s scheme. It implements
    `list(owner)`, `get(id)`, `create({ owner, displayName })` and `destroy(id)`, and keeps
@@ -69,11 +106,11 @@ flowchart TB
 3. **Container** ([Dockerfile](Dockerfile)): the standard runtime for one computer.
    systemd runs as PID 1 and starts the package's units: the session D-Bus, `Xvfb :0`,
    the XFCE session (xfwm4, panels, AT-SPI) and the server, all as the `desktop` user.
-   The token arrives as `OZWELL_COMPUTER_TOKEN`; port 8080 is the only one exposed.
-4. **ozwell-computer** ([src/](src/server.ts)): the core of this repository. One HTTP
-   port serves the noVNC viewer for people, the JSON API and the MCP server for agents,
-   all behind one access token. It talks to X directly and runs the VNC server
-   in-process.
+   The token arrives as `OZWELL_COMPUTER_TOKEN`; the computer service uses port 8080.
+4. **ozwell-computer** ([src/](src/server.ts)): the X11 desktop server. One HTTP
+   port serves the noVNC viewer, JSON API and MCP, all behind one access token.
+   It talks to X directly and runs VNC in-process. Neb reuses the server
+   implementation behind its separate device-agent entry point and sharing policy.
 
 ## Run the container
 
@@ -105,7 +142,7 @@ package provides these units, both running as the `desktop` user:
 | Unit | Purpose |
 |---|---|
 | `ozwell-computer-desktop.service` | `xinit /etc/X11/Xsession startxfce4 -- Xvfb :0 ...` at `$OZWELL_COMPUTER_SCREEN`, in a PAM login session (`/etc/pam.d/ozwell-computer`: Debian's `common-account` and `common-session`), so `pam_systemd` starts the user's session D-Bus at `/run/user/<uid>/bus`. The session is xfce4-session running xfwm4, xfdesktop (a plain backdrop, set in `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml`) and `xfce4-panel` (a top bar with an Applications menu and clock, and a bottom dock with launchers and running apps). These come from Debian's own xfce4-session and xsettings defaults; the AT-SPI bus starts on demand (D-Bus activation) when an app enables accessibility, and Thunar is the file manager. |
-| `ozwell-computer.service` | this server (`Requires=` the desktop) |
+| `ozwell-computer.service` | Computer service (`Requires=` the desktop) |
 
 Apps launched through the API share the session bus (`DISPLAY=:0`, and the server sets
 `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS` from its UID) and have the GTK/Qt
@@ -314,17 +351,30 @@ by `npm run build`, and `bin/X` is generated from `bin/X.in` with `@PREFIX@` fil
   `/entries` API (a subset, via `journalctl`). The orchestrator collects it. Log lines
   carry `trace_id` from an incoming `traceparent`.
 
-## Run without Docker
+## Run the computer service without Docker
 
 ```bash
-npx @mieweb/ozwell-computer                          # attach to $DISPLAY, bind 127.0.0.1:8080
-npx @mieweb/ozwell-computer --spawn-xvfb --display :99 # headless desktop for development (needs Xvfb)
+npx --package @mieweb/ozwell-computer ozwell-computer                          # X11 on 127.0.0.1:8080
+npx --package @mieweb/ozwell-computer ozwell-computer --spawn-xvfb --display :99 # virtual development desktop
 ```
 
+From a built checkout, `node dist/cli.js` runs this computer-service entry point.
 When no token is configured, one is generated and stored in
 `~/.config/ozwell-computer/token`, and a one-time access URL is printed to stderr.
 
-## Configuration
+## Nebuchadnezzar: actual-device agent
+
+Neb runs on an actual Mac, Windows or Linux device under its owner's OS account.
+Its separate commands are `neb` / `nebuchadnezzar` (`node dist/neb/cli.js` from a
+checkout), with port 2069 and `NEB_*` settings. First setup offers desktop, shells
+and files as checked options; saved selections are preserved across restarts.
+
+The [Neb guide](docs/neb.md) covers the sharing checklist, installation on each
+platform, OS permissions, per-user sessions, configuration, EMP and verification.
+The [Orchestrator guide](docs/orchestrator.md) explains connecting multiple Neb
+devices and managed virtual computers to one MCP endpoint.
+
+## Computer-service configuration
 
 | Variable / flag | Default | |
 |---|---|---|
@@ -338,12 +388,13 @@ When no token is configured, one is generated and stored in
 | `OZWELL_COMPUTER_FRAME_ANCESTORS` / `--frame-ancestors` | none | Origins, space or comma separated (`https://app.ozwell.ai https://*.example.com`), allowed to embed the viewer in an iframe, via CSP `frame-ancestors`. The viewer is always frameable by its own origin |
 | `OZWELL_COMPUTER_CPUS` / `--cpus` | detected | CPU capacity the toolbar's CPU % is relative to (`ozwell_cpus`). Detected from cgroup `cpu.max` and CPU affinity; set it when the limit sits outside the container's view, e.g. a Proxmox LXC `cpulimit` around a Docker host |
 | `OZWELL_COMPUTER_AUTH_DISABLED` / `--no-auth` | `false` | Logs loud warnings |
+| `OZWELL_COMPUTER_BACKEND` / `--backend` | `x11` | The computer service provides its virtual X11 desktop; use Neb for actual-device backends |
 | `DISPLAY` / `--display` | `:0` | |
 | `OZWELL_COMPUTER_SPAWN_XVFB` / `--spawn-xvfb` | `false` | Development only |
 | `OZWELL_COMPUTER_SCREEN` / `--screen` | `1920x1080x24` | |
 | `OZWELL_COMPUTER_VIEW_ONLY` / `--view-only` | `false` | VNC viewers can't send input |
 | `OZWELL_COMPUTER_A11Y` / `--a11y` | `auto` | `auto`, `on` or `off` |
-| `OZWELL_COMPUTER_EXEC` / `--no-exec` | `true` | Controls the process, PTY, file and app-launch APIs |
+| `OZWELL_COMPUTER_EXEC` / `--exec` / `--no-exec` | `true` | Controls the process, PTY, file and app-launch APIs |
 | `OZWELL_COMPUTER_VNC_BACKEND` / `--vnc-backend` | `builtin` | `external:[host:]port` proxies to another VNC server, such as x11vnc |
 | `OZWELL_COMPUTER_FS_ROOT` / `--fs-root` | `/` | Root directory for the file API |
 | `OZWELL_COMPUTER_LOG_LEVEL` / `--log-level` | `info` | |
@@ -361,6 +412,12 @@ logs.
 There is one key and one role, so anyone holding the token has full control. Put TLS
 in front of the server, and use `OZWELL_COMPUTER_EXEC=false` or `--view-only` when less
 access is appropriate.
+
+## Local emergency stop (EMP)
+
+EMP controls Neb's remote access, separately from the virtual computer service.
+See [Neb's EMP and recovery instructions](docs/neb.md#emp) for local trip/rearm,
+persistent state and the limits of emergency disconnection.
 
 ## API quick tour
 
@@ -399,7 +456,7 @@ curl -N -H "$T" $B/events                                           # SSE: windo
 
 ## MCP
 
-Point any MCP client at `http://host:8080/mcp` with header
+For the computer service, point an MCP client at `http://host:8080/mcp` with header
 `Authorization: Bearer <token>`. Each session appears as an agent participant in the
 viewer.
 
@@ -470,6 +527,10 @@ Cancel button (hidden in view-only mode).
 `compose.yml` is the dev container. It uses the production image and systemd layout,
 with your local `./dist` mounted over `/opt/ozwell-computer/dist`.
 On macOS, apply the [OrbStack override](#macos-with-orbstack) before starting it.
+
+The computer Compose project and service remain `ozwell-computer`, with its
+existing `state` volume and port 8080. Neb is started separately on the actual
+host; the computer stack is not renamed or replaced by the device agent.
 
 ```bash
 nvm use                 # Node 26 (.nvmrc); the container runs the base image's Node 24

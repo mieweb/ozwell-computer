@@ -385,6 +385,10 @@ export async function runAdmin(argv: string[], deps: AdminDeps): Promise<number>
 
 /** The CLI: bin/admin calls this after preparing the environment and loading telemetry.ts. */
 export async function main(argv = process.argv.slice(2)) {
+  if (['help', '--help', '-h'].includes(argv[0])) {
+    console.log(USAGE);
+    return;
+  }
   const { createInterface } = await import('node:readline/promises');
   const { default: pino } = await import('pino');
   const { providerFromUri } = await import('./providers/index.ts');

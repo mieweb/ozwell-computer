@@ -1,11 +1,13 @@
 {
   "name": "@mieweb/ozwell-computer",
   "version": "0.0.0",
-  "description": "Serve an X11 desktop to humans (noVNC) and agents (HTTP API + MCP) on one port",
+  "description": "Ozwell Computer X11 virtual desktops and Neb actual-device agents",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "ozwell-computer": "dist/cli.js"
+    "ozwell-computer": "dist/cli.js",
+    "neb": "dist/neb/cli.js",
+    "nebuchadnezzar": "dist/neb/cli.js"
   },
   "files": [
     "dist",
@@ -65,6 +67,7 @@
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
+    "@trycua/cua-driver": "0.38.0",
     "node-pty": "^1.1.0"
   },
   "allowScripts": {

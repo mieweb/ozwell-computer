@@ -35,6 +35,10 @@ const origins = z
   .pipe(z.array(z.string().regex(ORIGIN, 'must be an origin such as https://app.example.com')));
 
 export const ConfigSchema = z.object({
+  service: z.enum(['computer', 'neb']).optional(),
+  sharedAssets: z.array(z.enum(['desktop', 'shell', 'files'])).optional(),
+  sharingFile: z.string().min(1).optional(),
+  backend: z.enum(['x11', 'macos', 'windows']),
   port: z.coerce.number().int().min(0).max(65535),
   host: z.string(),
   token: z.string().min(1).optional(),
@@ -62,17 +66,26 @@ export const ConfigSchema = z.object({
   strictResponses: bool,
   /** CPU capacity to report, for limits the container can't see (e.g. on an LXC around a Docker host). */
   cpus: z.coerce.number().positive().optional(),
+  orchestratorUrl: z.string().url().optional(),
+  enrollmentTokenFile: z.string().optional(),
+  connectorStateFile: z.string().optional(),
+  deviceName: z.string().min(1).max(128).optional(),
+  /** Persistent local-only emergency latch; defaults next to the API token. */
+  empFile: z.string().min(1).optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
 
-export function defaults(): Config {
+export function defaults(service: 'computer' | 'neb' = 'computer'): Config {
   const container = inContainer();
   return {
-    port: 8080,
-    host: container ? '0.0.0.0' : '127.0.0.1',
+    service,
+    ...(service === 'neb' ? { sharedAssets: ['desktop', 'shell', 'files'] } : {}),
+    port: service === 'neb' ? 2069 : 8080,
+    backend: service === 'neb' && process.platform === 'darwin' ? 'macos' : service === 'neb' && process.platform === 'win32' ? 'windows' : 'x11',
+    host: service === 'computer' && container ? '0.0.0.0' : '127.0.0.1',
     token: undefined,
-    tokenFile: container ? '/var/lib/ozwell-computer/token' : join(homedir(), '.config', 'ozwell-computer', 'token'),
+    tokenFile: service === 'neb' ? join(homedir(), '.config', 'nebuchadnezzar', 'token') : container ? '/var/lib/ozwell-computer/token' : join(homedir(), '.config', 'ozwell-computer', 'token'),
     authDisabled: false,
     display: process.env.DISPLAY || ':0',
     spawnXvfb: false,
@@ -82,9 +95,9 @@ export function defaults(): Config {
     exec: true,
     vncBackend: 'builtin',
     logLevel: 'info',
-    fsRoot: '/',
+    fsRoot: service === 'neb' ? homedir() : '/',
     publicUrl: undefined,
-    updateUrl: 'https://github.com/mieweb/ozwell-computer/releases/latest/download/Packages',
+    updateUrl: service === 'neb' ? 'off' : 'https://github.com/mieweb/ozwell-computer/releases/latest/download/Packages',
     open: false,
     frameAncestors: [],
     strictResponses: false,
@@ -93,6 +106,7 @@ export function defaults(): Config {
 }
 
 const ENV_MAP: Record<string, keyof Config> = {
+  OZWELL_COMPUTER_BACKEND: 'backend',
   OZWELL_COMPUTER_PORT: 'port',
   OZWELL_COMPUTER_HOST: 'host',
   OZWELL_COMPUTER_TOKEN: 'token',
@@ -113,9 +127,15 @@ const ENV_MAP: Record<string, keyof Config> = {
   OZWELL_COMPUTER_FRAME_ANCESTORS: 'frameAncestors',
   OZWELL_COMPUTER_STRICT_RESPONSES: 'strictResponses',
   OZWELL_COMPUTER_CPUS: 'cpus',
+  OZWELL_COMPUTER_ORCHESTRATOR_URL: 'orchestratorUrl',
+  OZWELL_COMPUTER_ENROLLMENT_TOKEN_FILE: 'enrollmentTokenFile',
+  OZWELL_COMPUTER_CONNECTOR_STATE_FILE: 'connectorStateFile',
+  OZWELL_COMPUTER_DEVICE_NAME: 'deviceName',
+  NEB_EMP_FILE: 'empFile',
 };
 
 const FLAG_MAP: Record<string, keyof Config> = {
+  backend: 'backend',
   port: 'port',
   host: 'host',
   token: 'token',
@@ -137,6 +157,12 @@ const FLAG_MAP: Record<string, keyof Config> = {
   open: 'open',
   'frame-ancestors': 'frameAncestors',
   cpus: 'cpus',
+  orchestrator: 'orchestratorUrl',
+  'enrollment-token-file': 'enrollmentTokenFile',
+  'connector-state-file': 'connectorStateFile',
+  'device-name': 'deviceName',
+  'emp-file': 'empFile',
+  'sharing-file': 'sharingFile',
 };
 
 const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-only', 'exec', 'no-exec', 'open']);
@@ -146,6 +172,8 @@ export interface ParsedArgs {
   printMcpTools: boolean;
   help: boolean;
   version: boolean;
+  emp: boolean;
+  rearm: boolean;
 }
 
 export function parseArgs(argv: string[]): ParsedArgs {
@@ -153,8 +181,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let printMcpTools = false;
   let help = false;
   let version = false;
+  let emp = false;
+  let rearm = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '--emp') { emp = true; continue; }
+    if (a === '--rearm') { rearm = true; continue; }
     if (a === '--print-mcp-tools') { printMcpTools = true; continue; }
     if (a === '-h' || a === '--help') { help = true; continue; }
     if (a === '-v' || a === '--version') { version = true; continue; }
@@ -173,25 +205,47 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     overrides[key] = value;
   }
-  return { overrides, printMcpTools, help, version };
+  if (emp && rearm) throw new Error('Choose either --emp or --rearm');
+  if ((emp || rearm) && printMcpTools) throw new Error('Emergency control cannot print the MCP catalog');
+  return { overrides, printMcpTools, help, version, emp, rearm };
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = []): { config: Config; args: ParsedArgs } {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = [], service: 'computer' | 'neb' = 'computer'): { config: Config; args: ParsedArgs } {
   const args = parseArgs(argv);
-  const merged: Record<string, unknown> = { ...defaults() };
-  for (const [envName, key] of Object.entries(ENV_MAP)) {
+  const merged: Record<string, unknown> = { ...defaults(service) };
+  const envMap = service === 'neb' ? { ...Object.fromEntries(Object.entries(ENV_MAP).filter(([key]) => key.startsWith('OZWELL_COMPUTER_')).map(([key, value]) => [key.replace('OZWELL_COMPUTER_', 'NEB_'), value])), DISPLAY: 'display', NEB_DISPLAY: 'display', NEB_EMP_FILE: 'empFile', NEB_SHARING_FILE: 'sharingFile' } : ENV_MAP;
+  for (const [envName, key] of Object.entries(envMap)) {
     const v = env[envName];
     if (v !== undefined && v !== '') merged[key] = v;
   }
   Object.assign(merged, args.overrides);
+  if (service === 'computer' && merged.backend !== 'x11') {
+    // Native mode controls the daemon user's host. Shell/files are a separate opt-in.
+    if (!env.OZWELL_COMPUTER_EXEC && args.overrides.exec === undefined) merged.exec = false;
+    if (!env.OZWELL_COMPUTER_TOKEN_FILE && args.overrides.tokenFile === undefined)
+      merged.tokenFile = join(homedir(), '.config', 'ozwell-computer', String(merged.backend), 'token');
+    if (merged.backend === 'windows' && !env.OZWELL_COMPUTER_FS_ROOT && args.overrides.fsRoot === undefined)
+      merged.fsRoot = homedir();
+  }
   const config = ConfigSchema.parse(merged);
+  if (service === 'neb') {
+    if (args.overrides.exec !== undefined || env.NEB_EXEC || args.overrides.fsRoot !== undefined || env.NEB_FS_ROOT) throw new Error('Select Neb assets locally with neb configure --share; --exec and runtime --fs-root cannot grant access');
+    if (config.spawnXvfb) throw new Error('Neb attaches to actual devices; it cannot spawn an X11 virtual desktop');
+    if (config.authDisabled) throw new Error('Neb requires authentication');
+    if (config.vncBackend !== 'builtin') throw new Error('Neb cannot proxy an unrelated external VNC server');
+  }
+  if (config.backend !== 'x11') {
+    if (config.spawnXvfb) throw new Error('--spawn-xvfb is only supported with --backend x11');
+    if (config.vncBackend !== 'builtin') throw new Error('--vnc-backend is only supported with --backend x11');
+  }
   return { config, args };
 }
 
-export const HELP = `ozwell-computer — X11 desktop over HTTP (noVNC + API + MCP)
+export const HELP = `ozwell-computer — X11 virtual desktop service (HTTP + MCP + noVNC)
 
 Usage: ozwell-computer [flags]
 
+  --backend <x11|macos|windows>  OZWELL_COMPUTER_BACKEND (default x11)
   --port <n>              OZWELL_COMPUTER_PORT (8080)
   --host <addr>           OZWELL_COMPUTER_HOST (127.0.0.1 on host, 0.0.0.0 in container)
   --token <psk>           OZWELL_COMPUTER_TOKEN
@@ -203,6 +257,7 @@ Usage: ozwell-computer [flags]
   --view-only             OZWELL_COMPUTER_VIEW_ONLY=true
   --a11y <auto|on|off>    OZWELL_COMPUTER_A11Y
   --no-exec               OZWELL_COMPUTER_EXEC=false
+  --exec                  OZWELL_COMPUTER_EXEC=true (native backends default to false)
   --vnc-backend <b>       OZWELL_COMPUTER_VNC_BACKEND (builtin | external:[host:]port)
   --log-level <lvl>       OZWELL_COMPUTER_LOG_LEVEL (info)
   --fs-root <dir>         OZWELL_COMPUTER_FS_ROOT (/)
@@ -212,4 +267,42 @@ Usage: ozwell-computer [flags]
   --frame-ancestors <o>   OZWELL_COMPUTER_FRAME_ANCESTORS: origins (space/comma separated) allowed to embed the viewer
   --cpus <n>              OZWELL_COMPUTER_CPUS: CPU capacity for the CPU % readout when a limit isn't visible in the container
   --print-mcp-tools       Print the MCP tool catalog (name, description, input schema) and exit
+  --orchestrator <url>    OZWELL_COMPUTER_ORCHESTRATOR_URL: outbound device connection
+  --enrollment-token-file <file>  Single-use device enrollment token file
+  --connector-state-file <file>  Private persistent connector identity (one per daemon)
+  --device-name <name>    Human-readable registered device/session label
 `;
+
+export const NEB_HELP = `Nebuchadnezzar (neb) — actual-device remote access agent
+
+Usage: neb configure [--sharing-file path] [--fs-root path]
+       neb configure --share desktop,shell,files|none [--sharing-file path] [--fs-root path]
+       neb [flags]
+Full command: nebuchadnezzar. ozwell-computer is the separate X11 virtual desktop service.
+
+Setup opens a checkbox menu with all assets checked on a fresh installation.
+Saved selections are preserved. Unattended setup uses --share. Restart Neb after
+changing its sharing file. Shell is unrestricted execution as this OS account;
+asset selection controls tool exposure, not an operating-system sandbox.
+
+  --sharing-file <path>   NEB_SHARING_FILE (~/.config/nebuchadnezzar/sharing.json)
+  --backend <backend>     NEB_BACKEND (macos/windows auto-detected; Linux uses existing X11)
+  --port <n>              NEB_PORT (2069)
+  --host <address>        NEB_HOST (127.0.0.1)
+  --token-file <path>     NEB_TOKEN_FILE (~/.config/nebuchadnezzar/token)
+  --token <token>         NEB_TOKEN
+  --display <:n>          NEB_DISPLAY or DISPLAY (existing Linux desktop)
+  --a11y <auto|on|off>     NEB_A11Y (auto, only for a shared desktop)
+  --orchestrator <url>    NEB_ORCHESTRATOR_URL
+  --enrollment-token-file <file>  NEB_ENROLLMENT_TOKEN_FILE
+  --connector-state-file <file>  NEB_CONNECTOR_STATE_FILE
+  --device-name <name>    NEB_DEVICE_NAME
+  --emp                   Sever all Neb remote access and latch off
+  --rearm                 Clear the EMP only while Neb is stopped
+  --emp-file <path>       NEB_EMP_FILE (neb.emp beside the token)
+  --open                  Open Neb's local status/preview page
+  --log-level <level>     NEB_LOG_LEVEL (info)
+  --help / --version
+`;
+
+export const helpFor = (service: 'computer' | 'neb') => service === 'neb' ? NEB_HELP : HELP;

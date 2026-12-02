@@ -10,13 +10,15 @@ import { ApiError, toApiError } from '../errors.js';
 import type { Principal } from '../presence/index.js';
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, jobsFor, present } from '../process/jobs.js';
 import { safePath } from '../fs/index.js';
-import { launchDetached } from '../routes/windows.js';
 import { deleteCookies, getCookies, setCookie } from '../browser/cookies.js';
 import { needBridge } from '../browser/bridge.js';
 import { m } from '../metrics.js';
 import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
+import { DESKTOP_TOOLS, requireDesktop, sessionInfo } from '../device/session-info.js';
+import { hostname } from 'node:os';
+import { allowsTool } from '../neb/assets.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -59,19 +61,20 @@ export function updateNotice(s: UpdateStatus | null): string | null {
     'You may finish your current task first, but install it before you start your next turn that uses this computer.';
 }
 
-function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
+export function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   const { desktop, config } = ctx;
-  const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
+  const mcp = new McpServer({ name: config.service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer', version: ctx.version }, {
     instructions:
-      'Controls a Linux X11 desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ' +
+      `${config.service === 'neb' ? 'Exposes only the assets selected by this device owner. ' : ''}Controls a ${desktop.kind === 'x11' ? 'Linux X11' : desktop.kind === 'windows' ? 'native Windows' : 'native macOS'} desktop when shared. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ` +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
-  (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
-    register(name, config, async (...a: any[]) => {
+  (mcp as any).registerTool = (name: string, definition: unknown, cb: (...a: any[]) => Promise<ToolResult>) => {
+    if (!allowsTool(config, name)) return;
+    return register(name, definition, async (...a: any[]) => {
       const p = principal();
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
@@ -81,7 +84,12 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await wrap(async () => {
+          ctx.emergency?.assertSafe();
+          if (!allowsTool(config, name)) throw new ApiError('permission_denied', 'The device owner has not shared this tool');
+          if (DESKTOP_TOOLS.has(name) && (desktop.sessionStatus || (desktop.kind === 'x11' && desktop.status().display.connected))) await requireDesktop(ctx);
+          return cb(...a);
+        });
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -90,6 +98,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+  };
+
+  mcp.registerTool('get_session', {
+    description: 'Report the daemon user, owner-shared assets, OS session, desktop lock/availability, and independent shell/file availability.', inputSchema: {},
+  }, async () => wrap(async () => text(await sessionInfo(ctx))));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +
@@ -100,7 +113,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       ocr: z.boolean().optional().describe('Also return text extracted from the screenshot (OCR via tesseract)'),
     },
   }, async (a) => wrap(async () => {
-    const r = await desktop.screenshot({ window: a.window, max_dimension: a.max_dimension ?? 1280, format: a.format ?? 'png', cursor: a.cursor ?? true, quality: 75, ocr: a.ocr });
+    const r = await desktop.screenshot({ window: a.window, max_dimension: a.max_dimension ?? 1280, format: a.format ?? 'png', cursor: a.cursor ?? (desktop.kind === 'x11'), quality: 75, ocr: a.ocr });
     const e = r.entry;
     const content: Content[] = [
       { type: 'image', data: r.data.toString('base64'), mimeType: r.contentType },
@@ -158,7 +171,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
     if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled');
-    const r = await launchDetached(desktop.x.displayName, a.command, a.args);
+    const r = await desktop.launchApp(a.command, a.args);
     await new Promise((res) => setTimeout(res, 500));
     return text(r);
   }));
@@ -302,6 +315,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
     sessions.delete(id);
     m.mcpSessions.dec();
     ctx.desktop.presence.leaveByKey(`mcp:${id}`);
+    ctx.log.info({ session: id, agent: e.principal.name }, ctx.config.service === 'neb' ? 'Dream is gone from me — agent disconnected.' : 'MCP client disconnected');
     void e.transport.close().catch(() => undefined);
   };
   // Reap sessions whose client vanished without DELETE.
@@ -334,6 +348,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
       mcp.server.oninitialized = () => {
         const ci = mcp.server.getClientVersion();
         principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
+        ctx.log.info({ session: principal.id, agent: principal.name, host: hostname() }, ctx.config.service === 'neb' ? `Signal acquired… dropping you at ${hostname()}… jack in.` : 'MCP client connected');
         if (principal.id) ctx.desktop.presence.join({ name: principal.name, kind: 'agent', key: principal.id });
       };
       transport.onclose = () => {

@@ -1,7 +1,7 @@
 {
   "uid": "instance",
   "title": "Instance drill-down",
-  "description": "One computer: metrics, the tool calls and commands run on it (traces), and its journal. Unit defaults to ozwell-computer.service.",
+  "description": "One managed computer: metrics, the tool calls and commands run on it (traces), and its journal. Unit defaults to ozwell-computer.service; Neb is a separate device-agent option when its journal is available.",
   "editable": false,
   "tags": [
     "ozwell-computer"
@@ -39,7 +39,7 @@
         "name": "unit",
         "label": "Unit",
         "type": "custom",
-        "query": "ozwell-computer.service : ozwell-computer\\\\.service,ozwell-computer-desktop.service : ozwell-computer-desktop\\\\.service,all units : .*",
+        "query": "ozwell-computer.service : ozwell-computer\\\\.service,nebuchadnezzar.service (device agent) : nebuchadnezzar\\\\.service,ozwell-computer-desktop.service : ozwell-computer-desktop\\\\.service,all units : .*",
         "current": {
           "text": "ozwell-computer.service",
           "value": "ozwell-computer\\\\.service"
@@ -49,6 +49,11 @@
             "text": "ozwell-computer.service",
             "value": "ozwell-computer\\\\.service",
             "selected": true
+          },
+          {
+            "text": "nebuchadnezzar.service (device agent)",
+            "value": "nebuchadnezzar\\\\.service",
+            "selected": false
           },
           {
             "text": "ozwell-computer-desktop.service",

@@ -192,6 +192,8 @@ describe('a11y helpers', () => {
   it('maps roles', () => {
     expect(mapRole('push button')).toBe('button');
     expect(mapRole('some new role')).toBe('some_new_role');
+    expect(mapRole('text', ['editable', 'single_line'])).toBe('text_field');
+    expect(mapRole('text', ['read_only'])).toBe('text');
   });
 });
 
