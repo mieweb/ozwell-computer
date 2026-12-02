@@ -20,10 +20,11 @@
  *  4. It starts Chromium if Firefox was running (also with nothing to import), waits for
  *     the extension, sets the cookies through it, and then opens the tabs.
  *  5. It records the outcome (counts only) in ~/.config/ozwell-computer/firefox-import.json.
- *     If Chromium doesn't start, its extension doesn't connect, or it goes away while the
- *     cookies are set, it records nothing and tries again on the next server start (setting a cookie again
+ *     If Chromium doesn't start, its extension doesn't connect, it goes away while the
+ *     cookies are set, or the tabs can't be opened, it records nothing and tries again on the next server start (setting a cookie again
  *     replaces it, so a partial run is simply repeated). firefox-import.pending keeps what
- *     it needs from the first try: that Firefox was running, so Chromium is started.
+ *     it needs from the first try: that Firefox was running, so Chromium is started. It is
+ *     written before Firefox is closed, so a server restarted meanwhile also counts.
  *
  * Sites see the same cookies, so a login usually carries over; one that ties its session
  * to the browser (user agent, client hints) may ask to sign in again.
@@ -329,12 +330,15 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
   const pids = await (o.matchProfile ?? profilePids)(profile, await (o.findPids ?? firefoxPids)());
   const running = pids.length > 0 || !!pending.firefox_was_running;
   let stoppedBy = pending.firefox_stopped_by;
+  const remember = () => writeFile(pendingPath(home), JSON.stringify({ firefox_was_running: running, firefox_stopped_by: stoppedBy }) + '\n', { mode: 0o600 });
+  await mkdir(dirname(record), { recursive: true });
+  // Before closing Firefox: a server restarted while it closes still starts Chromium next time.
+  await remember();
   if (pids.length) {
     o.log.info({ pids }, 'firefox import: closing Firefox');
     stoppedBy = await (o.stop ?? ((p) => stopFirefox(p, o.windows ?? null)))(pids);
+    await remember();
   }
-  await mkdir(dirname(record), { recursive: true });
-  await writeFile(pendingPath(home), JSON.stringify({ firefox_was_running: running, firefox_stopped_by: stoppedBy }) + '\n', { mode: 0o600 });
   const done = async (r: ImportResult) => { await save(r); await rm(pendingPath(home), { force: true }); return r; };
 
   const session = await readSessionStore(profile).catch((e) => {
@@ -385,7 +389,15 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
       }
     }
   }
-  if (session.tabs.length) await o.launch('chromium', session.tabs).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot open the tabs'));
+  if (session.tabs.length) {
+    try {
+      await o.launch('chromium', session.tabs);
+    } catch (e) {
+      // Record nothing: the next start sets the cookies again (harmless) and reopens the tabs.
+      o.log.warn({ err: (e as Error).message }, 'firefox import: cannot open the tabs; trying again at the next start');
+      return null;
+    }
+  }
   o.log.info({ ...result, profile: undefined }, 'firefox import: done');
   return done(result);
 }

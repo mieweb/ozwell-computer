@@ -473,8 +473,9 @@ turned on by `OZWELL_COMPUTER_FIREFOX_IMPORT=1` in the packaged service):
   may ask to sign in again.
 - It records what it did (counts only) in `~/.config/ozwell-computer/firefox-import.json`
   and never runs again, also when there was no Firefox profile. If Chromium doesn't
-  start, its extension doesn't connect, or it goes away while the cookies are set (and
-  doesn't come back), nothing is recorded and the next server start finishes the import.
+  start, its extension doesn't connect, it goes away while the cookies are set (and
+  doesn't come back), the tabs can't be opened, or the server restarts meanwhile, nothing
+  is recorded and the next server start finishes the import.
 
 A Firefox that is still running (e.g. the import couldn't close it) can keep its old
 extension connected until it closes; the server ignores it, so calls only ever go to

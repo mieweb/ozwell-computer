@@ -293,6 +293,29 @@ describe('importing into Chromium', () => {
     expect(steps).toEqual(['launch chromium']);
   });
 
+  it('a server restarted while Firefox closes still starts Chromium and imports on the next start', async () => {
+    const home = firefoxHome();
+    const { steps, bridge, launch } = fakes();
+    // The first run dies while closing Firefox (the stop never returns).
+    void importFirefoxSession({ bridge, log, launch, home, findPids: async () => [691], matchProfile: async (_, p) => p, stop: () => new Promise(() => undefined) });
+    for (let i = 0; i < 50 && !existsSync(join(home, '.config/ozwell-computer/firefox-import.pending')); i++) await new Promise((r) => setTimeout(r, 10));
+    const r = await importFirefoxSession({ bridge, log, launch, home, connectWaitMs: 10, findPids: async () => [] });
+    expect(r).toMatchObject({ firefox_was_running: true, tabs: 2 });
+    expect(steps[0]).toBe('launch chromium');
+  });
+
+  it('when the tabs cannot be opened, records nothing, and sets the cookies and opens them on a later start', async () => {
+    const home = firefoxHome();
+    const { steps, bridge, launch } = fakes();
+    const tabsFail = async (command: string, args: string[]) => { if (args.length) throw new Error('spawn chromium EAGAIN'); return launch(command, args); };
+    const opts = { bridge, log, home, connectWaitMs: 10, matchProfile: async (_: string, p: number[]) => p, stop: async () => 'window' as const };
+    expect(await importFirefoxSession({ ...opts, launch: tabsFail, findPids: async () => [691] })).toBeNull();
+    expect(existsSync(importRecordPath(home))).toBe(false);
+    expect(await importFirefoxSession({ ...opts, launch, findPids: async () => [] })).toMatchObject({ tabs: 2, cookies: 1 });
+    expect(steps.filter((x) => x === 'cookies.set authentik_session')).toHaveLength(2);
+    expect(steps.at(-1)).toBe('launch chromium https://a.example/1 https://masterdaily.dev.webchart.app/webchart.cgi');
+  });
+
   it('when Chromium\'s extension never connects or goes away, records nothing and finishes on a later start', async () => {
     const home = firefoxHome();
     const opts = { log, home, connectWaitMs: 10, findPids: async () => [691], matchProfile: async (_: string, p: number[]) => p, stop: async () => 'window' as const };
