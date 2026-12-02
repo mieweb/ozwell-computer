@@ -245,8 +245,16 @@ without the token with 401 instead of booting it.
   Redeploy to pick up a new image; a running computer keeps its image until it stops.
 - To deploy your checkout instead of the published image, point `images.computer` in
   `wrangler.jsonc` at `../Dockerfile` with `"build_context": ".."`.
+- Under Podman, `wrangler deploy` pushes the image but then fails with "The image is
+  invalid or does not exist in this account": Podman recompresses the layers on push, so
+  the digest Wrangler expects isn't the one in the registry. Copy `wrangler.jsonc` to
+  `wrangler.local.jsonc` (gitignored), replace the `dockerfile` entry with
+  `"image": "registry.cloudflare.com/<account>/<repo>@sha256:<digest printed by the push>"`,
+  and deploy with `npx wrangler deploy -c wrangler.local.jsonc`.
 - `npx wrangler dev` runs the container in local Docker; it doesn't work under Podman
   (the network sidecar fails with `cannot set memory swappiness with cgroupv2`).
+- `/dev/shm` is 64 MB on Cloudflare (Docker's default; `compose.yml` uses 1 GB). Firefox
+  runs, but heavy pages may crash its content processes.
 
 ## Debian package
 

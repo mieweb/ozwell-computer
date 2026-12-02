@@ -5,6 +5,7 @@ coverage/
 .env
 .dev.vars*
 .wrangler/
+wrangler.local.jsonc
 .pkg/
 *.deb
 # Generated from bin/*.in (bin/Makefile).
