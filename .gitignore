@@ -3,6 +3,8 @@ dist/
 coverage/
 *.log
 .env
+.dev.vars*
+.wrangler/
 .pkg/
 *.deb
 # Generated from bin/*.in (bin/Makefile).

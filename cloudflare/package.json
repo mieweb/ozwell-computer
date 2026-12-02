@@ -1,0 +1,19 @@
+{
+  "name": "ozwell-computer-cloudflare",
+  "private": true,
+  "type": "module",
+  "description": "Runs ozwell-computer in a Cloudflare Container behind a Worker",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.170.0"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ozwell-computer",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "Computer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        // A thin wrapper over the published image; see Dockerfile.
+        "computer": { "dockerfile": "./Dockerfile" }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "COMPUTER", "class_name": "Computer" }]
+  },
+  "exports": {
+    "Computer": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "vars": {
+    // The desktop, Firefox and the server need more than the default "lite" (1/16 vCPU).
+    "INSTANCE_TYPE": "standard-2",
+    // Stop the computer after this long with no requests and no open WebSocket (max 360).
+    "IDLE_TIMEOUT_MINUTES": "15",
+    "SCREEN": "1920x1080x24"
+  }
+  // Secret: OZWELL_COMPUTER_TOKEN, set with `npx wrangler secret put OZWELL_COMPUTER_TOKEN`.
+}

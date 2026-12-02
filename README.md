@@ -219,6 +219,35 @@ own enforced limit and an out-of-memory kill stays inside it.
 **Kubernetes:** `hostUsers: false` in the pod spec requests a user namespace on clusters
 and runtimes that support it. This hasn't been tested with this image.
 
+## Run on Cloudflare Containers
+
+[cloudflare/](cloudflare/) is a Worker that runs one computer in a
+[Cloudflare Container](https://developers.cloudflare.com/containers/). A Durable Object
+starts the published image (`ghcr.io/mieweb/ozwell-computer:latest`) on the first
+request that carries the token, waits for `/health`, and proxies HTTP and WebSockets to
+port 8080. It stops the container after `IDLE_TIMEOUT_MINUTES` without requests or open
+WebSockets.
+
+```bash
+cd cloudflare
+npm install
+npx wrangler secret put OZWELL_COMPUTER_TOKEN   # e.g. openssl rand -hex 24
+npx wrangler deploy                             # needs Docker to build the image
+```
+
+Open `https://ozwell-computer.<subdomain>.workers.dev/?token=<token>`. The MCP endpoint
+is `/mcp` on the same host. While the computer is stopped, the Worker answers requests
+without the token with 401 instead of booting it.
+
+- Containers run `linux/amd64` only and need a paid Workers plan. The default
+  `INSTANCE_TYPE` is `standard-2` (1 vCPU, 6 GiB); the image is about 2.7 GB.
+- The disk is ephemeral: every start is a fresh desktop, and in-place upgrades are off.
+  Redeploy to pick up a new image; a running computer keeps its image until it stops.
+- To deploy your checkout instead of the published image, point `images.computer` in
+  `wrangler.jsonc` at `../Dockerfile` with `"build_context": ".."`.
+- `npx wrangler dev` runs the container in local Docker; it doesn't work under Podman
+  (the network sidecar fails with `cannot set memory swappiness with cgroupv2`).
+
 ## Debian package
 
 `ozwell-computer_<version>_<arch>.deb` installs the app under `/opt/ozwell-computer`,
