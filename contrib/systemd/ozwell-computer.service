@@ -11,12 +11,18 @@ WorkingDirectory=~
 StateDirectory=ozwell-computer
 StateDirectoryMode=0700
 Environment=DISPLAY=:0 OZWELL_COMPUTER_TOKEN_FILE=/var/lib/ozwell-computer/token
+# Earlier versions drove Firefox: on the first start of this one, close it and open its
+# tabs, with its cookies, in Chromium (src/browser/firefox-import.ts).
+Environment=OZWELL_COMPUTER_FIREFOX_IMPORT=1
 # Apps launched through the API join the desktop's session bus and expose AT-SPI
-# GNOME_ACCESSIBILITY=1: Firefox (and others) only expose AT-SPI when told an AT is present.
+# GNOME_ACCESSIBILITY=1: GTK apps only expose AT-SPI when told an AT is present (Chromium
+# gets its ACCESSIBILITY_ENABLED=1 from /etc/chromium.d/ozwell-computer).
 # The server sets XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS (/run/user/UID) itself:
 # %U here would be root's UID, not desktop's.
 Environment=GNOME_ACCESSIBILITY=1 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0 QT_ACCESSIBILITY=1 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 EnvironmentFile=-/etc/default/ozwell-computer
+# Earlier versions docked Firefox: point a stock Firefox launcher at Chromium (never fails the start).
+ExecStartPre=-@PREFIX@/bin/ozwell-computer-migrate-browser
 ExecStart=/usr/bin/node @PREFIX@/dist/cli.js
 Restart=always
 RestartSec=1
@@ -29,8 +35,8 @@ SupplementaryGroups=systemd-journal
 # server (e.g. after an upgrade) must not close them.
 KillMode=process
 # ...and their threads count against its task limit: systemd's default (15% of the
-# kernel's, ~300 in a container) is less than one Firefox uses, after which neither
-# Firefox nor the server can start threads or commands (EAGAIN).
+# kernel's, ~300 in a container) is less than one browser uses, after which neither
+# the browser nor the server can start threads or commands (EAGAIN).
 TasksMax=infinity
 
 [Install]

@@ -9,8 +9,11 @@ STAGE := $(if $(filter command line,$(origin DESTDIR)),$(DESTDIR),$(CURDIR)/.pkg
 DESTAPP  := $(DESTDIR)$(PREFIX)
 UNIT_DIR := $(DESTDIR)/usr/lib/systemd/system
 XFCONF   := $(DESTDIR)/etc/xdg/xfce4/xfconf/xfce-perchannel-xml
-# Firefox's system-wide extension directory (the id is Firefox's application id).
-FF_EXT   := $(DESTDIR)/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/ozwell-computer@mieweb.com
+# Debian's chromium starts with every extension in /usr/share/chromium/extensions loaded.
+CR_EXT   := $(DESTDIR)/usr/share/chromium/extensions/ozwell-computer
+# The dock's browser launcher, as earlier versions shipped it and as this one does.
+FIREFOX_LAUNCHER  := <property name="items" type="array"><value type="string" value="firefox-esr.desktop"/></property>
+CHROMIUM_LAUNCHER := <property name="items" type="array"><value type="string" value="chromium.desktop"/></property>
 UNITS    := ozwell-computer.service ozwell-computer-desktop.service ozwell-computer-upgrade.service ozwell-computer-upgrade.path
 # Replaced by ozwell-computer-desktop.service.
 LEGACY_UNITS := ozwell-computer-session.service ozwell-computer-xvfb.service ozwell-computer-dbus.service
@@ -83,15 +86,25 @@ install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	$(call conffile,contrib/xfce/mimeapps.list,$(DESTDIR)/etc/xdg/mimeapps.list)
 	$(call conffile,contrib/xfce/autostart/xfdesktop.desktop,$(DESTDIR)/etc/xdg/autostart/xfdesktop.desktop)
 	for f in contrib/xfce/xfconf/*.xml; do $(call conffile,$$f,$(XFCONF)/$${f##*/}) || exit 1; done
+	# Earlier versions' stock dock launched Firefox. An existing copy is kept (a conffile): move
+	# just that launcher to Chromium (the .deb's postinst does the same; the desktop user's
+	# own copy is moved by bin/ozwell-computer-migrate-browser).
+	sed -i 's|$(FIREFOX_LAUNCHER)|$(CHROMIUM_LAUNCHER)|' $(XFCONF)/xfce4-panel.xml
 	# Older versions overrode xfce4-session and xsettings defaults here; Debian's now apply.
 	rm -rf $(DESTAPP)/xdg
 	$(INSTALL_DATA) contrib/xfce/applications/*.desktop $(DESTDIR)/usr/share/applications/
-	# Firefox: the extension behind the cookie API, its native messaging host manifest (the host
-	# itself is bin/ozwell-computer-browser-host), and the pref that loads it.
-	$(INSTALL) -d $(FF_EXT) $(DESTDIR)/usr/lib/mozilla/native-messaging-hosts $(DESTDIR)/etc/firefox-esr
-	$(INSTALL_DATA) contrib/firefox/extension/* $(FF_EXT)/
-	sed 's|@PREFIX@|$(PREFIX)|g' contrib/firefox/native-messaging-host.json > $(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json
-	$(INSTALL_DATA) contrib/firefox/prefs.js $(DESTDIR)/etc/firefox-esr/ozwell-computer.js
+	# Chromium: the extension behind the cookie API and its native messaging host manifest (the
+	# host itself is bin/ozwell-computer-browser-host); policies (reopen the previous session,
+	# no password manager or sign-in) and flags (no first run or keyring, AT-SPI on). Not
+	# conffiles: replaced on upgrade, like the extension.
+	$(INSTALL) -d $(CR_EXT) $(DESTDIR)/etc/chromium/native-messaging-hosts $(DESTDIR)/etc/chromium/policies/managed $(DESTDIR)/etc/chromium.d
+	$(INSTALL_DATA) contrib/chromium/extension/* $(CR_EXT)/
+	sed 's|@PREFIX@|$(PREFIX)|g' contrib/chromium/native-messaging-host.json > $(DESTDIR)/etc/chromium/native-messaging-hosts/ozwell_computer.json
+	$(INSTALL_DATA) contrib/chromium/policies.json $(DESTDIR)/etc/chromium/policies/managed/ozwell-computer.json
+	$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer
+	# Older versions drove Firefox instead (the .deb removes these itself; a git install doesn't).
+	rm -rf '$(DESTDIR)/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/ozwell-computer@mieweb.com' \
+		$(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json $(DESTDIR)/etc/firefox-esr/ozwell-computer.js
 	# Last: the source commit marks a complete install for in-app updates from git (bin/ozwell-computer-upgrade).
 	rev=$$(git rev-parse --verify -q HEAD 2>/dev/null); if [ -n "$$rev" ]; then echo "$$rev" > $(DESTAPP)/REVISION; else rm -f $(DESTAPP)/REVISION; fi
 

@@ -37,7 +37,7 @@
 --depends tesseract-ocr
 --depends fonts-dejavu-core
 --depends fonts-noto-core
---deb-suggests firefox-esr
+--depends chromium
 --deb-suggests xterm
 --deb-suggests zenity
 --config-files /etc/default/ozwell-computer

@@ -254,12 +254,14 @@ describe('MCP', () => {
 describe('accessibility', () => {
   it('finds and presses GTK buttons', async () => {
     await api('POST', '/api/v1/apps/launch', { command: 'sh', args: ['-c', 'zenity --entry --text=Name? > /tmp/oz-a11y.txt'] });
+    // Searches stay in zenity's window: another app (a browser's address bar) has text fields too.
+    const win = await waitFor(async () => (await api('GET', '/api/v1/windows')).body.windows.find((w: any) => /zenity/i.test(w.app_instance)) ?? null);
     const tf = await waitFor(async () => {
-      const r = (await api('POST', '/api/v1/a11y/find', { role: 'text_field' })).body;
+      const r = (await api('POST', '/api/v1/a11y/find', { role: 'text_field', window: win.id })).body;
       return r.matches?.length ? r : null;
     });
     expect((await api('POST', '/api/v1/a11y/act', { snapshot_id: tf.snapshot_id, element_id: tf.matches[0].element_id, action: 'set_value', value: 'Grace' })).body.ok).toBe(true);
-    const ok = (await api('POST', '/api/v1/a11y/find', { role: 'button', name: 'OK' })).body;
+    const ok = (await api('POST', '/api/v1/a11y/find', { role: 'button', name: 'OK', window: win.id })).body;
     const r = await api('POST', '/api/v1/a11y/act', { snapshot_id: ok.snapshot_id, element_id: ok.matches[0].element_id, action: 'press' });
     expect(r.body).toMatchObject({ ok: true, delivery: 'background' });
     expect(await waitFor(async () => (await exec('cat /tmp/oz-a11y.txt 2>/dev/null')).stdout)).toBe('Grace\n');

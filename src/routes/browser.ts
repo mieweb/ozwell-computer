@@ -7,7 +7,7 @@ import { errors, prop, record } from './schemas.js';
 
 const domainDoc = 'Cookie domain: ".example.com" for a domain cookie (also sent to subdomains), "example.com" for a host-only cookie';
 
-export const cookie = record('A cookie in the desktop\'s Firefox', {
+export const cookie = record('A cookie in the desktop\'s Chromium', {
   name: prop('string', 'Cookie name'),
   value: prop('string', 'Cookie value'),
   domain: prop('string', 'Domain, with a leading dot for a domain cookie (also sent to subdomains)'),
@@ -19,8 +19,8 @@ export const cookie = record('A cookie in the desktop\'s Firefox', {
   expires: prop(['number', 'null'], 'Expiry as Unix time in seconds, or null for a session cookie'),
 });
 
-const unavailable = 'Fails with 404 target_unavailable when Firefox is not running or its ozwell-computer extension is not connected ' +
-  '(a call waits up to 10 s for a Firefox that is still starting). Disabled when OZWELL_COMPUTER_EXEC=false.';
+const unavailable = 'Fails with 404 target_unavailable when Chromium is not running or its ozwell-computer extension is not connected ' +
+  '(a call waits up to 10 s for a Chromium that is still starting). Disabled when OZWELL_COMPUTER_EXEC=false.';
 
 export default async function browserRoutes(app: FastifyInstance, ctx: AppContext) {
   const { config } = ctx;
@@ -37,14 +37,14 @@ export default async function browserRoutes(app: FastifyInstance, ctx: AppContex
   app.get('/api/v1/browser/cookies', {
     preHandler: gate,
     schema: {
-      tags: ['browser'], summary: 'List Firefox cookies',
-      description: 'Cookies in the desktop\'s Firefox (first-party, default store), sorted by domain, path and name. ' + unavailable,
+      tags: ['browser'], summary: 'List Chromium cookies',
+      description: 'Cookies in the desktop\'s Chromium (first-party, default store), sorted by domain, path and name. ' + unavailable,
       querystring: {
         type: 'object',
         properties: {
           domain: prop('string', 'Only cookies of this domain and its subdomains (a leading dot is ignored)'),
           name: prop('string', 'Only cookies with this name'),
-          url: prop('string', 'Only cookies Firefox would send to this http(s) URL'),
+          url: prop('string', 'Only cookies Chromium would send to this http(s) URL'),
         },
       },
       response: { 200: record('Matching cookies', { cookies: prop('array', 'The cookies', { items: cookie }) }), ...errors },
@@ -54,7 +54,7 @@ export default async function browserRoutes(app: FastifyInstance, ctx: AppContex
   app.put('/api/v1/browser/cookies', {
     preHandler: gate,
     schema: {
-      tags: ['browser'], summary: 'Set a Firefox cookie',
+      tags: ['browser'], summary: 'Set a Chromium cookie',
       description: 'Creates or replaces the cookie with this name, domain and path, e.g. to sign the browser in. Pages already open ' +
         'see it on their next request (reload them). ' + unavailable,
       body: {
@@ -78,7 +78,7 @@ export default async function browserRoutes(app: FastifyInstance, ctx: AppContex
   app.delete('/api/v1/browser/cookies', {
     preHandler: gate,
     schema: {
-      tags: ['browser'], summary: 'Delete Firefox cookies',
+      tags: ['browser'], summary: 'Delete Chromium cookies',
       description: 'Deletes the cookies with this name and exact domain (on every path unless path is given), and returns them. ' + unavailable,
       querystring: {
         type: 'object', required: ['name', 'domain'],

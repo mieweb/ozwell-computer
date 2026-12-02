@@ -62,6 +62,11 @@ export const ConfigSchema = z.object({
   strictResponses: bool,
   /** CPU capacity to report, for limits the container can't see (e.g. on an LXC around a Docker host). */
   cpus: z.coerce.number().positive().optional(),
+  /**
+   * Once, move the desktop user's Firefox tabs and cookies into Chromium (closing Firefox).
+   * Only the packaged service turns it on: it is for desktops an earlier version ran.
+   */
+  firefoxImport: bool,
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -89,6 +94,7 @@ export function defaults(): Config {
     frameAncestors: [],
     strictResponses: false,
     cpus: undefined,
+    firefoxImport: false,
   };
 }
 
@@ -113,6 +119,7 @@ const ENV_MAP: Record<string, keyof Config> = {
   OZWELL_COMPUTER_FRAME_ANCESTORS: 'frameAncestors',
   OZWELL_COMPUTER_STRICT_RESPONSES: 'strictResponses',
   OZWELL_COMPUTER_CPUS: 'cpus',
+  OZWELL_COMPUTER_FIREFOX_IMPORT: 'firefoxImport',
 };
 
 const FLAG_MAP: Record<string, keyof Config> = {

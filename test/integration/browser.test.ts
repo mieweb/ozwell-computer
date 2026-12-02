@@ -1,6 +1,6 @@
 /**
- * The cookie API and its MCP tools against the real Firefox in the container: cookies set
- * through it reach the sites Firefox loads, and cookies those sites set can be read back.
+ * The cookie API and its MCP tools against the real Chromium in the container: cookies set
+ * through it reach the sites Chromium loads, and cookies those sites set can be read back.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -21,11 +21,11 @@ const site = `require('http').createServer((q, r) => {
   r.end('ok');
 }).listen(${PORT}, '127.0.0.1')`;
 
-const stopFirefox = () => exec('pkill -x firefox-esr; for i in $(seq 100); do pgrep -x firefox-esr >/dev/null || exit 0; sleep 0.1; done; pkill -KILL -x firefox-esr');
-// Firefox restores the previous session's tabs, so each run uses its own page paths.
+const stopChromium = () => exec('pkill -x chromium; for i in $(seq 100); do pgrep -x chromium >/dev/null || exit 0; sleep 0.1; done; pkill -KILL -x chromium');
+// Chromium restores the previous session's tabs, so each run uses its own page paths.
 const RUN = Date.now().toString(36);
-const open = (path: string) => api('POST', '/api/v1/apps/launch', { command: 'firefox-esr', args: [SITE + path + `?${RUN}`] });
-/** The Cookie header Firefox sent for a page. */
+const open = (path: string) => api('POST', '/api/v1/apps/launch', { command: 'chromium', args: [SITE + path + `?${RUN}`] });
+/** The Cookie header Chromium sent for a page. */
 const sentFor = (path: string) => waitFor(async () => {
   const key = `${path}?${RUN} `;
   const line = (await exec(`cat ${LOG} 2>/dev/null`)).stdout.split('\n').find((l) => l.startsWith(key));
@@ -41,7 +41,7 @@ async function tool(name: string, args: Record<string, unknown> = {}): Promise<a
 }
 
 beforeAll(async () => {
-  await stopFirefox();
+  await stopChromium();
   await exec(`rm -f ${LOG}; ${KILL_SITE}; cat > ${SCRIPT} <<'EOF'\n${site}\nEOF\n(node ${SCRIPT} >/dev/null 2>&1 &)`);
   await waitFor(async () => (await exec(`curl -so /dev/null -w '%{http_code}' ${SITE}/`)).stdout === '200');
   client = new Client({ name: 'oz-browser-tools', version: '1.0.0' });
@@ -50,19 +50,19 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await api('DELETE', '/api/v1/browser/cookies?name=site_set&domain=127.0.0.1').catch(() => undefined);
-  await stopFirefox();
+  await stopChromium();
   await exec(`${KILL_SITE}; rm -f ${LOG} ${SCRIPT}`);
   await transport?.terminateSession().catch(() => undefined);
   await client?.close();
 });
 
 describe('browser cookies', () => {
-  it('fail clearly without Firefox, and wait for one that is starting', async () => {
+  it('fail clearly without Chromium, and wait for one that is starting', async () => {
     const r = await api('GET', '/api/v1/browser/cookies');
     expect(r.status).toBe(404);
     expect(r.body.error.reason).toBe('target_unavailable');
     expect((await api('GET', '/api/v1/capabilities')).body.features.browser.available).toBe(false);
-    await api('POST', '/api/v1/apps/launch', { command: 'firefox-esr', args: ['about:blank'] });
+    await api('POST', '/api/v1/apps/launch', { command: 'chromium', args: ['about:blank'] });
     const listed = await api('GET', '/api/v1/browser/cookies?domain=127.0.0.1');
     expect(listed.status).toBe(200);
     expect(listed.body.cookies).toBeInstanceOf(Array);

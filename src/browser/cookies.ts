@@ -1,8 +1,8 @@
 import { ApiError } from '../errors.js';
 import type { BrowserBridge } from './bridge.js';
 
-// Cookies in the desktop's Firefox, through its ozwell-computer extension (the
-// WebExtension cookies API). Domains follow the cookie-jar convention, in and out: a
+// Cookies in the desktop's Chromium, through its ozwell-computer extension (the
+// chrome.cookies API). Domains follow the cookie-jar convention, in and out: a
 // leading dot (".example.com") is a domain cookie, also sent to subdomains; without one
 // ("example.com") the cookie is host-only. So a cookie read with getCookies can be set
 // again as is. Only first-party (unpartitioned) cookies of the default store are covered.
@@ -39,7 +39,7 @@ export interface SetCookie {
 
 export interface CookieQuery { domain?: string; name?: string; url?: string }
 
-/** A cookie as the WebExtension API reports it. */
+/** A cookie as the extension cookies API reports it. */
 interface WebExtCookie {
   name: string; value: string; domain: string; hostOnly: boolean; path: string; secure: boolean; httpOnly: boolean;
   sameSite: 'no_restriction' | 'lax' | 'strict' | 'unspecified'; session: boolean; expirationDate?: number;
@@ -49,7 +49,7 @@ const HOST = /^(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9
 
 /**
  * The host part of a cookie domain (without its leading dot), validated and in the form
- * Firefox stores it: as a URL would parse it, so e.g. 127.1 becomes 127.0.0.1.
+ * the browser stores it: as a URL would parse it, so e.g. 127.1 becomes 127.0.0.1.
  */
 function hostOf(domain: string): string {
   const host = domain.startsWith('.') ? domain.slice(1) : domain;
@@ -120,7 +120,7 @@ export async function setCookie(bridge: BrowserBridge, c: SetCookie): Promise<Co
   // cookies.set answers with whichever cookie of that name the URL would get (a host-only
   // and a domain cookie can both match): read back the one that was set.
   const stored = await exact(bridge, c.name, c.domain, path);
-  if (!stored[0]) throw new ApiError('invalid_request', 'Firefox did not keep the cookie (is expires in the past?)');
+  if (!stored[0]) throw new ApiError('invalid_request', 'Chromium did not keep the cookie (is expires in the past?)');
   return stored[0];
 }
 
