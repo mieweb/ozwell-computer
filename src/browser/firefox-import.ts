@@ -20,8 +20,8 @@
  *  4. It starts Chromium if Firefox was running (also with nothing to import), waits for
  *     the extension, sets the cookies through it, and then opens the tabs.
  *  5. It records the outcome (counts only) in ~/.config/ozwell-computer/firefox-import.json.
- *     If Chromium's extension doesn't connect, or goes away while the cookies are set, it
- *     records nothing and tries again on the next server start (setting a cookie again
+ *     If Chromium doesn't start, its extension doesn't connect, or it goes away while the
+ *     cookies are set, it records nothing and tries again on the next server start (setting a cookie again
  *     replaces it, so a partial run is simply repeated). firefox-import.pending keeps what
  *     it needs from the first try: that Firefox was running, so Chromium is started.
  *
@@ -352,7 +352,15 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
 
   const result: ImportResult = { at: new Date().toISOString(), profile, firefox_was_running: running, ...(stoppedBy ? { firefox_stopped_by: stoppedBy } : {}), tabs: session.tabs.length, cookies: 0, cookies_failed: 0 };
   // Firefox was closed: replace it with Chromium, also when there's nothing to bring over.
-  if (running) await o.launch('chromium', []).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot start Chromium'));
+  // If that fails, record nothing: the next start tries again (the pending file says why).
+  if (running) {
+    try {
+      await o.launch('chromium', []);
+    } catch (e) {
+      o.log.warn({ err: (e as Error).message }, 'firefox import: cannot start Chromium; trying again at the next start');
+      return null;
+    }
+  }
   if (!cookies.length && !session.tabs.length) return done(result);
 
   const waitMs = o.connectWaitMs ?? 120_000;

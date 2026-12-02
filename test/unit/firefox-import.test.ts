@@ -280,6 +280,19 @@ describe('importing into Chromium', () => {
     expect(existsSync(importRecordPath(home))).toBe(true);
   });
 
+  it('when Chromium cannot be started, records nothing, and starts it on a later start', async () => {
+    const home = firefoxHome();
+    writeFileSync(join(home, '.config/mozilla/firefox/abc.default-esr/sessionstore.jsonlz4'),
+      mozLz4Literal(Buffer.from(JSON.stringify({ windows: [{ tabs: [{ entries: [{ url: 'about:blank' }] }] }] }))));
+    const { steps, bridge, launch } = fakes();
+    const failing = async () => { throw new Error('spawn chromium EAGAIN'); };
+    expect(await importFirefoxSession({ bridge, log, launch: failing, home, findPids: async () => [691], matchProfile: async (_, p) => p, stop: async () => 'window' })).toBeNull();
+    expect(existsSync(importRecordPath(home))).toBe(false);
+    // Firefox is gone now; the pending record says it was running, so Chromium is started.
+    expect(await importFirefoxSession({ bridge, log, launch, home, findPids: async () => [] })).toMatchObject({ firefox_was_running: true, firefox_stopped_by: 'window' });
+    expect(steps).toEqual(['launch chromium']);
+  });
+
   it('when Chromium\'s extension never connects or goes away, records nothing and finishes on a later start', async () => {
     const home = firefoxHome();
     const opts = { log, home, connectWaitMs: 10, findPids: async () => [691], matchProfile: async (_: string, p: number[]) => p, stop: async () => 'window' as const };
