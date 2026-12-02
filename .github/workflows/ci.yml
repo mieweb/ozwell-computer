@@ -59,6 +59,48 @@ jobs:
         working-directory: .
       - run: npm run typecheck
       - run: npm test
+      - name: Pack the standalone Orchestrator
+        run: |
+          version="0.0.0-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then version=${GITHUB_REF_NAME#v}; fi
+          npm version "$version" --no-git-tag-version
+          out="$RUNNER_TEMP/ozwell-package"
+          mkdir "$out"
+          npm pack --pack-destination "$out"
+          mv "$out"/*.tgz "$out/ozwell-orchestrator.tgz"
+      - name: Install with npx and restart without its cache
+        working-directory: ${{ runner.temp }}
+        run: |
+          cache="$RUNNER_TEMP/ozwell-npx-cache"
+          package="$RUNNER_TEMP/ozwell-package/ozwell-orchestrator.tgz"
+          sudo env PATH="$PATH" npm_config_cache="$cache" npx --yes --package="$package" \
+            ozwell-orchestrator setup --public-url https://orchestrator.example.test
+          sudo mv "$cache" "$cache.saved"
+          sudo systemctl restart ozwell-computer-orchestrator
+          status=$(curl -fsS --retry 10 --retry-connrefused --retry-delay 1 \
+            --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health)
+          test "$status" = 204
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/devices)" = 401
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ozwell-orchestrator-npm
+          path: ${{ runner.temp }}/ozwell-package/ozwell-orchestrator.tgz
+          if-no-files-found: error
+
+  orchestrator-release:
+    if: github.event_name == 'release'
+    needs: orchestrator
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ozwell-orchestrator-npm
+      - name: Attach the tested npx package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" ozwell-orchestrator.tgz --repo "$GITHUB_REPOSITORY" --clobber
 
   image:
     env:

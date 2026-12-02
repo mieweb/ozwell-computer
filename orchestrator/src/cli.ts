@@ -31,6 +31,7 @@
 //   ORCHESTRATOR_DATA_DIR / DATABASE_URL  pilot persistent directory or absolute sqlite URL.
 //   ORCHESTRATOR_PUBLIC_URL fixed HTTPS origin for remote connector enrollment URLs.
 import { readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { providerFromUri } from './providers/index.ts';
 import { InstanceClient } from './instance-client.ts';
 import { isReady, loadCatalog } from './mcp.ts';
@@ -45,7 +46,7 @@ import { buildDeviceServer } from './device-server.ts';
 import { deviceDatabasePath } from './device-config.ts';
 
 const env = process.env;
-const die = (m: string) => { process.stderr.write(`ozwell-computer-orchestrator: ${m}\n`); process.exit(2); };
+const die = (m: string) => { process.stderr.write(`ozwell-orchestrator: ${m}\n`); process.exit(2); };
 
 const deviceMode = process.argv.includes('--device-mode') || ['1', 'true', 'yes'].includes((env.ORCHESTRATOR_DEVICE_MODE ?? '').toLowerCase());
 const uri = env.PROVIDER_URI || (deviceMode ? undefined : die('PROVIDER_URI is required (e.g. docker:///var/run/docker.sock), or enable ORCHESTRATOR_DEVICE_MODE=true'));
@@ -54,7 +55,7 @@ const psk = env.ORCHESTRATOR_TOKEN || (authDisabled ? null : die('ORCHESTRATOR_T
 if (deviceMode && (authDisabled || !psk)) die('registered-device mode requires ORCHESTRATOR_TOKEN and cannot disable authentication');
 const host = env.ORCHESTRATOR_HOST || '127.0.0.1';
 if (deviceMode && !['127.0.0.1', '::1', 'localhost'].includes(host) && !env.ORCHESTRATOR_PUBLIC_URL) die('ORCHESTRATOR_PUBLIC_URL=https://<host> is required for a non-loopback registered-device listener');
-const version: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+const version: string = JSON.parse(readFileSync(findPackageJSON(import.meta.url)!, 'utf8')).version;
 const rawMax = env.ORCHESTRATOR_MAX_INSTANCES;
 if (rawMax !== undefined && !/^\d+$/.test(rawMax)) die('ORCHESTRATOR_MAX_INSTANCES must be a non-negative integer');
 const maxInstances = rawMax === undefined ? undefined : Number(rawMax);

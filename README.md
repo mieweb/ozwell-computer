@@ -28,6 +28,10 @@ or Linux host. The owner chooses which desktop, shell and file APIs to share;
 all three are ON for a fresh Neb until the owner saves a different selection. The computer service continues
 to provide its virtual X11 desktop.
 
+Orchestrator has a separate Node.js package, `@mieweb/ozwell-orchestrator`.
+Install its Linux service with `npx` using a release or the pull request's CI
+tarball. [Linux installation](docs/orchestrator.md#install-the-linux-system-service)
+
 The [registered-device orchestrator pilot](docs/orchestrator.md#runnable-reverse-channel-pilot)
 connects Linux, macOS and [Windows](docs/neb.md#windows) daemons through outbound
 authenticated channels. Each daemon reports its OS user/session and desktop lock

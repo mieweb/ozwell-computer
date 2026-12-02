@@ -5,6 +5,19 @@ devices and `ozwell-computer` virtual Linux/X11 desktops. Device connections and
 managed-computer provisioning are independent; a local device installation can
 run without a provisioning provider.
 
+The `@mieweb/ozwell-orchestrator` package provides the `ozwell-orchestrator`
+server and admin commands. On Linux with systemd and Node.js 24+, `setup`
+installs and starts the device service behind your HTTPS proxy.
+
+Once the package is published to npm, use your public hostname in this command.
+
+```bash
+sudo npx --yes @mieweb/ozwell-orchestrator setup --public-url https://orchestrator.example.com
+```
+
+To try this branch before publication, use the CI tarball or pack the checkout.
+[Linux installation and verification](../docs/orchestrator.md#install-the-linux-system-service)
+
 - [Orchestrator guide](../docs/orchestrator.md): architecture, standalone setup,
   device enrollment, mixed-device/VM workflows, MCP tools, providers and operations.
 - [Neb guide](../docs/neb.md): install and configure the actual-device agent on
@@ -15,3 +28,13 @@ run without a provisioning provider.
 Run examples from the working directory stated in the guide. The current device
 pilot uses trusted operator credentials; the guide distinguishes it from the
 planned authorization model.
+
+## Publishing a release to npm
+
+The release workflow builds `ozwell-orchestrator.tgz` with the version from
+the GitHub release tag and attaches it to the release. An npm maintainer can
+publish the downloaded release asset directly.
+
+```bash
+npm publish ./ozwell-orchestrator.tgz --access public
+```

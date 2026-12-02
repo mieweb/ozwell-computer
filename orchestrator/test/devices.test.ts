@@ -181,6 +181,18 @@ describe('registered device pilot', () => {
     expect(service.hub.status('alice', device.device_id)).toMatchObject({ online: false, status: { session: { state: 'locked' } } });
   });
 
+  it('accepts an explicit admin env file as the only credential source', async () => {
+    const envFile = join(temp, 'service.env');
+    const args = ['--url', base, '--user', 'alice', '--env-file', envFile, 'list'];
+    await writeFile(envFile, 'PROVIDER_URI=unused\n');
+    await expect(deviceAdmin(args)).rejects.toThrow('Missing ORCHESTRATOR_TOKEN');
+    await expect(deviceAdmin([...args, '--token-file', 'unused'])).rejects.toThrow('exactly one');
+    await writeFile(envFile, `ORCHESTRATOR_TOKEN="${token}"\n`);
+    const output: string[] = [];
+    await deviceAdmin(args, text => output.push(text));
+    expect(JSON.parse(output[0])).toEqual({ devices: [] });
+  });
+
   it('runs the token-file CLI for enrollment, discovery, acquire/call/release without printing credentials', async () => {
     const tokenFile = join(temp, 'management-token'); await writeFile(tokenFile, token, { mode: 0o600 });
     const enrollmentFile = join(temp, 'enrollment-token');

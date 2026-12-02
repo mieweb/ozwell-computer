@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import pkg from '../package.json' with { type: 'json' };
+
+const usage = `Usage: ozwell-orchestrator [--device-mode]
+       ozwell-orchestrator setup --public-url <https-origin>
+       ozwell-orchestrator device-admin [options] <command>
+       ozwell-orchestrator admin <command> [options]
+
+Run the service in the foreground, or use setup to install the Linux systemd service.
+Use device-admin for Neb enrollment and leases, and admin for virtual computers.
+Use --help with a command for its options. Use --version to print the package version.`;
+
+const [command, ...args] = process.argv.slice(2);
+try {
+  if (['--help', '-h', 'help'].includes(command)) {
+    console.log(usage);
+  } else if (command === '--version') {
+    console.log(pkg.version);
+  } else if (command === 'setup') {
+    const { runSetup } = await import('../dist/orchestrator/src/setup.js');
+    await runSetup(args);
+  } else if (command === 'device-admin') {
+    const { deviceAdmin } = await import('../dist/orchestrator/src/device-admin.js');
+    await deviceAdmin(args);
+  } else if (command === 'admin') {
+    const { prepareAdminEnv } = await import('../dist/orchestrator/src/admin-env.js');
+    prepareAdminEnv(pathToFileURL(resolve('.env')));
+    await import('../dist/orchestrator/src/telemetry.js');
+    const { main } = await import('../dist/orchestrator/src/admin.js');
+    await main(args);
+  } else if ((command === undefined || command === '--device-mode') && !args.length) {
+    if (existsSync('.env')) process.loadEnvFile('.env');
+    // Register OpenTelemetry hooks before any instrumented server dependencies load.
+    await import('../dist/orchestrator/src/telemetry.js');
+    await import('../dist/orchestrator/src/cli.js');
+    if (process.platform === 'linux' && process.env.NOTIFY_SOCKET) {
+      execFileSync('/usr/bin/systemd-notify', ['--ready']);
+    }
+  } else {
+    console.error(usage);
+    process.exitCode = 2;
+  }
+} catch (error) {
+  console.error(`ozwell-orchestrator: ${error.message}`);
+  process.exit(1);
+}

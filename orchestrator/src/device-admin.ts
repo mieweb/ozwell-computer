@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { readFile, writeFile, chmod } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { parseEnv } from 'node:util';
 
 const usage = `Registered-device pilot client (Node 24+)
-  node src/device-admin.ts --token-file <file> --user <owner> [--agent <name>] <command>
+  ozwell-orchestrator device-admin (--token-file <file> | --env-file <file>) --user <owner> [--agent <name>] <command>
 
 Commands:
   enroll --out <file>                     Write a one-time connector enrollment credential
@@ -16,6 +17,7 @@ Commands:
   revoke <device_id>                      Revoke this registration and close its channel
 
 Options: --url <origin> (default http://127.0.0.1:8080), --ttl-ms <1000..300000>
+With --env-file, use ORCHESTRATOR_TOKEN from the specified server configuration.
 The management token and trusted owner/agent headers are a pilot trust boundary;
 they are not individual-user OAuth credentials. No credential is placed in a URL.`;
 
@@ -23,7 +25,7 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   if (argv.includes('--help') || argv.includes('-h')) { output(usage); return; }
   const options: Record<string, string> = {};
   const positional: string[] = [];
-  const allowed = new Set(['url', 'token-file', 'user', 'agent', 'out', 'ttl-ms', 'lease-file', 'args-file']);
+  const allowed = new Set(['url', 'token-file', 'env-file', 'user', 'agent', 'out', 'ttl-ms', 'lease-file', 'args-file']);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (!arg.startsWith('--')) { positional.push(arg); continue; }
@@ -37,12 +39,15 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   if (!command || !methods[command]) throw new Error('Choose a command; use --help');
   const expected = command === 'call' ? 3 : ['enroll', 'list'].includes(command) ? 1 : 2;
   if (positional.length !== expected) throw new Error(`Unexpected command arguments for ${command}; use --help`);
-  if (!options['token-file'] || !options.user) throw new Error('--token-file and --user are required');
+  const envFile = options['env-file'];
+  const tokenFile = options['token-file'];
+  if (Boolean(tokenFile) === Boolean(envFile)) throw new Error('Choose exactly one of --token-file or --env-file');
+  if (!options.user) throw new Error('--user is required');
   const base = new URL(options.url || 'http://127.0.0.1:8080');
   if (base.username || base.password || base.search || base.hash || base.pathname !== '/' || !['http:', 'https:'].includes(base.protocol)) throw new Error('--url must be an HTTP(S) origin without credentials');
   if (base.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)) throw new Error('Remote requests require HTTPS');
-  const credential = (await readFile(options['token-file'], 'utf8')).trim();
-  if (!credential) throw new Error('Token file is empty');
+  const credential = envFile ? parseEnv(await readFile(envFile, 'utf8')).ORCHESTRATOR_TOKEN : (await readFile(tokenFile, 'utf8')).trim();
+  if (!credential) throw new Error(envFile ? 'Missing ORCHESTRATOR_TOKEN in --env-file' : 'Token file is empty');
   let path = '/api/v1/devices';
   let body: Record<string, unknown> | undefined;
   if (command === 'enroll') {

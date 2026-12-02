@@ -14,7 +14,7 @@ Platform installation and local owner setup belong in the [Neb guide](neb.md).
 
 | Component | Role | Default listener and entry point |
 |---|---|---|
-| **Orchestrator** | Authenticated discovery, enrollment, routing and optional virtual-computer provisioning | `127.0.0.1:8080`, `npm start` in `orchestrator/` |
+| **Orchestrator** | Authenticated discovery, enrollment, routing and optional virtual-computer provisioning | Port `8080`, `ozwell-orchestrator` |
 | **Nebuchadnezzar** | Executes on an actual Mac, Windows or Linux device under its OS account and local sharing policy | `2069`, `neb` / `nebuchadnezzar`, or `dist/neb/cli.js` |
 | **ozwell-computer** | Runs a virtual Linux/X11 desktop in a container or VM | `8080`, `ozwell-computer` or `dist/cli.js` |
 
@@ -32,9 +32,9 @@ flowchart LR
         win["Neb on Windows"]
         linux["Neb on Linux"]
     end
-    subgraph server["Orchestrator server"]
+    subgraph server["Orchestrator deployment"]
         edge["nginx · orchestrator.example.com:443"]
-        orch["Orchestrator · 127.0.0.1:8080"]
+        orch["Orchestrator · internal HTTP port 8080"]
         registry[("Device registry")]
         edge -->|"HTTP + WebSocket upgrade"| orch
         orch --- registry
@@ -80,8 +80,82 @@ configuration are not enabled by the commands below.
 
 ### Start the standalone Orchestrator
 
-Use Node.js 24 or newer. From the repository root, install both dependency sets
-and build the runtime that will run on the device:
+#### Install the Linux system service
+
+Use a Linux host with systemd, npm, `flock` (util-linux) and a system-wide
+Node.js 24 or newer under `/usr` or `/opt`. Setup installs runtime dependencies
+from the npm registry, including when you supply a tarball. Choose the
+HTTPS hostname your devices will use. Once `@mieweb/ozwell-orchestrator` has
+its first public npm release, run this command on the server.
+
+```bash
+sudo npx --yes @mieweb/ozwell-orchestrator setup --public-url https://orchestrator.example.com
+```
+
+To keep the operator CLI on your PATH, install the published package globally and run setup.
+
+```bash
+sudo npm install -g @mieweb/ozwell-orchestrator
+sudo ozwell-orchestrator setup --public-url https://orchestrator.example.com
+```
+
+**Before the first npm release**, download the `ozwell-orchestrator-npm`
+artifact from the pull request's successful CI run. Extract
+`ozwell-orchestrator.tgz` from the artifact ZIP. GitHub releases built with
+this workflow also attach `ozwell-orchestrator.tgz` directly. For a release
+that lists this asset, substitute its tag for `vX.Y.Z` in the following command.
+
+```bash
+sudo npx --yes --package=https://github.com/mieweb/ozwell-computer/releases/download/vX.Y.Z/ozwell-orchestrator.tgz ozwell-orchestrator setup --public-url https://orchestrator.example.com
+```
+
+To build the same package locally instead, run these commands in the repository
+root on a development machine. The resulting tarball includes the version in
+its filename.
+
+```bash
+npm ci --prefix orchestrator
+pack_dir="$(mktemp -d)"
+npm pack ./orchestrator --pack-destination "$pack_dir"
+```
+
+Copy the `.tgz` to the Linux server and pass its absolute path to
+`npx`. This example assumes the file is at `/tmp/ozwell-orchestrator.tgz`.
+
+```bash
+sudo npx --yes --package=/tmp/ozwell-orchestrator.tgz ozwell-orchestrator setup \
+  --public-url https://orchestrator.example.com
+```
+
+Setup installs the runtime under `/opt/ozwell-orchestrator`, generates the
+management credential and starts `ozwell-computer-orchestrator.service` in
+device mode. The service reads its root-only configuration from
+`/etc/default/ozwell-computer-orchestrator` and stores its registry in
+`/var/lib/ozwell-orchestrator/orchestrator.sqlite`. It continues running after
+you log out or clear the npm cache.
+
+To upgrade, rerun setup with the new package and the same public origin. Setup
+preserves the existing environment file and device registry. An existing
+manually installed unit with the same name must be managed separately.
+
+```bash
+systemctl is-active ozwell-computer-orchestrator
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/health
+```
+
+Expect `active` and HTTP `204`, respectively. Use
+`journalctl -u ozwell-computer-orchestrator` to inspect startup logs.
+
+The setup listener binds to `0.0.0.0:8080` so a reverse proxy outside the guest
+can reach it. Configure the proxy upstream as `http://<guest-private-IP>:8080`
+and limit access to this port to the proxy and local operators. For a proxy on
+the same machine, set `ORCHESTRATOR_HOST=127.0.0.1` in the service environment
+file and restart the unit. The public origin stays the same in either topology.
+
+#### Run from a checkout
+
+For a foreground development run, start in the repository root. The first
+two commands build Neb for testing on the same machine.
 
 ```bash
 npm ci
@@ -97,7 +171,7 @@ These are POSIX shell examples; platform-specific device startup commands are in
 [neb.md](neb.md). Keep the token file private. `npm start` loads
 `orchestrator/.env` when present; environment variables take precedence. Ensure
 an existing `.env` has no `PROVIDER_URI` if this run should disable provisioning.
-The listener defaults to `127.0.0.1:8080`. Device mode requires authentication.
+The foreground listener defaults to `127.0.0.1:8080`. Device mode requires authentication.
 For a same-host debug run with ozwell-computer already on 8080, add
 `ORCHESTRATOR_PORT=8090` to the start command. For direct loopback access, use
 `http://127.0.0.1:8090` for Neb's `--orchestrator`, the admin CLI's `--url`
@@ -110,7 +184,7 @@ SQLite defaults to `orchestrator.sqlite` in the platform's user-data directory:
 | macOS | `~/Library/Application Support/ozwell-orchestrator` |
 | Linux | `$XDG_DATA_HOME/ozwell-orchestrator`, otherwise `~/.local/share/ozwell-orchestrator` |
 | Windows | `%LOCALAPPDATA%\ozwell-orchestrator` |
-| Orchestrator container | `/var/lib/ozwell-orchestrator` |
+| Linux system service or Orchestrator container | `/var/lib/ozwell-orchestrator` |
 
 Set `ORCHESTRATOR_DATA_DIR` to an absolute directory, or select a file with
 `DATABASE_URL=sqlite:///absolute/path/registry.sqlite`. Unsupported database URLs
@@ -119,14 +193,20 @@ Use one process/replica for device mode. Independent SQLite files and a shared
 network-mounted WAL file do not provide cluster coordination.
 
 For remote devices, set `ORCHESTRATOR_PUBLIC_URL=https://orchestrator.example.com`
-in the server environment before starting Orchestrator, substituting a hostname
-the devices can resolve and reach. Configure nginx on that host to terminate TLS
-on 443 and forward requests to `http://127.0.0.1:8080`. Forward WebSocket
+in the server environment before starting Orchestrator. The systemd setup command
+records this value for you. Configure nginx to terminate TLS on 443 and forward
+requests to the Orchestrator listener on port 8080. Forward WebSocket
 upgrades at `/device/v1/connect` and allow streaming MCP responses at `/mcp`.
 Neb's `--orchestrator` must match that HTTPS origin. For local debugging, HTTP
 is supported on loopback. Machine enrollment and connector routes authenticate
 with their own credentials and must be reachable without a browser-login redirect.
-The provider's browser login handles a separate identity boundary.
+If the hosting platform applies browser sign-in to an entire HTTP service, use
+a dedicated device endpoint for `POST /device/v1/enroll` and the WebSocket
+upgrade at `GET /device/v1/connect`. Set the public origin to that endpoint's
+hostname, and keep management and MCP traffic on the trusted operator route.
+Where the proxy also forwards `GET /health`, request
+`https://orchestrator.example.com/health` from a device's network to verify DNS,
+TLS and proxy routing.
 
 When upgrading an existing proxied server from 8090, point nginx at the new
 upstream port and keep the external HTTPS origin. Enrolled devices continue to
@@ -136,12 +216,28 @@ connector state at the new origin.
 
 ### Enroll and connect a device
 
-In another terminal, from `orchestrator/`, issue a credential for the intended
-owner:
+Choose the admin command for your installation. For the Linux service, run
+this shell function on the server. The CLI reads the management credential
+directly from the root-only service environment.
 
 ```bash
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token \
-  --user alice enroll --out /tmp/ozwell-device-enrollment
+device_admin() {
+  sudo /opt/ozwell-orchestrator/current/node_modules/.bin/ozwell-orchestrator device-admin \
+    --env-file /etc/default/ozwell-computer-orchestrator "$@"
+}
+```
+
+For a foreground checkout, open a second terminal in `orchestrator/` and use
+the token file from the startup example.
+
+```bash
+device_admin() { node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token "$@"; }
+```
+
+Then issue a credential for the intended owner.
+
+```bash
+device_admin --user alice enroll --out /tmp/ozwell-device-enrollment
 ```
 
 The credential is owner-bound, single-use and expires after five minutes by
@@ -150,12 +246,12 @@ target device if it runs elsewhere; the management token stays with the
 operator. For a remote Orchestrator, add `--url https://orchestrator.example.com`
 to administrative commands.
 
-On the target, install its backend and review local sharing as described in
-[neb.md](neb.md). From the repository root on a configured target:
+On the target, install Neb and its backend, then review local sharing using the
+instructions in [neb.md](neb.md). Run the connector under the target OS account.
 
 ```bash
-node dist/neb/cli.js configure
-node dist/neb/cli.js --update-url off \
+neb configure
+neb --update-url off \
   --orchestrator https://orchestrator.example.com \
   --enrollment-token-file /tmp/ozwell-device-enrollment \
   --connector-state-file "$HOME/.config/nebuchadnezzar/device.json" \
@@ -193,13 +289,13 @@ reported separately and can remain available under that OS account.
 
 ### Discover targets and coordinate agents
 
-Run these administrative commands from `orchestrator/`. Replace `<device_id>`
-with the ID returned by inventory:
+Run these commands in the shell where you defined `device_admin`. Replace
+`<device_id>` with the ID returned by inventory:
 
 ```bash
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice list
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice status <device_id>
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice \
+device_admin --user alice list
+device_admin --user alice status <device_id>
+device_admin --user alice \
   --agent agent-one call <device_id> get_session
 ```
 
@@ -212,13 +308,13 @@ Acquire a lease before desktop calls, including screenshot, window discovery and
 accessibility reads. Keep the same user and agent label for its lifetime:
 
 ```bash
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice \
+device_admin --user alice \
   --agent agent-one acquire <device_id> --lease-file /tmp/ozwell-desktop-lease.json
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice \
+device_admin --user alice \
   --agent agent-one call <device_id> list_windows --lease-file /tmp/ozwell-desktop-lease.json
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice \
+device_admin --user alice \
   --agent agent-one renew <device_id> --lease-file /tmp/ozwell-desktop-lease.json
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice \
+device_admin --user alice \
   --agent agent-one release <device_id> --lease-file /tmp/ozwell-desktop-lease.json
 ```
 
@@ -344,10 +440,10 @@ atomic/global reservation; provider VMs have no registered-device lease.
 
 ### Revoke, disconnect and reconcile uncertain work
 
-From `orchestrator/`, revoke a registration with:
+In the same administrative shell, revoke a registration with:
 
 ```bash
-node src/device-admin.ts --token-file /tmp/ozwell-orchestrator-token --user alice revoke <device_id>
+device_admin --user alice revoke <device_id>
 ```
 
 Revocation is durable and closes its live reverse channel. A revoked connector
@@ -482,7 +578,7 @@ the environment take precedence.
 | `ORCHESTRATOR_TOKEN` | (required) | pre-shared key; Ozwell sends `Authorization: Bearer <psk>` |
 | `ORCHESTRATOR_AUTH_DISABLED` | `false` | provider-only development escape hatch; no PSK, so any caller can claim any user. Rejected in device mode |
 | `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT` | `127.0.0.1` / `8080` | listen address |
-| `TOOL_CATALOG` | `../docs/mcp-tools.json` | proxied tool definitions |
+| `TOOL_CATALOG` | bundled MCP tool catalog | optional path to the proxied tool definitions |
 | `ORCHESTRATOR_MAX_INSTANCES` | unlimited | computers each user may have |
 | `COMPUTER_FRAME_ANCESTORS` | none | origins (e.g. `https://app.example.com`) allowed to embed the viewer in an iframe; passed to computers when they are created as `OZWELL_COMPUTER_FRAME_ANCESTORS`, so existing computers keep their value |
 | `LOG_LEVEL` | `info` | |
@@ -663,7 +759,7 @@ commands.
 
 ## Admin CLI
 
-`bin/admin` manages computers for every user with the orchestrator's own configuration
+`ozwell-orchestrator admin` (or `bin/admin` in the checkout) manages computers for every user with the orchestrator's own configuration
 (`PROVIDER_URI` and the provider's secrets). It talks to the provider and to the computers
 directly, not to a running orchestrator. Being able to run it (shell on the host or in the
 container) is the admin check: there is no network API or extra token.
@@ -672,8 +768,9 @@ container) is the admin check: there is no network API or extra token.
 # Docker Compose (the container already has the configuration)
 docker compose exec -e OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list
 
-# systemd install: load its environment first
-sudo sh -c 'set -a; . /etc/default/ozwell-computer-orchestrator; /opt/ozwell-computer/orchestrator/bin/admin list'
+# Linux system service with a provider configured
+sudo node --env-file=/etc/default/ozwell-computer-orchestrator \
+  /opt/ozwell-orchestrator/current/node_modules/.bin/ozwell-orchestrator admin list
 
 # development, from orchestrator/ (also `npm run -s admin -- list`)
 bin/admin list

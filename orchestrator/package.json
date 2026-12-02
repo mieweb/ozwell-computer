@@ -1,14 +1,30 @@
 {
-  "name": "@mieweb/ozwell-computer-orchestrator",
+  "name": "@mieweb/ozwell-orchestrator",
   "version": "0.0.0",
-  "private": true,
-  "description": "Stateless MCP orchestrator for per-user ozwell-computer instances",
+  "description": "Route MCP sessions to registered Neb devices and per-user ozwell-computer desktops",
   "license": "MIT",
   "type": "module",
+  "bin": {
+    "ozwell-orchestrator": "bin/ozwell-orchestrator"
+  },
+  "files": [
+    "bin/ozwell-orchestrator",
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mieweb/ozwell-computer.git",
+    "directory": "orchestrator"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=24"
   },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "start": "node --env-file-if-exists=.env --import ./src/telemetry.ts src/cli.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.device-test.json",
     "test": "vitest run",
@@ -22,6 +38,7 @@
     "@opentelemetry/core": "^3.1.1",
     "@opentelemetry/exporter-logs-otlp-proto": "^0.301.1",
     "@opentelemetry/exporter-trace-otlp-proto": "^0.301.1",
+    "@opentelemetry/instrumentation": "^0.301.1",
     "@opentelemetry/instrumentation-http": "^0.301.1",
     "@opentelemetry/instrumentation-pino": "^0.71.0",
     "@opentelemetry/instrumentation-undici": "^0.35.0",
