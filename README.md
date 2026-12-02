@@ -462,15 +462,19 @@ Both are replaced on upgrade; put your own settings in other files in those dire
 Earlier versions drove Firefox ESR. On the first start after an upgrade from one, the
 server moves the desktop user's Firefox session to Chromium (`src/browser/firefox-import.ts`,
 turned on by `OZWELL_COMPUTER_FIREFOX_IMPORT=1` in the packaged service):
-- It closes a running Firefox: through its window when it has one, which is a normal quit
-  that saves the session, otherwise with SIGTERM.
+- It closes the Firefox running that profile (named by the profile's lock, or holding its
+  files open; Firefoxes on other profiles are left alone): through its window when it has
+  one, which is a normal quit that saves the session, otherwise with SIGTERM.
 - It reads the open tabs and session cookies from Firefox's session store, and the other
   cookies from `cookies.sqlite`.
-- It starts Chromium, sets the cookies through the extension, and opens the tabs, so
+- It starts Chromium in its place (also with nothing to bring over), sets the cookies
+  through the extension, and opens the tabs, so
   signed-in sites usually stay signed in. A site that ties its session to the browser
   may ask to sign in again.
 - It records what it did (counts only) in `~/.config/ozwell-computer/firefox-import.json`
-  and never runs again, also when there was no Firefox profile.
+  and never runs again, also when there was no Firefox profile. If Chromium's extension
+  doesn't connect, or goes away while the cookies are set (and doesn't come back), nothing
+  is recorded and the next server start finishes the import.
 
 A Firefox that is still running (e.g. the import couldn't close it) can keep its old
 extension connected until it closes; the server ignores it, so calls only ever go to

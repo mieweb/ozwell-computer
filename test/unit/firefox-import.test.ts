@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,10 +7,11 @@ import pino from 'pino';
 import type { BrowserBridge } from '../../src/browser/bridge.js';
 import { spawn } from 'node:child_process';
 import {
-  chromiumCookie, findFirefoxProfile, stopFirefox, importFirefoxSession, importRecordPath, mozLz4, parseSessionStore, readCookieDatabase,
+  chromiumCookie, findFirefoxProfile, profilePids, stopFirefox, importFirefoxSession, importRecordPath, mozLz4, parseSessionStore, readCookieDatabase,
   readSessionStore,
 } from '../../src/browser/firefox-import.js';
 import { loadConfig } from '../../src/config.js';
+import { ApiError } from '../../src/errors.js';
 
 const log = pino({ level: 'silent' });
 const dirs: string[] = [];
@@ -177,6 +178,24 @@ describe('stopping Firefox', () => {
   });
 });
 
+describe('the Firefox running a profile', () => {
+  it('is the one the profile\'s lock names, or one holding a file in it open', async () => {
+    const profile = tmp();
+    writeFileSync(join(profile, 'cookies.sqlite'), '');
+    symlinkSync('127.0.1.1:+691', join(profile, 'lock'));
+    const holder = spawn('sh', ['-c', `exec 3<"${join(profile, 'cookies.sqlite')}"; sleep 60`], { stdio: 'ignore' });
+    const other = spawn('sleep', ['60'], { stdio: 'ignore' });
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await profilePids(profile, [691, holder.pid!, other.pid!])).toEqual([691, holder.pid!]);
+      expect(await profilePids(tmp(), [691, other.pid!])).toEqual([]);
+    } finally {
+      holder.kill('SIGKILL');
+      other.kill('SIGKILL');
+    }
+  });
+});
+
 describe('importing into Chromium', () => {
   function firefoxHome(home = tmp()) {
     const p = join(home, '.config/mozilla/firefox/abc.default-esr');
@@ -186,11 +205,17 @@ describe('importing into Chromium', () => {
     writeFileSync(join(p, 'sessionstore.jsonlz4'), mozLz4Literal(Buffer.from(JSON.stringify(store))));
     return home;
   }
-  function fakes(connects = true) {
+  function fakes(connects: boolean | boolean[] = true, gone: string[] = []) {
     const steps: string[] = [];
+    const waits = Array.isArray(connects) ? [...connects] : null;
     const bridge = {
-      whenConnected: async (ms: number) => { steps.push(`wait ${ms}`); return connects; },
-      call: async (method: string, p: any) => { steps.push(`${method} ${p.name}`); if (p.name === 'pref') throw new Error('rejected'); return p; },
+      whenConnected: async (ms: number) => { steps.push(`wait ${ms}`); return waits ? (waits.shift() ?? false) : connects; },
+      call: async (method: string, p: any) => {
+        steps.push(`${method} ${p.name}`);
+        if (gone.includes(p.name)) throw new ApiError('target_unavailable', 'Chromium disconnected before answering (did it close?)');
+        if (p.name === 'pref') throw new ApiError('invalid_request', 'Chromium: rejected');
+        return p;
+      },
     } as unknown as BrowserBridge;
     const launch = async (command: string, args: string[]) => { steps.push(`launch ${command} ${args.join(' ')}`.trim()); };
     return { steps, bridge, launch };
@@ -200,7 +225,8 @@ describe('importing into Chromium', () => {
     const home = firefoxHome();
     const { steps, bridge, launch } = fakes();
     const stopped: number[][] = [];
-    const r = await importFirefoxSession({ bridge, log, launch, home, connectWaitMs: 1000, findPids: async () => [691], stop: async (p) => { stopped.push(p); return 'window'; } });
+    const r = await importFirefoxSession({ bridge, log, launch, home, connectWaitMs: 1000, findPids: async () => [691, 700], matchProfile: async () => [691],
+      stop: async (p) => { stopped.push(p); return 'window'; } });
     expect(stopped).toEqual([[691]]);
     expect(steps).toEqual([
       'launch chromium', 'wait 1000', 'cookies.set authentik_session', 'cookies.set pref',
@@ -211,8 +237,9 @@ describe('importing into Chromium', () => {
     const saved = readFileSync(importRecordPath(home), 'utf8');
     expect(JSON.parse(saved)).toEqual(r);
     expect(saved).not.toContain('s3cret');
-    expect(await importFirefoxSession({ bridge, log, launch, home, findPids: async () => [1] })).toBeNull();
+    expect(await importFirefoxSession({ bridge, log, launch, home, findPids: async () => [1], matchProfile: async (_, p) => p })).toBeNull();
     expect(steps).toHaveLength(5);
+    expect(existsSync(join(home, '.config/ozwell-computer/firefox-import.pending'))).toBe(false);
   });
 
   it('with Firefox closed, waits for Chromium to be started rather than starting it', async () => {
@@ -232,10 +259,55 @@ describe('importing into Chromium', () => {
     expect(steps).toEqual([]);
   });
 
-  it('records it when Chromium\'s extension never connects', async () => {
-    const { bridge, launch } = fakes(false);
-    const r = await importFirefoxSession({ bridge, log, launch, home: firefoxHome(), connectWaitMs: 10, findPids: async () => [691], stop: async () => 'sigterm' });
-    expect(r).toMatchObject({ cookies: 0, error: expect.stringContaining('did not connect') });
+  it('leaves a Firefox running another profile alone', async () => {
+    const { steps, bridge, launch } = fakes();
+    let stopped = false;
+    const r = await importFirefoxSession({ bridge, log, launch, home: firefoxHome(), findPids: async () => [700], matchProfile: async () => [],
+      stop: async () => { stopped = true; return 'window'; } });
+    expect(stopped).toBe(false);
+    expect(r).toMatchObject({ firefox_was_running: false });
+    expect(steps).not.toContain('launch chromium');
+  });
+
+  it('starts Chromium in place of a Firefox it closed, also with nothing to bring over', async () => {
+    const home = firefoxHome();
+    writeFileSync(join(home, '.config/mozilla/firefox/abc.default-esr/sessionstore.jsonlz4'),
+      mozLz4Literal(Buffer.from(JSON.stringify({ windows: [{ tabs: [{ entries: [{ url: 'about:blank' }] }] }] }))));
+    const { steps, bridge, launch } = fakes();
+    const r = await importFirefoxSession({ bridge, log, launch, home, findPids: async () => [691], matchProfile: async (_, p) => p, stop: async () => 'window' });
+    expect(steps).toEqual(['launch chromium']);
+    expect(r).toMatchObject({ tabs: 0, cookies: 0 });
+    expect(existsSync(importRecordPath(home))).toBe(true);
+  });
+
+  it('when Chromium\'s extension never connects or goes away, records nothing and finishes on a later start', async () => {
+    const home = firefoxHome();
+    const opts = { log, home, connectWaitMs: 10, findPids: async () => [691], matchProfile: async (_: string, p: number[]) => p, stop: async () => 'window' as const };
+    // Never connects.
+    let f = fakes(false);
+    expect(await importFirefoxSession({ ...opts, bridge: f.bridge, launch: f.launch })).toBeNull();
+    expect(existsSync(importRecordPath(home))).toBe(false);
+    // Connects, then goes away while the first cookie is set, and doesn't come back.
+    f = fakes([true, false], ['authentik_session']);
+    expect(await importFirefoxSession({ ...opts, bridge: f.bridge, launch: f.launch })).toBeNull();
+    expect(f.steps).toEqual(['launch chromium', 'wait 10', 'cookies.set authentik_session', 'wait 10']);
+    expect(existsSync(importRecordPath(home))).toBe(false);
+    // Next start: Firefox is gone now, but it was running, so Chromium is started again;
+    // a dropped connection that comes back is retried in place.
+    let dropped = false;
+    f = fakes([true, true]);
+    const call = (f.bridge as any).call;
+    (f.bridge as any).call = async (m: string, p: any) => {
+      if (!dropped && p.name === 'authentik_session') { dropped = true; f.steps.push(`${m} ${p.name} (dropped)`); throw new ApiError('target_unavailable', 'gone'); }
+      return call(m, p);
+    };
+    const r = await importFirefoxSession({ ...opts, bridge: f.bridge, launch: f.launch, findPids: async () => [] });
+    expect(f.steps).toEqual([
+      'launch chromium', 'wait 10', 'cookies.set authentik_session (dropped)', 'wait 10', 'cookies.set authentik_session', 'cookies.set pref',
+      'launch chromium https://a.example/1 https://masterdaily.dev.webchart.app/webchart.cgi',
+    ]);
+    expect(r).toMatchObject({ firefox_was_running: true, firefox_stopped_by: 'window', cookies: 1, cookies_failed: 1 });
+    expect(existsSync(join(home, '.config/ozwell-computer/firefox-import.pending'))).toBe(false);
   });
 
   it('runs only where the packaged service turns it on', () => {

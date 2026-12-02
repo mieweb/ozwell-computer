@@ -5,7 +5,9 @@
  *
  *  1. If the user has no Firefox profile, it records that and never looks again (so a
  *     Firefox someone installs later is left alone).
- *  2. Otherwise it closes a running Firefox, so it also stops using memory. With one
+ *  2. Otherwise it closes the Firefox running that profile (found through the profile's
+ *     lock, or the files it holds open), so it also stops using memory; Firefoxes running
+ *     other profiles are left alone. With one
  *     window, it closes that window: Firefox quits as from its menu and writes its final
  *     session (sessionstore.jsonlz4). Closing several one by one would keep only the last
  *     in the session, so then (and if the window doesn't close within 30 s) it sends
@@ -15,17 +17,22 @@
  *  3. It reads the profile: the open tabs and session cookies from the newest session
  *     store file, and the persistent cookies from cookies.sqlite. Only the default
  *     container's first-party cookies, as the cookie API.
- *  4. It starts Chromium if Firefox was running, waits for the extension, sets the cookies
- *     through it, and then opens the tabs.
+ *  4. It starts Chromium if Firefox was running (also with nothing to import), waits for
+ *     the extension, sets the cookies through it, and then opens the tabs.
  *  5. It records the outcome (counts only) in ~/.config/ozwell-computer/firefox-import.json.
+ *     If Chromium's extension doesn't connect, or goes away while the cookies are set, it
+ *     records nothing and tries again on the next server start (setting a cookie again
+ *     replaces it, so a partial run is simply repeated). firefox-import.pending keeps what
+ *     it needs from the first try: that Firefox was running, so Chromium is started.
  *
  * Sites see the same cookies, so a login usually carries over; one that ties its session
  * to the browser (user agent, client hints) may ask to sign in again.
  */
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { Logger } from 'pino';
+import { ApiError } from '../errors.js';
 import type { BrowserBridge } from './bridge.js';
 
 /** A cookie as Firefox keeps it, in cookies.sqlite or the session store. */
@@ -215,6 +222,25 @@ export async function firefoxPids(uid = process.getuid?.()): Promise<number[]> {
   return pids;
 }
 
+/**
+ * Which of these Firefox processes run `profile`: the one its lock names (Firefox makes
+ * <profile>/lock a symlink to "<address>:+<pid>"), and any with a file under it open.
+ */
+export async function profilePids(profile: string, pids: number[]): Promise<number[]> {
+  const lock = await readlink(join(profile, 'lock')).catch(() => '');
+  const locked = Number(/:\+(\d+)$/.exec(lock)?.[1]);
+  const out: number[] = [];
+  for (const pid of pids) {
+    if (pid === locked) { out.push(pid); continue; }
+    const fds = await readdir(`/proc/${pid}/fd`).catch(() => [] as string[]);
+    for (const fd of fds) {
+      const target = await readlink(`/proc/${pid}/fd/${fd}`).catch(() => '');
+      if (target.startsWith(profile + '/')) { out.push(pid); break; }
+    }
+  }
+  return out;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -258,7 +284,6 @@ export interface ImportResult {
   tabs?: number;
   cookies?: number;
   cookies_failed?: number;
-  error?: string;
 }
 
 export interface ImportOptions {
@@ -271,11 +296,20 @@ export interface ImportOptions {
   connectWaitMs?: number;
   /** The desktop's windows, to close Firefox's as a normal quit. */
   windows?: { list: () => Promise<DesktopWindow[]>; close: (id: string) => Promise<void> } | null;
+  /** This user's Firefox main processes (firefoxPids). */
   findPids?: () => Promise<number[]>;
+  /** Which of them run the profile (profilePids). */
+  matchProfile?: (profile: string, pids: number[]) => Promise<number[]>;
+  /** Attempts per cookie when Chromium's extension goes away mid-import. */
+  attempts?: number;
   stop?: (pids: number[]) => Promise<StopMethod>;
 }
 
 export const importRecordPath = (home = homedir()) => join(home, '.config', 'ozwell-computer', 'firefox-import.json');
+const pendingPath = (home: string) => join(home, '.config', 'ozwell-computer', 'firefox-import.pending');
+
+/** Chromium's extension went away (or never answered), as opposed to rejecting a cookie. */
+const transport = (e: unknown) => e instanceof ApiError && e.reason === 'target_unavailable';
 
 /** Runs the import unless it already ran (or found nothing) for this user. */
 export async function importFirefoxSession(o: ImportOptions): Promise<ImportResult | null> {
@@ -290,13 +324,19 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
   const profile = await findFirefoxProfile(home);
   if (!profile) return save({ at: new Date().toISOString(), profile: null });
 
-  const pids = await (o.findPids ?? firefoxPids)();
-  const running = pids.length > 0;
-  let stoppedBy: StopMethod | undefined;
-  if (running) {
+  // A retry after an interrupted import: Firefox was closed by the first try.
+  const pending = JSON.parse(await readFile(pendingPath(home), 'utf8').catch(() => '{}')) as Partial<ImportResult>;
+  const pids = await (o.matchProfile ?? profilePids)(profile, await (o.findPids ?? firefoxPids)());
+  const running = pids.length > 0 || !!pending.firefox_was_running;
+  let stoppedBy = pending.firefox_stopped_by;
+  if (pids.length) {
     o.log.info({ pids }, 'firefox import: closing Firefox');
     stoppedBy = await (o.stop ?? ((p) => stopFirefox(p, o.windows ?? null)))(pids);
   }
+  await mkdir(dirname(record), { recursive: true });
+  await writeFile(pendingPath(home), JSON.stringify({ firefox_was_running: running, firefox_stopped_by: stoppedBy }) + '\n', { mode: 0o600 });
+  const done = async (r: ImportResult) => { await save(r); await rm(pendingPath(home), { force: true }); return r; };
+
   const session = await readSessionStore(profile).catch((e) => {
     o.log.warn({ err: (e as Error).message }, 'firefox import: cannot read the session store');
     return { tabs: [], cookies: [] } as FirefoxSession;
@@ -311,22 +351,33 @@ export async function importFirefoxSession(o: ImportOptions): Promise<ImportResu
   const cookies = [...byKey.values()];
 
   const result: ImportResult = { at: new Date().toISOString(), profile, firefox_was_running: running, ...(stoppedBy ? { firefox_stopped_by: stoppedBy } : {}), tabs: session.tabs.length, cookies: 0, cookies_failed: 0 };
-  if (!cookies.length && !session.tabs.length) return save(result);
-
+  // Firefox was closed: replace it with Chromium, also when there's nothing to bring over.
   if (running) await o.launch('chromium', []).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot start Chromium'));
+  if (!cookies.length && !session.tabs.length) return done(result);
+
+  const waitMs = o.connectWaitMs ?? 120_000;
   // Not started by us: whenever someone starts Chromium.
-  if (!(await o.bridge.whenConnected(running ? (o.connectWaitMs ?? 120_000) : Infinity))) {
-    return save({ ...result, error: 'Chromium\'s extension did not connect; nothing was imported' });
+  if (!(await o.bridge.whenConnected(running ? waitMs : Infinity))) {
+    o.log.warn('firefox import: Chromium\'s extension did not connect; trying again at the next start');
+    return null;
   }
   for (const c of cookies) {
-    try {
-      await o.bridge.call('cookies.set', chromiumCookie(c));
-      result.cookies!++;
-    } catch {
-      result.cookies_failed!++;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await o.bridge.call('cookies.set', chromiumCookie(c));
+        result.cookies!++;
+        break;
+      } catch (e) {
+        if (!transport(e)) { result.cookies_failed!++; break; }
+        // The extension went away (Chromium closed or restarting): wait for it, then retry.
+        if (attempt >= (o.attempts ?? 3) || !(await o.bridge.whenConnected(waitMs))) {
+          o.log.warn({ err: (e as Error).message }, 'firefox import: Chromium\'s extension went away; trying again at the next start');
+          return null;
+        }
+      }
     }
   }
   if (session.tabs.length) await o.launch('chromium', session.tabs).catch((e) => o.log.warn({ err: (e as Error).message }, 'firefox import: cannot open the tabs'));
   o.log.info({ ...result, profile: undefined }, 'firefox import: done');
-  return save(result);
+  return done(result);
 }
