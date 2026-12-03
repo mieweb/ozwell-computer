@@ -24,6 +24,8 @@ export interface Computer {
   status: string;
   /** Stopped (e.g. by the platform when idle) and needs start() before use. */
   stopped: boolean;
+  /** Saved execution state is available to restore. */
+  hibernated?: boolean;
   createdAt?: string;
   /** Base URL the orchestrator uses to reach the instance (API + MCP). */
   internalUrl?: string;
@@ -64,6 +66,12 @@ export interface Provider {
   create(opts: CreateOptions): Promise<Computer>;
   /** Start a stopped computer. May return before it is ready to serve. */
   start(id: string): Promise<Computer>;
+  /** Wildcard viewer origin routed through the wake gateway. */
+  readonly publicUrl?: string;
+  /** Save execution state and release the guest resources. */
+  hibernate?(id: string): Promise<Computer>;
+  /** Serialize a computer across controllers. Reentrant for this id; independent of other ids. */
+  withLock?<T>(id: string, fn: () => Promise<T>): Promise<T>;
   /** Destroy a computer and its storage. */
   destroy(id: string): Promise<void>;
 }

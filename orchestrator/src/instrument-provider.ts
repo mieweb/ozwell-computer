@@ -3,7 +3,7 @@
 import { SpanStatusCode, trace, type Attributes } from '@opentelemetry/api';
 import { observedUser, type Computer, type CreateOptions, type Provider } from './providers/types.ts';
 
-export type ProviderMethod = 'list' | 'listAll' | 'get' | 'create' | 'start' | 'destroy';
+export type ProviderMethod = 'list' | 'listAll' | 'get' | 'create' | 'start' | 'hibernate' | 'destroy';
 export type CallOutcome = 'ok' | 'error';
 
 export interface ProviderCallObserver {
@@ -38,6 +38,9 @@ export function instrumentProvider(inner: Provider, onCall?: ProviderCallObserve
 
   return {
     scheme,
+    publicUrl: inner.publicUrl,
+    ...(inner.withLock && { withLock: inner.withLock.bind(inner) }),
+    ...(inner.hibernate && { hibernate: (id: string) => run('hibernate', { 'ozwell.instance_id': id }, () => inner.hibernate!(id), describe) }),
     // Only the owner id is passed here; the tool-call span above carries the user.
     list: (owner: string) => run('list', {}, () => inner.list(owner), (r) => ({ 'ozwell.count': r.length })),
     listAll: () => run('listAll', {}, () => inner.listAll(), (r) => ({ 'ozwell.count': r.length })),

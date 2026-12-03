@@ -7,6 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { observedUser, type Computer, type Provider, type Requester } from './providers/types.ts';
 import { INVALID_REQUEST_CODES, InstanceClient, InstanceError } from './instance-client.ts';
 import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
+import type { IdleController } from './lifecycle.ts';
 import type { Metrics } from './metrics.ts';
 import type { OpKind, Operation, OperationTracker } from './operations.ts';
 import type { ComputerCache } from './computer-cache.ts';
@@ -43,15 +44,17 @@ export function describe(c: Computer) {
     display_name: c.displayName ?? null,
     status: starting ? 'starting' : c.status,
     stopped: starting ? false : c.stopped,
+    ...(c.hibernated === undefined ? {} : { hibernated: c.hibernated }),
     created_at: c.createdAt ?? null,
     viewer_url: base && c.token ? `${base.replace(/\/+$/, '')}/?token=${encodeURIComponent(c.token)}` : base ?? null,
   };
 }
 
-const managementTools = (maxInstances: number | undefined): ToolDef[] => [
+const managementTools = (maxInstances: number | undefined, autoRestore = false): ToolDef[] => [
   {
     name: 'list_computers',
-    description: 'List your ozwell-computers (virtual Linux desktops) with their current status. Use an instance_id with the other tools; a computer with stopped: true must be started with start_computer first.',
+    description: 'List your ozwell-computers (virtual Linux desktops) with their current status. Use an instance_id with the other tools. ' +
+      (autoRestore ? 'A hibernated computer restores automatically when a desktop tool or viewer connects; other stopped computers require start_computer.' : 'A computer with stopped: true must be started with start_computer first.'),
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -62,7 +65,8 @@ const managementTools = (maxInstances: number | undefined): ToolDef[] => [
   },
   {
     name: 'get_computer',
-    description: 'Status, readiness and viewer_url of one of your computers. If it is still starting, waits up to ~40 s for it. If it is stopped, call start_computer.',
+    description: 'Status, readiness and viewer_url of one of your computers. If it is still starting, waits up to ~40 s for it. ' +
+      (autoRestore ? 'Status inspection leaves hibernated computers asleep; a desktop tool, viewer or start_computer restores them.' : 'If it is stopped, call start_computer.'),
     inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
   },
   {
@@ -73,6 +77,24 @@ const managementTools = (maxInstances: number | undefined): ToolDef[] => [
   {
     name: 'destroy_computer',
     description: 'Permanently delete one of your computers and everything on it.',
+    inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
+  },
+];
+
+const hibernationTools: ToolDef[] = [
+  {
+    name: 'hibernate_computer',
+    description: 'Save a quiescent computer to disk and release its guest CPU and RAM, preserving applications and unsaved work. Refuses while viewers, requests, command jobs, upgrades or keep-awake leases are active. The next authorized viewer or desktop tool restores it automatically.',
+    inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
+  },
+  {
+    name: 'keep_computer_awake',
+    description: 'Prevent idle hibernation for application work outside Ozwell command jobs, such as a browser download. Restores a hibernated computer and sets or renews its manual keep-awake lease. ttl_ms defaults to one hour, maximum one day. Use allow_computer_hibernation when finished.',
+    inputSchema: { type: 'object', properties: { instance_id: { type: 'string' }, ttl_ms: { type: 'integer', minimum: 1, maximum: 86_400_000 } }, required: ['instance_id'] },
+  },
+  {
+    name: 'allow_computer_hibernation',
+    description: 'Release the manual keep-awake lease so this computer can hibernate after its idle grace period. Does not close viewers, stop jobs or wake a saved computer.',
     inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
   },
 ];
@@ -92,6 +114,7 @@ export function proxiedTools(catalog: ToolDef[]): ToolDef[] {
 
 export interface OrchestratorDeps {
   provider: Provider;
+  lifecycle?: IdleController;
   catalog: ToolDef[];
   client: InstanceClient;
   version: string;
@@ -110,7 +133,7 @@ export interface OrchestratorDeps {
 /** Is the computer up? (Re-reads it: providers may only learn URLs while it starts.) */
 export async function isReady(provider: Provider, id: string): Promise<{ c: Computer | null; ready: boolean }> {
   const c = await provider.get(id);
-  if (!c?.internalUrl) return { c, ready: false };
+  if (!c?.internalUrl || c.hibernated) return { c, ready: false };
   try {
     return { c, ready: (await fetch(`${c.internalUrl}/health`, { signal: AbortSignal.timeout(3000) })).status === 204 };
   } catch {
@@ -127,6 +150,9 @@ export function waitReady(provider: Provider, c: Computer, timeoutMs: number, st
     try {
       for (let attempt = 1; ; attempt++) {
         last = await isReady(provider, c.id);
+        if (last.c && (last.c.owner !== c.owner || (c.token && last.c.token !== c.token))) {
+          throw new InstanceError('target_unavailable', `computer ${c.id} was replaced while becoming ready`);
+        }
         // /health can answer before the provider stops reporting the computer as stopped.
         const ready = last.ready && !last.c?.stopped;
         const dead = last.c?.stopped ? !(starting || settling(last.c)) : ['failed', 'missing', 'dead'].includes(last.c?.status ?? '');
@@ -192,7 +218,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     instructions:
       'Manages per-user virtual Linux desktops (ozwell-computers). Call list_computers, or create_computer if you have none, ' +
       'then pass its instance_id to the desktop tools (screenshot, click, type_text, ...). Share viewer_url with the user so they can watch. ' +
-      'Idle computers may be stopped: start them with start_computer.',
+      (deps.lifecycle ? 'Saved computers restore when you use a desktop tool or viewer.' : 'Idle computers may be stopped: start them with start_computer.'),
   });
 
   const ops = deps.operations;
@@ -256,7 +282,21 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied] }));
+  const wake = async (c: Computer, startStopped: boolean, trackStart = false) => {
+    const acquire = async () => {
+      const active = await deps.lifecycle!.acquire(c.id, startStopped, c);
+      try { return active.computer; } finally { active.release(); }
+    };
+    deps.cache?.delete(c.id);
+    try {
+      return observed(trackStart ? await operation('start', c.id, acquire) : await acquire(), true);
+    } catch (e) {
+      if (e instanceof InstanceError && e.reason === 'computer_starting') return observed(await mine(c.id), false);
+      throw e;
+    }
+  };
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!deps.lifecycle), ...(deps.lifecycle ? hibernationTools : []), ...proxied] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -295,6 +335,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           if (over) return over;
           const display = typeof args.display_name === 'string' ? args.display_name.slice(0, 64) : undefined;
           const created = await operation('create', undefined, () => provider.create({ owner: user, displayName: display }));
+          if (deps.lifecycle) return await wake(created, false);
           // Still starting even if the platform briefly reports it stopped.
           const { c, ready } = await waitReady(provider, created, deps.readyTimeoutMs ?? CREATE_WAIT_MS, true);
           return observed(c, ready);
@@ -312,6 +353,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           // A computer still being created isn't started again (on opensource-server that
           // would queue a restart job against it): it is waited for like get_computer.
           const stopped = c0.stopped && !settling(c0);
+          if (deps.lifecycle) return await wake(c0, true, stopped);
           const started = stopped ? await operation('start', c0.id, () => provider.start(c0.id)) : c0;
           deps.cache?.delete(c0.id); // its URL may change on start: the next desktop call looks it up
           if (!stopped) linkOp(ops?.inFlight(c0.id));
@@ -320,8 +362,27 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
         }
         case 'destroy_computer': {
           const c = await mine(args.instance_id);
-          await operation('destroy', c.id, () => provider.destroy(c.id));
+          await operation('destroy', c.id, () => deps.lifecycle ? deps.lifecycle.destroy(c) : provider.destroy(c.id));
           deps.cache?.delete(c.id);
+          return text({ ok: true, instance_id: c.id });
+        }
+        case 'hibernate_computer': {
+          if (!deps.lifecycle) return fail('feature_unsupported', 'this provider does not support hibernation');
+          const c = await mine(args.instance_id);
+          return text(describe(await deps.lifecycle.hibernate(c.id, 0, c)));
+        }
+        case 'keep_computer_awake': {
+          if (!deps.lifecycle) return fail('feature_unsupported', 'this provider does not support hibernation');
+          const c = await mine(args.instance_id);
+          const ttl = args.ttl_ms ?? 3_600_000;
+          if (typeof ttl !== 'number') return fail('invalid_request', 'ttl_ms must be an integer');
+          await deps.lifecycle.keepAwake(c.id, ttl, c);
+          return text({ ok: true, instance_id: c.id, ttl_ms: ttl });
+        }
+        case 'allow_computer_hibernation': {
+          if (!deps.lifecycle) return fail('feature_unsupported', 'this provider does not support hibernation');
+          const c = await mine(args.instance_id);
+          await deps.lifecycle.allowIdle(c.id, c);
           return text({ ok: true, instance_id: c.id });
         }
         default: {
@@ -342,6 +403,14 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
                 .catch((e) => { span.recordException(e); span.setStatus({ code: SpanStatusCode.ERROR, message: (e as Error).message }); throw e; })
                 .finally(() => span.end()));
           };
+          if (deps.lifecycle) {
+            const active = await deps.lifecycle.acquire(c.id, false, c).catch(e => {
+              deps.cache?.delete(c.id);
+              throw e;
+            });
+            try { return await call(active.computer); }
+            finally { active.release(); }
+          }
           // Failures where the request certainly didn't reach (or wasn't accepted by) the
           // computer: it may have stopped, moved, or been replaced. Safe to retry once.
           const notDelivered = (e: unknown) => e instanceof InstanceError && (e.unreachable || e.reason === 'unauthenticated');
