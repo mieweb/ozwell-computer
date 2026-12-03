@@ -463,6 +463,10 @@ URI, and the environment, are passed to it. A provider implements `list(owner)`,
 - `internalUrl` (orchestrator → instance) and `externalUrl` (given to users);
 - `token`.
 
+### `libvirt`
+
+The Linux libvirt provider supports managed-save VM hibernation, per-user disks and wake on authenticated access. See the [libvirt deployment guide](../docs/libvirt-deployment.md).
+
 ### `docker` (reference)
 
 ```
