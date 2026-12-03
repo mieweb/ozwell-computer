@@ -28,7 +28,8 @@ interface Target { socketPath?: string; host?: string; port?: number }
 
 export class DockerApi {
   readonly target: Target;
-  constructor(target: Target) { this.target = target; }
+  readonly readDeadlineMs: number;
+  constructor(target: Target, readDeadlineMs = 0) { this.target = target; this.readDeadlineMs = readDeadlineMs; }
 
   call(method: string, path: string, body?: unknown): Promise<{ status: number; data: any }> {
     return new Promise((resolve, reject) => {
@@ -36,9 +37,12 @@ export class DockerApi {
       const req = request({
         ...(this.target.socketPath ? { socketPath: this.target.socketPath } : { host: this.target.host, port: this.target.port }),
         method, path,
+        ...(method === 'GET' && this.readDeadlineMs ? { signal: AbortSignal.timeout(this.readDeadlineMs) } : {}),
         headers: { host: 'docker', ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}) },
       }, (res) => {
         const chunks: Buffer[] = [];
+        res.once('error', reject);
+        res.once('aborted', () => reject(new Error('Docker response aborted')));
         res.on('data', (c) => chunks.push(c));
         res.on('end', () => {
           const text = Buffer.concat(chunks).toString('utf8');
@@ -61,7 +65,7 @@ export class DockerApi {
 }
 
 export class DockerProvider implements Provider {
-  readonly scheme = 'docker';
+  readonly scheme: string = 'docker';
   readonly api: DockerApi;
   readonly image: string;
   readonly network?: string;
@@ -81,7 +85,7 @@ export class DockerProvider implements Provider {
     this.env = computerEnv(env);
   }
 
-  private toComputer(c: any): Computer {
+  protected toComputer(c: any): Computer {
     // Accepts both list entries and inspect results.
     const labels = c.Config?.Labels ?? c.Labels ?? {};
     const name = String(c.Name ?? c.Names?.[0] ?? '').replace(/^\//, '');
@@ -126,13 +130,21 @@ export class DockerProvider implements Provider {
     return out.filter((c): c is Computer => c !== null);
   }
 
-  async get(id: string): Promise<Computer | null> {
+  private async inspectManaged(id: string) {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(id)) return null;
     const r = await this.api.call('GET', `/containers/${encodeURIComponent(id)}/json`);
     if (r.status === 404) return null;
     if (r.status >= 300) throw new Error(`docker inspect ${id}: HTTP ${r.status}`);
     if (r.data?.Config?.Labels?.[LABEL.managed] !== 'true') return null;
-    return this.toComputer(r.data);
+    // Checkpoint intent is owned exclusively by the checkpoint provider. A plain
+    // Docker controller must never bypass it with an ordinary container start.
+    if (r.data?.Config?.Labels?.[`${L}checkpoint-version`] !== undefined) return null;
+    return r.data;
+  }
+
+  async get(id: string): Promise<Computer | null> {
+    const raw = await this.inspectManaged(id);
+    return raw ? this.toComputer(raw) : null;
   }
 
   async create(opts: CreateOptions): Promise<Computer> {
@@ -181,10 +193,14 @@ export class DockerProvider implements Provider {
   }
 
   async start(id: string): Promise<Computer> {
-    const r = await this.api.call('POST', `/containers/${encodeURIComponent(id)}/start`);
+    const raw = await this.inspectManaged(id);
+    if (!raw) throw new Error(`computer ${id} not found`);
+    // A name may be released/reused between inspect and start. Address the
+    // immutable container whose ownership and checkpoint labels we inspected.
+    const r = await this.api.call('POST', `/containers/${encodeURIComponent(raw.Id)}/start`);
     // 304: already running
     if (r.status >= 300 && r.status !== 304) throw new Error(`docker start ${id}: HTTP ${r.status}: ${r.data?.message ?? r.data}`);
-    const c = await this.get(id);
+    const c = await this.get(raw.Id);
     if (!c) throw new Error(`container ${id} vanished after start`);
     return c;
   }
@@ -196,8 +212,8 @@ export class DockerProvider implements Provider {
   }
 
   async destroy(id: string): Promise<void> {
-    if (!(await this.get(id))) return;
-    await this.api.ok('DELETE', `/containers/${encodeURIComponent(id)}?force=1&v=1`);
+    const raw = await this.inspectManaged(id);
+    if (raw) await this.api.ok('DELETE', `/containers/${encodeURIComponent(raw.Id)}?force=1&v=1`);
   }
 }
 

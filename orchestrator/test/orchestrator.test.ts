@@ -335,10 +335,11 @@ describe('providers', () => {
   });
   it('docker reports exited containers as stopped and starts them', async () => {
     const state = { Status: 'exited' };
+    const immutableId = 'a'.repeat(64);
     const started: string[] = [];
     const docker = Fastify();
-    docker.get('/containers/:id/json', async (req) => ({
-      Name: `/${(req.params as any).id}`, State: state,
+    docker.get('/containers/:id/json', async () => ({
+      Id: immutableId, Name: '/ozc-x', State: state,
       Config: { Labels: { 'org.mieweb.ozwell-computer.managed': 'true', 'org.mieweb.ozwell-computer.owner': 'u-1' }, Env: ['OZWELL_COMPUTER_TOKEN=t'] },
       NetworkSettings: { Networks: state.Status === 'running' ? { bridge: { IPAddress: '172.17.0.9' } } : {} },
     }));
@@ -353,7 +354,7 @@ describe('providers', () => {
     expect(await p.get('ozc-x')).toMatchObject({ status: 'exited', stopped: true, internalUrl: undefined });
     expect(await p.start('ozc-x')).toMatchObject({ status: 'running', stopped: false, internalUrl: 'http://172.17.0.9:8080' });
     await p.start('ozc-x'); // 304
-    expect(started).toEqual(['ozc-x', 'ozc-x']);
+    expect(started).toEqual([immutableId, immutableId]);
     await docker.close();
   });
   it('generates DNS-label ids', () => {
