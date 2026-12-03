@@ -397,6 +397,28 @@ curl -N -H "$T" $B/events                                           # SSE: windo
   sends its browser's `prefers-color-scheme` with `if_unset: true`, so later viewers
   don't change it. The toolbar's Light/Dark button switches the viewer and desktop.
 
+### Idle hibernation
+
+A controller outside the computer can coordinate a state-preserving save with the
+guest. Use the normal computer token for these calls.
+
+| Request | Effect |
+| --- | --- |
+| `GET /api/v1/lifecycle` | Reports the last activity time (Unix milliseconds), active requests, open connections, running command jobs, upgrade activity, keep-awake leases, and preparation state. |
+| `POST /api/v1/lifecycle/prepare` with `{"idle_ms":300000}` | After five idle minutes, closes admission and returns a preparation ID in `lease_id`. Active work or a shorter idle period returns `409 not_idle`. |
+| `POST /api/v1/lifecycle/resume` with `{}` | Reopens admission and restarts the idle grace period. Repeat safely during recovery. |
+| `PUT /api/v1/lifecycle/leases/:id` with `{"ttl_ms":60000}` | Keeps the computer awake for background work such as a download. Renew using the same ID and release with `DELETE` on the same path. A lease can last up to 24 hours. |
+
+A connected viewer, terminal, or event stream keeps the desktop awake. A disconnected
+client's command or MCP call stays active until the work finishes. Health checks,
+metrics scrapes, journal and trace pulls, MCP session cleanup, and lifecycle status
+reads leave the idle timer alone. Desktop applications can stay open while the computer hibernates.
+
+After a successful prepare, the controller saves the computer using its host runtime
+(for example, libvirt managed save). New work receives `503 hibernating` with a
+`Retry-After` header. The controller calls resume after restoring the saved state
+or when a save fails. A prepared guest stays closed until that call.
+
 ## MCP
 
 Point any MCP client at `http://host:8080/mcp` with header

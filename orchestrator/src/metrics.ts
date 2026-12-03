@@ -21,7 +21,7 @@ export const TOOL_ERROR_REASONS = [
   // the orchestrator's
   'invalid_request', 'target_unavailable', 'computer_stopped', 'quota_exceeded', 'unauthenticated', 'internal',
   // the computer's
-  'feature_unsupported', 'permission_denied', 'stale_geometry', 'stale_handle', 'stale_snapshot',
+  'not_idle', 'hibernating', 'feature_unsupported', 'permission_denied', 'stale_geometry', 'stale_handle', 'stale_snapshot',
   'would_require_activation', 'path_not_found', 'checksum_mismatch', 'limit_exceeded', 'rate_limited',
   'other',
 ] as const;

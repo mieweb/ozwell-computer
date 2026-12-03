@@ -65,7 +65,7 @@ export async function receiveFile(body: unknown, raw: Readable, path: string, sh
   }
 }
 
-export default async function execRoutes(app: FastifyInstance, ctx: AppContext) {
+export default async function execRoutes(app: FastifyInstance, ctx: AppContext, admit: (req: FastifyRequest, reply: FastifyReply) => void) {
   const { config, desktop } = ctx;
   const signKey = deriveKey(ctx.token ?? 'auth-disabled:' + generateToken(), 'files');
   const gate = async () => {
@@ -263,7 +263,14 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
   }, async (req) => jobs.cancel((req.params as any).id));
 
   app.get('/api/v1/pty', { websocket: true, preHandler: gate, schema: { hide: true } }, async (socket, req) => {
+    let term: any;
+    let closed = false;
+    const stop = () => { closed = true; try { term?.kill(); } catch { /* gone */ } };
+    socket.once('close', stop);
     const pty = await loadPty();
+    // Module loading may finish after the client has already disconnected. Never
+    // start a shell whose close event was missed while awaiting the native module.
+    if (closed || socket.readyState !== 1) return;
     if (!pty) {
       socket.send(JSON.stringify(new ApiError('feature_unsupported', 'node-pty is not installed', { feature: 'pty' }).toBody()));
       socket.close(1011);
@@ -271,10 +278,11 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     }
     const q = req.query as Record<string, string>;
     const shell = q.shell || process.env.SHELL || '/bin/bash';
-    const term = pty.spawn(shell, [], {
+    term = pty.spawn(shell, [], {
       name: 'xterm-256color', cols: Number(q.cols) || 80, rows: Number(q.rows) || 24,
       cwd: q.cwd || process.env.HOME || '/', env: { ...process.env, DISPLAY: desktop.x.displayName, TERM: 'xterm-256color' },
     });
+    if (closed || socket.readyState !== 1) { stop(); return; }
     term.onData((d: string) => { if (socket.readyState === 1) socket.send(d); });
     term.onExit(({ exitCode }: { exitCode: number }) => {
       if (socket.readyState === 1) { socket.send(JSON.stringify({ exit: exitCode })); socket.close(1000); }
@@ -290,7 +298,6 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       }
       term.write(s);
     });
-    socket.on('close', () => { try { term.kill(); } catch { /* gone */ } });
   });
 
   const pathQuery = {
@@ -430,20 +437,21 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     return { ...signedUrl(signKey, b.method ?? 'GET', path, b.ttl_s ?? 3600), method: b.method ?? 'GET' };
   });
 
+  // Fastify already decodes the wildcard, including escaped percent signs.
+  const filePath = (req: FastifyRequest) => '/' + (req.params as Record<string, string>)['*'];
+  const authorizeFile = async (req: FastifyRequest, reply: FastifyReply) => {
+    const { exp, sig } = req.query as Record<string, string>;
+    if (!verifySignature(signKey, req.method === 'PUT' ? 'PUT' : 'GET', filePath(req), Number(exp), sig)) {
+      throw new ApiError('permission_denied', 'invalid or expired signature');
+    }
+    admit(req, reply);
+  };
   const filesHandler = async (req: FastifyRequest, reply: FastifyReply) => {
     await gate();
-    const method: SignMethod = req.method === 'PUT' ? 'PUT' : 'GET';
-    const wildcard = (req.params as any)['*'] as string;
-    let path: string;
-    try { path = '/' + wildcard.split('/').map(decodeURIComponent).join('/'); } catch { throw new ApiError('invalid_request', 'bad path'); }
-    const q = req.query as any;
-    if (!verifySignature(signKey, method, path, Number(q.exp), q.sig)) {
-      return reply.code(403).send(new ApiError('permission_denied', 'invalid or expired signature').toBody());
-    }
-    const full = safePath(root, path);
-    if (method === 'PUT') return receiveFile(req.body, req.raw, full, q.sha256);
+    const full = safePath(root, filePath(req));
+    if (req.method === 'PUT') return receiveFile(req.body, req.raw, full, (req.query as Record<string, string>).sha256);
     return sendFile(req, reply, full);
   };
-  app.get('/files/*', { schema: { hide: true } }, filesHandler);
-  app.put('/files/*', { bodyLimit: MAX_UPLOAD, schema: { hide: true } }, filesHandler);
+  app.get('/files/*', { onRequest: authorizeFile, schema: { hide: true } }, filesHandler);
+  app.put('/files/*', { onRequest: authorizeFile, bodyLimit: MAX_UPLOAD, schema: { hide: true } }, filesHandler);
 }

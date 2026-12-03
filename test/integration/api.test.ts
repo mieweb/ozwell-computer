@@ -278,6 +278,24 @@ describe('exec and files', () => {
     expect((await api('GET', '/api/v1/fs?path=/tmp/oz-fs')).body.error.reason).toBe('path_not_found');
   });
 
+  it.each(['100% complete', 'literal%20space'])('preserves the signed filename %s', async (name) => {
+    const path = `/tmp/oz-signed-${name}.txt`;
+    const sign = async (method: 'PUT' | 'GET') => {
+      const result = await api('POST', '/api/v1/fs/sign', { path, method, ttl_s: 60 });
+      expect(result.status).toBe(200);
+      return URL_ + result.body.url;
+    };
+    try {
+      const upload = await fetch(await sign('PUT'), {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: name,
+      });
+      expect(upload.status).toBe(200);
+      const download = await fetch(await sign('GET'));
+      expect(download.status).toBe(200);
+      expect(await download.text()).toBe(name);
+    } finally { await api('DELETE', '/api/v1/fs?path=' + encodeURIComponent(path)); }
+  });
+
   it('signed PUT URLs upload without the token', async () => {
     const data = Buffer.from('signed upload ✓');
     const sha = createHash('sha256').update(data).digest('hex');
