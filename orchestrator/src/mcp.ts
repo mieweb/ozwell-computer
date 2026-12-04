@@ -152,6 +152,16 @@ const stoppedError = (c: Computer) => settling(c)
 
 /** Span attribute size cap: larger arguments (e.g. pasted files) are truncated with their size. */
 const MAX_ATTR = 8192;
+
+/** Arguments that are credentials, per tool: kept out of logs and spans. */
+const SECRET_ARGS: Record<string, string[]> = { set_cookie: ['value'] };
+
+/** Tool arguments as logged and traced, with credentials replaced. */
+export function observedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const secret = SECRET_ARGS[name]?.filter((k) => k in args);
+  if (!secret?.length) return args;
+  return { ...args, ...Object.fromEntries(secret.map((k) => [k, '[REDACTED]'])) };
+}
 const argsAttr = (args: Record<string, unknown>) => {
   const j = JSON.stringify(args);
   return j.length <= MAX_ATTR ? j : `${j.slice(0, MAX_ATTR)}…(${j.length} bytes)`;
@@ -264,7 +274,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     return tracer.startActiveSpan(`mcp.tools/call ${name}`, {
       attributes: {
         'mcp.method.name': 'tools/call', 'gen_ai.tool.name': name, 'enduser.id': observedUser(user),
-        'ozwell.provider': provider.scheme, 'ozwell.tool.arguments': argsAttr(args),
+        'ozwell.provider': provider.scheme, 'ozwell.tool.arguments': argsAttr(observedArgs(name, args)),
         ...(typeof args.instance_id === 'string' ? { 'ozwell.instance_id': args.instance_id } : {}),
         ...(extra?.sessionId ? { 'mcp.session.id': extra.sessionId } : {}),
       },
@@ -283,9 +293,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   });
 
   const callTool = async (name: string, args: Record<string, unknown>): Promise<any> => {
-    // Full arguments by decision (docs/observability-plan.md), set_cookie's value included:
-    // secrets are left to the anonymization layer, like PHI.
-    deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args }, 'tool call');
+    // Full arguments by decision (docs/observability-plan.md), except credentials such as
+    // set_cookie's value. Results (get_cookies, delete_cookie) are never logged.
+    deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args: observedArgs(name, args) }, 'tool call');
     try {
       switch (name) {
         case 'list_computers':
