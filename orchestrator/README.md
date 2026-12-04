@@ -73,6 +73,26 @@ sequenceDiagram
     end
 ```
 
+### Idle hibernation
+
+Providers with saved-state support can release each idle computer’s CPU and memory.
+The orchestrator polls every 15 seconds and saves after five minutes without guest
+activity. Set `ORCHESTRATOR_IDLE_MS` to change the idle period or to `0` to allow
+only explicit saves. `ORCHESTRATOR_IDLE_POLL_MS` controls the polling interval.
+The orchestrator and wake gateway must run outside the computers they manage.
+
+A viewer or desktop tool with valid credentials restores a saved computer and
+resumes its applications. Looking up its status or polling health, metrics, logs,
+or traces leaves it asleep. An ordinary shutdown still requires `start_computer`.
+The gateway routes each provider's wildcard viewer hostname to that computer and
+keeps a lease for the duration of an HTTP or WebSocket session.
+
+Use `hibernate_computer` to request an immediate save. The guest can refuse while
+a viewer, command, or other tracked work is active. Use `keep_computer_awake`
+while waiting for untracked work such as a browser download, then release the
+lease with `allow_computer_hibernation`. These tools appear only for providers
+that implement hibernation. An unsuccessful restore preserves the saved state.
+
 ### create_computer and get_computer
 
 ```mermaid

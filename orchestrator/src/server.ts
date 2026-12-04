@@ -1,5 +1,7 @@
 // HTTP front: PSK bearer auth (Ozwell's workspace MCP config), Ozwell user headers,
 // stateless Streamable-HTTP MCP at /mcp, and /health.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createGateway, rejectUpgrade } from './gateway.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -33,10 +35,37 @@ export interface ServerOptions extends OrchestratorDeps {
   /** Pre-shared key Ozwell sends as `Authorization: Bearer <psk>`; null disables auth (dev only). */
   psk: string | null;
   logger?: boolean | object;
+  gatewayUrl?: string;
 }
 
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
+  if (opts.gatewayUrl && !opts.lifecycle) throw new Error('a wake gateway requires the lifecycle controller');
+  const gateway = opts.gatewayUrl ? createGateway({ provider: opts.provider, lifecycle: opts.lifecycle!, publicUrl: opts.gatewayUrl }) : undefined;
+  const app = Fastify({
+    logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024,
+    ...(gateway ? { serverFactory: (handler: (req: IncomingMessage, res: ServerResponse) => void) => {
+      // The proxy must receive the original stream before Fastify parses a body.
+      const server = createServer((req, res) => {
+        void gateway.handler(req, res).then((handled) => { if (!handled) handler(req, res); }).catch(() => {
+          if (!res.headersSent) res.writeHead(503, { 'content-type': 'text/plain' });
+          res.end('Gateway unavailable');
+        });
+      });
+      server.on('upgrade', (req, socket, head) => {
+        void gateway.upgrade(req, socket, head).then((handled) => {
+          if (!handled) rejectUpgrade(socket, 404);
+        }).catch(() => socket.destroy());
+      });
+      return server;
+    } } : {}),
+  });
+  // Inject and then bind logging so library users get the same lifecycle events
+  // as CLI deployments, without logging instance credentials or request URLs.
+  opts.lifecycle?.setLogger(app.log);
+  app.addHook('onReady', async () => {
+    void opts.lifecycle?.start().catch(err => app.log.warn({ err }, 'initial guest recovery deferred'));
+  });
+  app.addHook('preClose', async () => { await gateway?.close(); await opts.lifecycle?.close(); });
   // Tool-call logging goes to the app's logger unless the caller supplied one.
   const deps: OrchestratorDeps = {
     ...opts,

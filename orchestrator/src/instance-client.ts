@@ -93,7 +93,7 @@ export class InstanceClient {
 
   private async end(s: Session) {
     await fetch(`${s.url}/mcp`, {
-      method: 'DELETE', headers: { authorization: `Bearer ${s.token}`, 'mcp-session-id': s.id, 'mcp-protocol-version': s.protocol },
+      method: 'DELETE', signal: AbortSignal.timeout(3000), headers: { connection: 'close', authorization: `Bearer ${s.token}`, 'mcp-session-id': s.id, 'mcp-protocol-version': s.protocol },
     }).catch(() => undefined);
   }
 
