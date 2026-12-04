@@ -1,11 +1,13 @@
 // HTTP front: PSK bearer auth (Ozwell's workspace MCP config), Ozwell user headers,
-// stateless Streamable-HTTP MCP at /mcp, and /health.
+// stateless Streamable-HTTP MCP at /mcp, a computer's browser cookie API at
+// /instances/:id/..., and /health.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { ComputerCache } from './computer-cache.ts';
+import { registerBrowserRoutes } from './browser-routes.ts';
 import type { Requester } from './providers/types.ts';
 
 const digest = (s: string) => createHash('sha256').update(s).digest();
@@ -57,7 +59,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       }
     }
     // Only meaningful once authenticated: the user headers are trusted from Ozwell.
-    if (req.url.startsWith('/mcp') && !requesterOf(req)) {
+    if ((req.url.startsWith('/mcp') || req.url.startsWith('/instances/')) && !requesterOf(req)) {
       return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });
     }
   });
@@ -80,6 +82,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   // No server-initiated streams or sessions in stateless mode.
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
   app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
+  registerBrowserRoutes(app, opts.provider);
 
   app.addHook('onClose', async () => { opts.client.close(); opts.operations?.stop(); });
   return app;

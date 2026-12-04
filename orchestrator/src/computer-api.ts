@@ -33,12 +33,16 @@ export class ComputerApi {
     this.timeoutMs = timeoutMs;
   }
 
-  private async call<T>(method: 'GET' | 'POST', path: string, timeoutMs = this.timeoutMs): Promise<T> {
+  private async call<T>(method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, timeoutMs = this.timeoutMs, payload?: object): Promise<T> {
     let res: Response;
     try {
       res = await fetch(`${this.url}${path}`, {
         method,
-        headers: { authorization: `Bearer ${this.token}`, accept: 'application/json', ...traceCarrier() },
+        headers: {
+          authorization: `Bearer ${this.token}`, accept: 'application/json', ...traceCarrier(),
+          ...(payload ? { 'content-type': 'application/json' } : {}),
+        },
+        body: payload ? JSON.stringify(payload) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e) {
@@ -79,4 +83,12 @@ export class ComputerApi {
   /** The computer allows its own check 15 s (index fetch or git ls-remote): give it more. */
   checkUpdate(): Promise<UpdateStatus> { return this.call('POST', '/api/v1/update/check', Math.max(CHECK_TIMEOUT_MS, this.timeoutMs)); }
   applyUpdate(): Promise<UpdateStatus> { return this.call('POST', '/api/v1/update/apply'); }
+  /** Full capabilities, including `features.browser`. */
+  capabilities(): Promise<object> { return this.call('GET', '/api/v1/capabilities'); }
+  /** Set a browser cookie; the result is the cookie as stored, value included. */
+  setCookie(cookie: object): Promise<object> { return this.call('PUT', '/api/v1/browser/cookies', undefined, cookie); }
+  /** Delete browser cookies by name and domain (and path); the result lists them, values included. */
+  deleteCookies(query: Record<string, string>): Promise<object> {
+    return this.call('DELETE', `/api/v1/browser/cookies?${new URLSearchParams(query)}`);
+  }
 }
