@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { request as httpRequest } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { appendFile, readdir, readFile, mkdir, writeFile, stat } from 'node:fs/promises';
+import { appendFile, readdir, readFile, mkdir, writeFile, stat, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { LibvirtProvider, type LibvirtDependencies } from '../orchestrator/src/providers/libvirt.ts';
@@ -49,7 +49,7 @@ const result: Record<string, any> = {
   started_at: new Date().toISOString(), passed: false, idle_ms: idleMs, nwfilter_enforced: !skipNwfilter,
   domain_type: process.env.LIBVIRT_DOMAIN_TYPE,
   scope: 'Real seeded libvirt VM, LibvirtProvider, IdleController and HTTP/WebSocket/MCP gateway on a disposable Linux Docker host.',
-  limitations: ['This isolated Docker host relaxes QEMU security drivers, namespaces and cgroup settings for nested virtualization.', 'Controller restart is tested; host reboot, storage corruption and cross-host restore are not simulated.', 'Libvirt and host page-cache memory remain; the guest QEMU process must disappear.'],
+  limitations: ['This isolated Docker host relaxes QEMU security drivers, namespaces and cgroup settings for nested virtualization.', 'Storage fault coverage is limited to a torn save header. The restart scenario exercises the controller on the same host.', 'Libvirt and host page-cache memory remain; the guest QEMU process must disappear.'],
   cycles: [], checks: {},
 };
 if (process.env.LIBVIRT_DOMAIN_TYPE === 'qemu') result.limitations.push('Local software emulation. Timings do not characterize production KVM.');
@@ -313,6 +313,24 @@ print(json.dumps({'pid':p.pid,'start_ticks':start(p.pid),'port':int(sys.argv[2])
   await allowIdle();
   const cycle1 = await saved('viewer-wake');
   cycle1.passive_no_wake = await passiveNoWake('viewer-wake');
+  // This disposable lab owns the domain. Set the good image aside so the next
+  // wake encounters a torn header, then put the original bytes back for the GUI round trip.
+  const image = join(provider.saveDir, `${computer.id}.save`);
+  const goodImage = image + '.smoke-backup';
+  await rename(image, goodImage);
+  try {
+    const torn = Buffer.from('LibvirtQemudPart');
+    await writeFile(image, torn, { mode: 0o600, flag: 'wx' });
+    const rejected = await provider.start(computer.id).then(() => false, () => true);
+    check(rejected, 'Incomplete managed image was accepted');
+    check((await virsh('domstate', computer.id)).trim() === 'shut off', 'VM cold-booted from an incomplete image');
+    check((await qemuProcesses()).length === 0, 'QEMU started after a failed restore');
+    check((await readFile(image)).equals(torn), 'Failed restore discarded or changed the incomplete image');
+    check((await provider.get(computer.id))?.hibernated, 'Failed restore cleared durable save intent');
+    result.checks.incomplete_image_preserved = true;
+  } finally {
+    await rename(goodImage, image);
+  }
   const wakeStarted = Date.now();
   const viewer = await request('/');
   check(viewer.status === 200 && (viewer.headers.get('content-type') ?? '').includes('text/html'), 'Authenticated viewer did not restore and serve its HTML');

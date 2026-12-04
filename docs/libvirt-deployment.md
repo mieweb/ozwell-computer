@@ -3,11 +3,12 @@
 The `libvirt` provider runs one persistent x86_64 VM per computer. An external
 orchestrator owns the idle policy and viewer gateway. `virsh managedsave --running`
 writes guest RAM/device state to libvirt's managed-save directory and terminates
-QEMU. An ordinary `virsh start` restores the saved state. No restore failure falls
-back to a fresh boot. The guest's CPU and anonymous RAM allocation are released;
-the host, gateway and filesystem page cache continue to exist.
-The lifecycle relies on libvirt's documented
-[managed-save/start behavior](https://libvirt.org/manpages/virsh.html#managedsave),
+QEMU. On wake the provider explicitly restores that file. A damaged or missing
+save leaves the domain off for recovery. The host and gateway remain available
+while the guest’s CPU and anonymous RAM are released.
+The lifecycle uses libvirt’s
+[managed save](https://libvirt.org/manpages/virsh.html#managedsave),
+[file restore](https://libvirt.org/manpages/virsh.html#restore),
 [port isolation](https://libvirt.org/formatnetwork.html#isolating-ports-from-one-another)
 and [explicit IP anti-spoof filters](https://libvirt.org/formatnwfilter.html#concepts).
 
@@ -84,9 +85,9 @@ before waking or proxying it; the MCP endpoint uses `ORCHESTRATOR_TOKEN` and Ozw
 user headers as before. Restrict the listener to the reverse proxy. Do not proxy
 unauthenticated endpoints directly to guest IPs.
 
-`LIBVIRT_SAVE_DIR` is a capacity-check location, not an override of libvirt's save
-path. Set it to the actual save directory used by your libvirt installation; an
-incorrect value makes the check ineffective. Allow uncompressed guest RAM plus a
+Set `LIBVIRT_SAVE_DIR` to the actual managed-save directory used by the local
+libvirt daemon. The provider checks capacity there and asks libvirt to restore
+the exact `DOMAIN_NAME.save` file. A missing or mismatched image fails the wake. Allow uncompressed guest RAM plus a
 10% margin and a 1 GiB reserve per save, on top of persistent guest disks. QEMU and
 the controller must be able to traverse the image/storage paths. The controller
 also needs traversal through the save directory's parents for `statfs`; libvirt
@@ -131,8 +132,11 @@ unit name if your distribution uses modular daemons.
 ## Recovery and deletion
 
 The provider refuses unmanaged networks or domains. Its network marker, domain
-metadata and UUID are checked before lifecycle operations. The controller does not
-remove saved RAM during a wake error. If libvirt reports an incompatible CPU or a
+metadata and UUID are checked before lifecycle operations. For a saved domain
+the provider checks the image name and UUID, then uses
+`virsh restore --paused` on that image. Once RAM is loaded it consumes the
+managed image and resumes the vCPUs. A controller restart can finish these
+steps under the same domain lock. If libvirt reports an incompatible CPU or a
 missing/corrupt image, repair that host configuration and retry; do not use
 `--force-boot` or `managedsave-remove` to bypass it. A durable save-intent flag also
 blocks cold boot when a previously saved image disappears. Generated IDs are also the libvirt domain name. For an admin-chosen DNS label,

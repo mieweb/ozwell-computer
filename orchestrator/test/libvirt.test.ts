@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { LibvirtProvider } from '../src/providers/libvirt.ts';
 import { providerFromUri } from '../src/providers/index.ts';
 const NS = 'https://mieweb.org/ozwell-computer/libvirt/1';
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((p) => rm(p, { recursive: true, force: true }))); });
-interface Domain { xml: string; state: string; saved: boolean }
+interface Domain { xml: string; state: string; saved: boolean; incomplete?: boolean; imageXml?: string }
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'ozc-libvirt-test-')); roots.push(root);
   const image = join(root, 'image'), storage = join(root, 'storage');
@@ -18,6 +18,7 @@ async function fixture() {
   const jobs = new Map<string, { types: string | string[] | Error; settled?: () => void }>();
   let now = 0;
   let network = false, saveFailure = false, startFailure = false, defineFailure = false, available = 100 * 1024 ** 3;
+  let interruptedRestore: 'managedsave-remove' | 'resume' | undefined;
   let interruptedSaveJob: string | Error | undefined;
   const tails = new Map<string, Promise<unknown>>();
   const paths: string[] = [];
@@ -26,7 +27,9 @@ async function fixture() {
     if (file === 'qemu-img') { if (args[0] === 'info') return JSON.stringify({ 'virtual-size': 1024 ** 3 }); await writeFile(args.at(-1)!, 'cloned-disk'); return ''; }
     if (file === 'genisoimage') { await writeFile(args[args.indexOf('-output') + 1], 'seed'); return ''; }
     if (file !== 'virsh') throw new Error(`unexpected tool ${file}`);
-    const a = args.slice(2), cmd = a[0], id = a[1], d = domains.get(id);
+    const a = args.slice(2), cmd = a[0], id = a[1];
+    const imageCommand = cmd === 'restore' || cmd === 'save-image-dumpxml';
+    const d = domains.get(imageCommand ? basename(id, '.save') : id);
     if (cmd === 'list') return [...domains.keys()].join('\n') + '\n';
     if (cmd === 'net-dumpxml') { if (!network) throw new Error('Network not found'); return `<network><metadata><ozwell xmlns="${NS}">network-v1</ozwell></metadata><ip address="192.168.230.1"/></network>`; }
     if (cmd === 'net-define') { network = true; return ''; }
@@ -47,6 +50,24 @@ async function fixture() {
       return `Job type: ${type}\n`;
     }
     if (cmd === 'dominfo') return `State: ${d.state}\nManaged save: ${d.saved ? 'yes' : 'no'}\n`;
+    if (cmd === 'save-image-dumpxml') {
+      if (d.incomplete) throw new Error('save image is incomplete');
+      return d.imageXml ?? d.xml;
+    }
+    if (cmd === 'restore') {
+      if (!d.saved || d.incomplete || startFailure) throw new Error('incompatible saved CPU or image');
+      expect(a).toEqual(['restore', join(root, basename(id)), '--paused']);
+      d.state = 'paused';
+      return '';
+    }
+    if (cmd === 'managedsave-remove' || cmd === 'resume') {
+      expect(d.state).toBe('paused');
+      if (cmd === interruptedRestore) throw new Error('controller lost connection');
+      if (cmd === 'resume') { expect(d.saved).toBe(false); d.state = 'running'; }
+      else d.saved = false;
+      return '';
+    }
+    // The libvirt driver can drop an incomplete managed image and boot successfully here.
     if (cmd === 'start') { if (startFailure) throw new Error('incompatible saved CPU'); d.state = 'running'; d.saved = false; return ''; }
     if (cmd === 'managedsave') { if (saveFailure) { if (interruptedSaveJob !== undefined) jobs.set(id, { types: interruptedSaveJob }); throw new Error('disk full or client interrupted'); } d.state = 'shut off'; d.saved = true; return ''; }
     if (cmd === 'destroy') { d.state = 'shut off'; return ''; }
@@ -62,6 +83,7 @@ async function fixture() {
     } };
   const p = new LibvirtProvider(new URL('libvirt:///system'), env, deps);
   return { p, env, deps, domains, calls, root, storage,
+    interruptRestore: (step?: typeof interruptedRestore) => { interruptedRestore = step; },
     job: (id: string, types: string | string[] | Error, settled?: () => void) => jobs.set(id, { types, settled }),
     interruptSave: (job: string | Error) => { saveFailure = true; interruptedSaveJob = job; },
     failure: (operation: 'save' | 'start' | 'define', enabled = true) => { if (operation === 'save') saveFailure = enabled; else if (operation === 'start') startFailure = enabled; else defineFailure = enabled; },
@@ -156,7 +178,8 @@ describe('libvirt provider', () => {
     expect(await p.listAll()).toEqual([expect.objectContaining({ id: c.id, hibernated: true })]);
     const before = f.calls.filter(({ args }) => args.includes('start')).length;
     const [a, b] = await Promise.all([p.start(c.id), p.start(c.id)]); expect(a).toEqual(b); expect(a.hibernated).toBe(false);
-    expect(f.calls.filter(({ args }) => args.includes('start')).length - before).toBe(1);
+    expect(f.calls.filter(({ args }) => args.includes('start'))).toHaveLength(before);
+    expect(f.calls.filter(({ args }) => args.includes('restore'))).toHaveLength(1);
   });
   it('preserves saved RAM after restore errors and never cold boots as fallback', async () => {
     const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } }); await f.p.hibernate(c.id); f.failure('start');
@@ -169,6 +192,38 @@ describe('libvirt provider', () => {
     const before = f.calls.filter(({ args }) => args.includes('start')).length;
     await expect(f.p.start(c.id)).rejects.toThrow(/refusing cold boot/); expect(f.calls.filter(({ args }) => args.includes('start')).length).toBe(before);
     expect((await f.p.get(c.id))!.hibernated).toBe(true);
+  });
+  it('rejects an incomplete managed image without invoking the cold-boot-capable start', async () => {
+    const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } });
+    await f.p.hibernate(c.id);
+    const domain = f.domains.get(c.id)!;
+    domain.incomplete = true;
+    const offset = f.calls.length;
+    await expect(f.p.start(c.id)).rejects.toThrow(/incomplete/);
+    expect(domain).toMatchObject({ state: 'shut off', saved: true, incomplete: true });
+    expect(f.calls.slice(offset).map(call => call.args[2])).not.toContain('start');
+    expect(await f.p.get(c.id)).toMatchObject({ stopped: true, hibernated: true });
+  });
+  it('checks the image UUID before restoring even if its domain name matches', async () => {
+    const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } });
+    await f.p.hibernate(c.id);
+    const d = f.domains.get(c.id)!;
+    d.imageXml = d.xml.replace(/<uuid>[^<]+/, '<uuid>00000000-0000-0000-0000-000000000000');
+    await expect(f.p.start(c.id)).rejects.toThrow(/identity mismatch/);
+    expect(f.calls.some(call => call.args[2] === 'restore')).toBe(false);
+    expect(d.saved).toBe(true);
+  });
+  it.each(['managedsave-remove', 'resume'] as const)('finishes an interrupted %s without restoring or booting twice', async step => {
+    const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } });
+    await f.p.hibernate(c.id); f.interruptRestore(step);
+    await expect(f.p.start(c.id)).rejects.toThrow(/lost connection/);
+    expect(await f.p.get(c.id)).toMatchObject({ stopped: true, hibernated: true });
+    expect(f.domains.get(c.id)).toMatchObject({ state: 'paused', saved: step === 'managedsave-remove' });
+    f.interruptRestore();
+    const restarted = new LibvirtProvider(new URL('libvirt:///system'), f.env, f.deps);
+    expect(await restarted.start(c.id)).toMatchObject({ status: 'running', stopped: false, hibernated: false });
+    expect(f.calls.filter(call => call.args[2] === 'start')).toHaveLength(1); // Initial provisioning.
+    expect(f.calls.filter(call => call.args[2] === 'restore')).toHaveLength(1);
   });
   it('preserves the running guest on low save space and failed save', async () => {
     const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } }); f.space(0);

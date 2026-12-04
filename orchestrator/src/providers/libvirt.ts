@@ -32,6 +32,8 @@ interface Metadata {
   address: string; mac: string; externalUrl: string; memoryMiB: number;
   /** Persisted before save; prevents a failed restore from silently cold booting. */
   saved?: boolean;
+  /** An explicit restore may have loaded RAM but still need image cleanup or resume. */
+  restoring?: boolean;
 }
 const escapeXml = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]!));
 const integer = (value: string | undefined, fallback: number, name: string, min = 1, max = 1048576) => {
@@ -136,10 +138,10 @@ export class LibvirtProvider implements Provider {
   private async computer(m: Metadata): Promise<Computer> {
     const s = await this.state(m.id);
     // The durable intent survives a failed restore or externally removed image.
-    const hibernated = s.saved || !!m.saved;
+    const hibernated = s.saved || !!m.saved || !!m.restoring;
     return { id: m.id, owner: m.owner, displayName: m.displayName, ownerEmail: m.ownerEmail, ownerName: m.ownerName, createdAt: m.createdAt,
       token: m.token, internalUrl: `http://${m.address}:8080`, externalUrl: m.externalUrl,
-      status: s.state === 'shut off' && hibernated ? 'hibernated' : s.state.replaceAll(' ', '-'), stopped: s.state === 'shut off', hibernated };
+      status: s.state === 'shut off' && hibernated ? 'hibernated' : s.state.replaceAll(' ', '-'), stopped: s.state === 'shut off' || !!m.restoring, hibernated };
   }
   async get(id: string): Promise<Computer | null> { const m = await this.readMetadata(id); return m ? this.computer(m) : null; }
   private async ids(): Promise<string[]> {
@@ -323,19 +325,49 @@ ${this.domainType === 'kvm' ? '<cpu mode="host-passthrough" migratable="off"/>' 
       }
     });
   }
+  /** Load this exact image, then consume it while the restored vCPUs remain paused.
+   * A saved-domain start can discard an incomplete image and cold boot. */
+  private async restore(m: Metadata, s: { state: string; saved: boolean }): Promise<Computer> {
+    const name = domainName(m.id);
+    if (s.state === 'shut off') {
+      if (!s.saved) throw new Error(`saved state missing for ${m.id}; refusing cold boot`);
+      const path = join(this.saveDir, `${name}.save`);
+      const imageXml = await this.virsh('save-image-dumpxml', path);
+      if (imageXml.match(/<name>([^<]+)<\/name>/)?.[1] !== name || imageXml.match(/<uuid>([^<]+)<\/uuid>/)?.[1] !== m.uuid) {
+        throw new Error(`managed-save image identity mismatch for ${m.id}`);
+      }
+      if (!m.restoring) {
+        m.saved = true;
+        m.restoring = true;
+        await this.writeMetadata(m);
+      }
+      await this.virsh('restore', path, '--paused');
+      s = await this.state(m.id);
+    }
+    if (s.state === 'paused' && m.restoring) {
+      // A restart after loading RAM or consuming the image can continue here.
+      if (s.saved) await this.virsh('managedsave-remove', name);
+      await this.virsh('resume', name);
+      s = await this.state(m.id);
+    }
+    if (s.state !== 'running' || s.saved) throw new Error(`restore of ${m.id} did not reach running state`);
+    delete m.restoring;
+    delete m.saved;
+    await this.writeMetadata(m);
+    return this.computer(m);
+  }
+
   async start(id: string): Promise<Computer> {
     return this.withLock(id, async () => {
       const m = await this.requireMetadata(id);
       const s = await this.state(id);
-      if (s.state === 'running') { if (m.saved && !s.saved) { delete m.saved; await this.writeMetadata(m); } return this.computer(m); }
-      if (s.state !== 'shut off') throw new Error(`cannot resume ${id} from ${s.state}`);
-      if (m.saved && !s.saved) throw new Error(`saved state missing for ${id}; refusing cold boot`);
-      // No --force-boot, managedsave-remove or fallback: failed restore preserves RAM.
+      if (m.saved || m.restoring || s.saved) return this.restore(m, s);
+      if (s.state === 'running') return this.computer(m);
+      if (s.state !== 'shut off') throw new Error(`cannot start ${id} from ${s.state}`);
       await this.virsh('start', domainName(id));
-      const after = await this.state(id);
-      if (after.state !== 'running' || after.saved) throw new Error(`restore of ${id} did not reach running state`);
-      if (m.saved) { delete m.saved; await this.writeMetadata(m); }
-      return this.computer(m);
+      const started = await this.computer(m);
+      if (started.status !== 'running' || started.hibernated) throw new Error(`start of ${id} did not reach running state`);
+      return started;
     });
   }
   async hibernate(id: string): Promise<Computer> {
