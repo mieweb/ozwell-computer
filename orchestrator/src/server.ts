@@ -1,7 +1,7 @@
 // HTTP front: PSK bearer auth (Ozwell's workspace MCP config), Ozwell user headers,
 // stateless Streamable-HTTP MCP at /mcp, and /health.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createGateway } from './gateway.ts';
+import { createGateway, rejectUpgrade } from './gateway.ts';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -53,7 +53,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       });
       server.on('upgrade', (req, socket, head) => {
         void gateway.upgrade(req, socket, head).then((handled) => {
-          if (!handled) socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+          if (!handled) rejectUpgrade(socket, 404);
         }).catch(() => socket.destroy());
       });
       return server;

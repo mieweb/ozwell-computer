@@ -55,7 +55,9 @@ export class IdleController {
 
   setLogger(log: NonNullable<LifecycleOptions['log']>) { this.log ??= log; }
 
-  private lock<T>(id: string, fn: () => Promise<T>): Promise<T> { return this.provider.withLock!(id, fn); }
+  private lock<T>(id: string, fn: () => Promise<T>, purpose?: 'destroy'): Promise<T> {
+    return this.provider.withLock!(id, fn, purpose);
+  }
 
   private async request(c: Computer, path: string, method = 'GET', body?: unknown): Promise<Response> {
     if (!c.internalUrl || !c.token) throw new InstanceError('target_unavailable', `computer ${c.id} has no guest endpoint`);
@@ -79,7 +81,8 @@ export class IdleController {
 
   private async running(id: string, startStopped: boolean, expected?: Identity): Promise<Computer> {
     let c = await this.current(id, expected);
-    if (c.hibernated || (c.stopped && startStopped)) {
+    const starting = c.hibernated || (c.stopped && startStopped);
+    if (starting) {
       this.log?.info({ instance: id, restored: !!c.hibernated }, 'starting computer');
       // The provider must restore a saved image or fail. Never retry with a force boot.
       c = await this.provider.start(id);
@@ -87,23 +90,30 @@ export class IdleController {
       throw new InstanceError('computer_stopped', `computer ${id} is stopped; call start_computer`);
     }
     const until = Date.now() + this.readyTimeoutMs;
-    for (;;) {
-      if (c.internalUrl && c.token) {
+    while (Date.now() < until) {
+      // A guest can answer HTTP before the provider observes the completed start.
+      if (!c.stopped && !c.hibernated && c.internalUrl && c.token) {
+        let healthy = false;
         try {
-          const r = await fetch(`${c.internalUrl}/health`, { signal: AbortSignal.timeout(Math.min(3000, this.requestTimeoutMs)) });
+          const timeoutMs = Math.max(1, Math.min(3000, this.requestTimeoutMs, until - Date.now()));
+          const r = await fetch(`${c.internalUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
           await r.body?.cancel();
-          if (r.status === 204) break;
+          healthy = r.status === 204;
         } catch { /* A restored network may take a moment to recover. */ }
+        if (healthy) {
+          // Also repairs a controller crash after prepare, or after start but before resume.
+          await this.checked(c, '/resume', 'POST', {});
+          return c;
+        }
       }
-      if (Date.now() >= until) throw new InstanceError('computer_starting', `computer ${id} did not become ready within the wait budget; retry the request`);
-      await sleep(Math.min(200, until - Date.now()));
-      const latest = await this.provider.get(id);
-      if (!latest || latest.stopped) throw new InstanceError('target_unavailable', `computer ${id} stopped while becoming ready`);
-      c = latest;
+      const remaining = until - Date.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(200, remaining));
+      if (Date.now() >= until) break;
+      c = await this.current(id, expected);
+      if (c.stopped && !starting) throw new InstanceError('target_unavailable', `computer ${id} stopped while becoming ready`);
     }
-    // Also repairs a controller crash after prepare, or after start but before resume.
-    await this.checked(c, '/resume', 'POST', {});
-    return c;
+    throw new InstanceError('computer_starting', `computer ${id} did not become ready within the wait budget; retry the request`);
   }
 
   /** Pin activity before waiting on a save. Each request also gets a guest lease, so
@@ -211,7 +221,7 @@ export class IdleController {
     await this.lock(c.id, async () => {
       await this.current(c.id, c);
       await this.provider.destroy(c.id);
-    });
+    }, 'destroy');
   }
 
   /** Recover prepared running guests after a process restart, leaving saved guests asleep. */

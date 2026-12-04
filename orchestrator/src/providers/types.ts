@@ -70,8 +70,9 @@ export interface Provider {
   readonly publicUrl?: string;
   /** Save execution state and release the guest resources. */
   hibernate?(id: string): Promise<Computer>;
-  /** Serialize a computer across controllers. Reentrant for this id; independent of other ids. */
-  withLock?<T>(id: string, fn: () => Promise<T>): Promise<T>;
+  /** Serialize across controllers, reentrantly per id and independently of other ids.
+   * Explicit destroy can discard a terminal, ambiguous save after revalidating ownership. */
+  withLock?<T>(id: string, fn: () => Promise<T>, purpose?: 'destroy'): Promise<T>;
   /** Destroy a computer and its storage. */
   destroy(id: string): Promise<void>;
 }

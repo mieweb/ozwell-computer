@@ -92,10 +92,10 @@ function send(res: ServerResponse, code: number, message: string): void {
   res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
   res.end(message);
 }
-function rejectUpgrade(socket: Duplex, code: number): void {
-  if (socket.destroyed) return;
+export function rejectUpgrade(socket: Duplex, code: number): void {
+  if (socket.destroyed || socket.writableEnded) return;
   const text = `${code} ${code === 401 ? 'Unauthorized' : code === 404 ? 'Not Found' : code === 503 ? 'Service Unavailable' : 'Bad Gateway'}`;
-  socket.end(`HTTP/1.1 ${text}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
+  socket.end(`HTTP/1.1 ${text}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`, () => socket.destroy());
 }
 
 export function createGateway(opts: GatewayOptions) {

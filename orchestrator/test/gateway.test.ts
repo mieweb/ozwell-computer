@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createConnection } from 'node:net';
-import { createGateway, validatePublicUrl } from '../src/gateway.ts';
+import { once } from 'node:events';
+import { Duplex } from 'node:stream';
+import { createGateway, rejectUpgrade, validatePublicUrl } from '../src/gateway.ts';
 import { buildServer } from '../src/server.ts';
 import { IdleController } from '../src/lifecycle.ts';
 import { InstanceClient, InstanceError } from '../src/instance-client.ts';
@@ -62,6 +64,22 @@ function signedPath(path: string, method: 'GET' | 'PUT', exp = Math.floor(Date.n
 }
 
 describe('always-on computer gateway', () => {
+  it('flushes the upgrade rejection before closing both sides of the connection', async () => {
+    let flush!: () => void;
+    let response = '';
+    const socket = new Duplex({
+      read() {},
+      write(chunk, _encoding, callback) { response += chunk; flush = callback; },
+    });
+    const finished = once(socket, 'finish');
+    rejectUpgrade(socket, 401);
+    expect(response).toMatch(/^HTTP\/1\.1 401 Unauthorized/);
+    expect(socket.destroyed).toBe(false);
+    flush();
+    await finished;
+    expect(socket.destroyed).toBe(true);
+  });
+
   it('validates origin templates before serving', () => {
     for (const value of ['https://computers.test', 'https://prefix-{id}.test', 'https://{id}.test/view', 'https://u:p@{id}.test', 'https://{id}.test?token=x', 'https://{id}.test/#x', 'ftp://{id}.test', 'https://{id}.{id}.test']) expect(() => validatePublicUrl(value)).toThrow();
     expect(validatePublicUrl('https://{id}.computers.test:9443').port).toBe('9443');

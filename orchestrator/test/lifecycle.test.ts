@@ -110,16 +110,51 @@ describe('idle managed-save controller', () => {
     await vi.waitFor(() => expect(f.leases.size).toBe(0));
   });
 
+  it('waits for a running provider snapshot when the guest already answers health after restore', async () => {
+    const f = await fixture();
+    const saved = await f.controller.hibernate('ozc-test');
+    const running = { ...saved, stopped: false, hibernated: false, status: 'running' };
+    const get = vi.fn(async (): Promise<Computer> => running).mockResolvedValueOnce(saved).mockResolvedValueOnce(saved);
+    const start = vi.fn(async () => saved);
+    const controller = new IdleController({ ...f.provider, get, start }, { readyTimeoutMs: 2000 });
+    cleanups.push(() => controller.close());
+
+    const active = await controller.acquire(saved.id, false, saved);
+    expect(active.computer).toEqual(running);
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(start).toHaveBeenCalledTimes(1);
+    active.release();
+  });
+
+  it('returns a starting result without opening admission when the provider remains stopped', async () => {
+    const f = await fixture();
+    const saved = await f.controller.hibernate('ozc-test');
+    const start = vi.fn(async () => saved);
+    const controller = new IdleController({ ...f.provider, start }, { readyTimeoutMs: 30 });
+    cleanups.push(() => controller.close());
+
+    await expect(controller.acquire(saved.id)).rejects.toMatchObject({ reason: 'computer_starting' });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(f.state().prepared).toBe(true);
+    expect(f.leases.size).toBe(0);
+  });
+
   it('revalidates the authorized owner and token under the lock before waking or destroying a reused ID', async () => {
     const f = await fixture();
     f.old();
     const saved = await f.controller.hibernate('ozc-test');
+    const lock = vi.spyOn(f.provider, 'withLock');
+    const destroy = vi.spyOn(f.provider, 'destroy');
     for (const stale of [{ ...saved, owner: 'previous-owner' }, { ...saved, token: 'previous-token' }]) {
       await expect(f.controller.acquire(saved.id, true, stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
       await expect(f.controller.destroy(stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
       await expect(f.controller.allowIdle(saved.id, stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
     }
     expect(f.provider.start).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    await f.controller.destroy(saved);
+    expect(lock).toHaveBeenLastCalledWith(saved.id, expect.any(Function), 'destroy');
+    expect(destroy).toHaveBeenCalledWith(saved.id);
   });
 
   it('admits another computer while two controllers queue for the same restore', async () => {
