@@ -219,7 +219,7 @@ export class Jobs {
       throw e.code === 'ENOENT' ? new ApiError('target_unavailable', `no job ${id}`) : e;
     }));
     const exitText = await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
-    const cancelled = await stat(join(dir, 'cancelled')).then(() => true, () => false);
+    const cancelled = await stat(join(dir, 'cancelled')).catch(() => null);
     let state: JobState;
     let exit: number | null = null;
     if (exitText !== null) {
@@ -229,7 +229,16 @@ export class Jobs {
       state = alive(meta.pid) ? 'running' : cancelled ? 'cancelled' : 'lost';
     }
     const [o, e] = await Promise.all([this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0), this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0)]);
-    const end = exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now();
+    // Terminal durations also identify when the desktop last did work. A lost
+    // process has no exit record, so keep the first observed loss across reads.
+    let end = Date.now();
+    if (exitText !== null) end = (await stat(join(dir, 'exit'))).mtimeMs;
+    else if (state === 'cancelled' && cancelled) end = cancelled.mtimeMs;
+    else if (state === 'lost') {
+      const path = join(dir, 'lost');
+      await writeFile(path, '', { flag: 'wx' }).catch(e => { if (e.code !== 'EEXIST') throw e; });
+      end = (await stat(path)).mtimeMs;
+    }
     return {
       job_id: id, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
       started_at: new Date(meta.started).toISOString(), duration_ms: Math.round(end - meta.started),

@@ -24,6 +24,26 @@ describe('guest lifecycle', () => {
     expect(await status()).toMatchObject({ active_requests: 0, last_activity_at: before.last_activity_at });
   });
 
+  it('starts the idle grace at detached command completion when the controller is absent', async () => {
+    const lifecycle = '/api/v1/lifecycle';
+    const job = await api('POST', '/api/v1/exec', { cmd: 'sleep 1', wait_ms: 0 });
+    expect(job.body.state).toBe('running');
+    const launched = Date.now();
+    try {
+      // Send no other requests to the guest while the detached command runs.
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      const idle_ms = Date.now() - launched - 300;
+      const prepared = await api('POST', lifecycle + '/prepare', { idle_ms });
+      expect(prepared.status).toBe(409);
+      const status = await api('GET', lifecycle);
+      expect(status.body.running_jobs).toBe(0);
+      expect(status.body.last_activity_at).toBeGreaterThan(launched + 300);
+    } finally {
+      await api('POST', lifecycle + '/resume', {});
+      await api('DELETE', '/api/v1/exec/jobs/' + job.body.job_id);
+    }
+  });
+
   it('gates work only after requests, jobs and leases have drained, and resumes explicitly', async () => {
     const lifecycle = '/api/v1/lifecycle';
     const resume = () => api('POST', `${lifecycle}/resume`, {});

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequire } from 'node:module';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Lifecycle } from './state.js';
 
@@ -27,52 +28,61 @@ export async function retainRequestWork<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } finally { finish?.(); }
 }
 
+type Work = (this: FastifyInstance, ...args: any[]) => any;
+const hookNames = ['onRequest', 'preParsing', 'preValidation', 'preHandler', 'preSerialization', 'onSend', 'onError'] as const;
+type HookChain = Record<typeof hookNames[number], Work[] | null>;
+// Fastify assembles inherited and route-local hooks after onRoute. Its public
+// request.routeOptions omits these callbacks. Use its own context key to wrap
+// the final, bound chains, including hooks installed by encapsulated plugins.
+const contextKey: unique symbol = createRequire(import.meta.url)('fastify/lib/symbols.js').kRouteContext;
+
 /** Register after auth and before routes. Transport closure does not cancel work. */
 export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, authDisabled: boolean) {
   const reservations = new WeakMap<FastifyRequest, RequestWork>();
-  // onRoute is public Fastify API. Keep each function's receiver, return value,
-  // promise, and callback convention; forcing handlers into async functions would
-  // change callback hooks and hijacked WebSocket/SSE responses.
-  app.addHook('onRoute', (route) => {
-    type Work = (this: FastifyInstance, ...args: any[]) => any;
-    const wrap = (fn: Work, handler = false): Work => function (...args) {
-      const state = reservations.get(args[0]);
-      if (!state) return fn.apply(this, args);
-      const finish = state.begin();
-      const settle = () => {
-        stopReply();
-        if (handler) state.terminal();
-        finish();
-      };
-      const last = args.length - 1;
-      const callback = !handler && typeof args[last] === 'function' ? args[last] : undefined;
-      let returned = false;
-      let replied = false;
-      // Callback hooks may legally send an early reply instead of calling done.
-      // Observe send, rather than close: disconnect does not complete that work.
-      const stopReply = callback ? state.observeReply(() => {
-        replied = true;
-        if (returned) settle();
-      }) : () => {};
-      if (callback) args[last] = (...values: any[]) => { try { return callback(...values); } finally { settle(); } };
-      try {
-        const result = requestWork.run(state, () => fn.apply(this, args));
-        returned = true;
-        if (result && typeof result.then === 'function') {
-          stopReply();
-          return Promise.resolve(result).finally(settle);
-        }
-        if (!callback || replied) settle();
-        return result;
-      } catch (error) { settle(); throw error; }
+  const wrap = (fn: Work, handler = false): Work => function (...args) {
+    const state = reservations.get(args[0]);
+    if (!state) return fn.apply(this, args);
+    const finish = state.begin();
+    const settle = () => {
+      stopReply();
+      if (handler) state.terminal();
+      finish();
     };
-    route.handler = wrap(route.handler, true);
-    for (const key of ['onRequest', 'preParsing', 'preValidation', 'preHandler', 'preSerialization', 'onSend', 'onError'] as const) {
-      const hooks = route[key];
-      if (hooks) (route as any)[key] = Array.isArray(hooks) ? hooks.map((hook) => wrap(hook)) : wrap(hooks);
+    const last = args.length - 1;
+    const callback = !handler && typeof args[last] === 'function' ? args[last] : undefined;
+    let returned = false;
+    let replied = false;
+    // Callback hooks may legally send an early reply instead of calling done.
+    // Observe send, rather than close: disconnect does not complete that work.
+    const stopReply = callback ? state.observeReply(() => {
+      replied = true;
+      if (returned) settle();
+    }) : () => {};
+    if (callback) args[last] = (...values: any[]) => { try { return callback(...values); } finally { settle(); } };
+    try {
+      const result = requestWork.run(state, () => fn.apply(this, args));
+      returned = true;
+      if (result && typeof result.then === 'function') {
+        stopReply();
+        return Promise.resolve(result).finally(settle);
+      }
+      if (!callback || replied) settle();
+      return result;
+    } catch (error) { settle(); throw error; }
+  };
+  const wrapped = new WeakSet<HookChain>();
+  function wrapHooks(req: FastifyRequest) {
+    const chain = (req as FastifyRequest & { [contextKey]: HookChain })[contextKey];
+    if (wrapped.has(chain)) return;
+    wrapped.add(chain);
+    for (const name of hookNames) {
+      const hooks = chain[name];
+      // The onRequest runner may already be traversing this array.
+      if (hooks) for (let i = 0; i < hooks.length; i++) hooks[i] = wrap(hooks[i]);
     }
-  });
-  app.addHook('onSend', async (req, reply, payload) => {
+  }
+  app.addHook('onRoute', (route) => { route.handler = wrap(route.handler, true); });
+  app.addHook('onSend', (req, reply, payload, done) => {
     // Also covers validation failures and prehandlers that reply without calling
     // the handler. A still-running wrapped hook/handler keeps its execution pin.
     const state = reservations.get(req);
@@ -83,9 +93,9 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
       reply.header('connection', 'close');
       app.server.closeIdleConnections();
     }
-    return payload;
+    done(null, payload);
   });
-  app.addHook('onError', async (req) => { reservations.get(req)?.terminal(); });
+  app.addHook('onError', (req, _reply, _error, done) => { reservations.get(req)?.terminal(); done(); });
   app.addHook('onRequest', async (req, reply) => {
     if (excluded(req)) return;
     // Signed file routes call admit after checking their HMAC.
@@ -95,6 +105,7 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
   return admit;
 
   function admit(req: FastifyRequest, reply: FastifyReply) {
+    wrapHooks(req);
     const path = req.routeOptions.url;
     const upgrade = req.headers.upgrade?.toLowerCase() === 'websocket';
     const persistent = upgrade || (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream'));

@@ -15,6 +15,12 @@ export interface LifecycleStatus {
   lease_id: string | null;
 }
 
+interface Workload {
+  running_jobs: number;
+  busy: boolean;
+  completedAt?: number;
+}
+
 /** The guest side of the external controller's prepare/save/resume handshake. */
 export class Lifecycle {
   private lastActivity: number;
@@ -24,7 +30,7 @@ export class Lifecycle {
   private prepared: string | null = null;
 
   constructor(
-    private workload: () => Promise<{ running_jobs: number; busy: boolean }>,
+    private workload: () => Promise<Workload>,
     private now: () => number = Date.now,
   ) { this.lastActivity = now(); }
 
@@ -55,19 +61,24 @@ export class Lifecycle {
     return this.leases.size;
   }
 
-  private view(work: { running_jobs: number; busy: boolean }): LifecycleStatus {
+  private view(work: Workload): LifecycleStatus {
     const leases = this.leaseCount();
     return {
       last_activity_at: this.lastActivity, active_requests: this.active, connections: this.connections,
-      ...work, leases, prepared: this.prepared !== null, lease_id: this.prepared,
+      running_jobs: work.running_jobs, busy: work.busy, leases, prepared: this.prepared !== null, lease_id: this.prepared,
     };
   }
 
-  async status(): Promise<LifecycleStatus> {
+  private async readWork(): Promise<Workload> {
     const work = await this.workload();
-    // A live job/update is activity even when its starting request has already returned.
-    if (!this.prepared && (work.running_jobs || work.busy)) this.touch();
-    return this.view(work);
+    // A detached job or upgrade can finish between two controller polls.
+    this.lastActivity = Math.max(this.lastActivity, Math.min(this.now(), work.completedAt ?? 0));
+    if (work.running_jobs || work.busy) this.touch();
+    return work;
+  }
+
+  async status(): Promise<LifecycleStatus> {
+    return this.view(await this.readWork());
   }
 
   async prepare(idleMs: number): Promise<LifecycleStatus> {
@@ -77,12 +88,10 @@ export class Lifecycle {
     const reservation = randomUUID();
     this.prepared = reservation; // closes admission before the asynchronous workload check
     try {
-      const work = await this.workload();
+      const work = await this.readWork();
       if (this.prepared !== reservation) throw new ApiError('not_idle', 'preparation was cancelled');
-      if (work.running_jobs || work.busy) {
-        this.touch();
-        throw new ApiError('not_idle', 'computer has a running job or upgrade');
-      }
+      if (work.running_jobs || work.busy || this.now() - this.lastActivity < idleMs)
+        throw new ApiError('not_idle', 'computer has running or recently completed work');
       return this.view(work);
     } catch (e) {
       if (this.prepared === reservation) this.prepared = null;

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -181,6 +181,30 @@ describe('guest lifecycle HTTP API', () => {
     } finally { await app.close(); }
   });
 
+  it('enforces the full grace after a persisted job completes during a gap in polling', async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const { app, root } = await make();
+    const dir = join(root, 'jobs', 'j-000000000000');
+    const finished = start + 30_000;
+    const prepare = () => app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 1000 } });
+    try {
+      // Another server started this job. Its wrapper records completion while
+      // no controller is polling and this process has never seen it running.
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'meta.json'), JSON.stringify({ command: 'persisted job', started: start, pid: process.pid }));
+      await writeFile(join(dir, 'exit'), '0');
+      await utimes(join(dir, 'exit'), finished / 1000, finished / 1000);
+      clock.mockReturnValue(finished + 999);
+      expect((await prepare()).statusCode).toBe(409);
+      expect((await app.inject({ url: '/api/v1/lifecycle', headers: auth })).json()).toMatchObject({
+        running_jobs: 0, last_activity_at: finished, prepared: false,
+      });
+      clock.mockReturnValue(finished + 1000);
+      expect((await prepare()).statusCode).toBe(200);
+    } finally { clock.mockRestore(); await app.close(); }
+  });
+
   it('drains idle control-plane TCP connections before checkpointing', async () => {
     const { app } = await make();
     const idleAgent = new Agent({ keepAlive: true }), prepareAgent = new Agent({ keepAlive: true });
@@ -220,7 +244,7 @@ describe('guest lifecycle HTTP API', () => {
     } finally { idleAgent.destroy(); prepareAgent.destroy(); await app.close(); }
   });
 
-  it.each(['handler', 'early-handler', 'pre-handler', 'early-pre-handler', 'callback-pre-handler', 'inherited-pre-handler', 'handler-error', 'pre-handler-error'])(
+  it.each(['handler', 'early-handler', 'pre-handler', 'early-pre-handler', 'callback-pre-handler', 'inherited-pre-handler', 'early-inherited-pre-handler', 'handler-error', 'pre-handler-error'])(
     'retains disconnected %s work until its actual execution settles', async (kind) => {
       const app = Fastify();
       registerAuth(app, { token: 'secret-token' });
@@ -235,9 +259,9 @@ describe('guest lifecycle HTTP API', () => {
         await gate;
         if (kind.endsWith('-error')) throw new Error('work failed after disconnect');
       };
-      if (kind === 'inherited-pre-handler') app.addHook('preHandler', async (_req, reply) => { await work(reply); });
+      if (kind.includes('inherited-pre-handler')) app.addHook('preHandler', async (_req, reply) => { await work(reply); });
       app.post('/work', {
-        ...(kind.includes('pre-handler') && kind !== 'inherited-pre-handler' ? {
+        ...(kind.includes('pre-handler') && !kind.includes('inherited-pre-handler') ? {
           preHandler: kind === 'callback-pre-handler'
             ? function (_req: any, _reply: any, done: any) { entered(); void gate.then(() => done()); }
             : async (_req: any, reply: any) => { await work(reply); },
@@ -265,6 +289,27 @@ describe('guest lifecycle HTTP API', () => {
       } finally { release(); req.destroy(); await app.close(); }
     },
   );
+
+  it('retains an inherited hook after the caller receives its early response', async () => {
+    const app = Fastify(), lifecycle = new Lifecycle(idle);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    app.addHook('preHandler', async (_req, reply) => {
+      reply.code(202).send('accepted');
+      await pending;
+    });
+    registerLifecycle(app, lifecycle, true);
+    app.register(async child => { child.get('/nested', () => 'handler should not run'); });
+    try {
+      const response = await app.inject('/nested');
+      expect(response.statusCode).toBe(202);
+      expect((await lifecycle.status()).active_requests).toBe(1);
+      await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+      release();
+      await vi.waitFor(async () => expect((await lifecycle.status()).active_requests).toBe(0));
+      await expect(lifecycle.prepare(0)).resolves.toMatchObject({ prepared: true });
+    } finally { release(); await app.close(); }
+  });
 
   it('releases admission after validation and prehandler errors without entering the handler', async () => {
     const app = Fastify();

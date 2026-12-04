@@ -168,10 +168,16 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
 
   registerAuth(app, { token: ctx.token });
   const jobs = jobsFor(ctx.config, ctx.desktop);
-  const lifecycle = new Lifecycle(async () => ({
-    running_jobs: (await jobs.list()).filter((job) => job.state === 'running').length,
-    busy: ctx.updater ? upgrading(await ctx.updater.status()) : false,
-  }));
+  const lifecycle = new Lifecycle(async () => {
+    const [all, update] = await Promise.all([jobs.list(), ctx.updater?.status()]);
+    let running_jobs = 0;
+    let completedAt = ctx.updater?.lastCompletedAt ?? 0;
+    for (const job of all) {
+      if (job.state === 'running') running_jobs++;
+      else completedAt = Math.max(completedAt, Date.parse(job.started_at) + job.duration_ms);
+    }
+    return { running_jobs, busy: !!update && upgrading(update), completedAt };
+  });
   const admit = registerLifecycle(app, lifecycle, ctx.token === null);
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
