@@ -577,3 +577,10 @@ sequenceDiagram
 
 `status` is opensource-server's. The orchestrator polls `/health` on the internal URL
 (`https://ozc-xxxx.<domain>` or `http://<ipv4>:8080`) until the computer answers.
+
+### Mac and OrbStack
+
+Apple Silicon deployments can save an idle desktop's application memory and
+restore it through its viewer URL. The dedicated checkpoint runtime uses a
+private Docker socket and a native image. See the [deployment and acceptance
+guide](../docs/docker-checkpoint-deployment.md).

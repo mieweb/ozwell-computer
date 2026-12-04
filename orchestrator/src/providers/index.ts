@@ -2,10 +2,12 @@
 // environment) is handed to that provider to interpret.
 import type { Provider, ProviderFactory } from './types.ts';
 import { dockerProvider } from './docker.ts';
+import { dockerCheckpointProvider } from './docker-checkpoint.ts';
 import { opensourceServerProvider } from './opensource-server.ts';
 
 const registry = new Map<string, ProviderFactory>([
   ['docker', dockerProvider],
+  ['docker-checkpoint', dockerCheckpointProvider],
   ['opensource-server', opensourceServerProvider],
 ]);
 
