@@ -133,13 +133,9 @@ export class DockerCheckpointProvider extends DockerProvider {
       status: phase ? (base.stopped ? 'hibernated' : phase.kind) : base.status };
   }
   override async get(id: string): Promise<Computer | null> { const raw = await this.raw(id); return raw ? this.toComputer(raw) : null; }
-  async listAll(): Promise<Computer[]> {
-    const filters = encodeURIComponent(JSON.stringify({ label: [`${L}managed=true`, `${L}checkpoint-version=1`] }));
-    const rows = await this.engine.ok('GET', `/containers/json?all=1&filters=${filters}`);
-    const out = await Promise.all(rows.map((r: any) => this.get(r.Id)));
-    return out.filter((c: Computer | null): c is Computer => !!c);
+  protected override listLabelled(extra: string[]): Promise<Computer[]> {
+    return super.listLabelled([`${L}checkpoint-version=1`, ...extra], this.engine);
   }
-  override async list(owner: string) { return (await this.listAll()).filter((c) => c.owner === owner); }
 
   private async rename(raw: any, phase: Phase | null) {
     const id = this.labels(raw)[`${L}instance-id`];
@@ -212,8 +208,7 @@ export class DockerCheckpointProvider extends DockerProvider {
     const worker = await this.worker(raw, phase, operation);
     if (worker?.State?.Status === 'exited' && [0, 64].includes(worker.State.ExitCode) && !worker.State.OOMKilled) await this.engine.ok('DELETE', `/containers/${worker.Id}?v=1`);
   }
-  private async cleanupCommitted(raw: any) {
-    // A crash can follow the atomic phase promotion but precede receipt cleanup.
+  private async *targetWorkers(raw: any) {
     const filters = encodeURIComponent(JSON.stringify({ label: [`${L}operation-version=1`, `${L}target=${raw.Id}`] }));
     const rows = await this.engine.ok('GET', `/containers/json?all=1&filters=${filters}`);
     for (const row of rows) {
@@ -222,6 +217,14 @@ export class DockerCheckpointProvider extends DockerProvider {
       if (!/^[a-f0-9]{16}$/.test(generation ?? '') || !['save', 'restore'].includes(operation)) throw new Error('invalid orphan checkpoint receipt');
       const phase: Phase = { kind: 'restoring', generation };
       const worker = this.require(await this.worker(raw, phase, operation), 'checkpoint receipt');
+      if (worker.Id !== row.Id) throw new Error('checkpoint receipt identity mismatch');
+      yield { worker, phase, operation };
+    }
+  }
+  private async cleanupCommitted(raw: any) {
+    // A crash can follow the atomic phase promotion but precede receipt cleanup.
+    for await (const { worker, phase, operation } of this.targetWorkers(raw)) {
+      const { generation } = phase;
       const completed = worker.State?.Status === 'exited' && !worker.State.OOMKilled;
       if (completed && operation === 'restore' && worker.State.ExitCode === 0) {
         if ((await this.checkpoints(raw)).includes(`ozc-${generation}`)) await this.engine.ok('DELETE', `/containers/${raw.Id}/checkpoints/ozc-${generation}`);
@@ -322,7 +325,8 @@ export class DockerCheckpointProvider extends DockerProvider {
     });
   }
 
-  withLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  withLock<T>(id: string, fn: () => Promise<T>, purpose?: 'destroy'): Promise<T> {
+    if (purpose === 'destroy') return this.lockComputer(id, fn);
     return this.lockComputer(id, async () => { await this.settle(id); return fn(); });
   }
 
@@ -419,7 +423,20 @@ export class DockerCheckpointProvider extends DockerProvider {
     // operation that intentionally discards a computer and its saved RAM.
     return this.lockComputer(id, () => this.lockHost('registry', async () => {
       const raw = await this.raw(id);
-      if (raw) await this.engine.ok('DELETE', `/containers/${raw.Id}?force=1&v=1`);
+      if (raw) {
+        for await (const { worker } of this.targetWorkers(raw)) {
+          if (worker.State?.Status === 'created') {
+            // Cancel an unstarted worker. Docker refuses non-forced deletion if a
+            // delayed start request has already put that worker into execution.
+            await this.engine.ok('DELETE', `/containers/${worker.Id}?v=1`);
+          } else if (worker.State?.Status !== 'exited' || worker.State.Pid !== 0) {
+            throw new Error('checkpoint worker is still active; retry deletion after it exits');
+          }
+          // Preserve exited receipts until the target has been removed, including
+          // unknown exits. If Docker refuses removal, normal admission stays closed.
+        }
+        await this.engine.ok('DELETE', `/containers/${raw.Id}?force=1&v=1`);
+      }
       // A foreign container can share a marked anchor, even after its owner is gone.
       // Reconcile the remaining references before deleting any namespace or worker.
       await this.reapOrphans();

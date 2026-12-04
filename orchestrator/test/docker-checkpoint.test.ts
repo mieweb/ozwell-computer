@@ -5,6 +5,12 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { instrumentProvider } from '../src/instrument-provider.ts';
+import { InstanceClient } from '../src/instance-client.ts';
+import { IdleController } from '../src/lifecycle.ts';
+import { buildMcpServer } from '../src/mcp.ts';
 import { DockerApi, DockerProvider } from '../src/providers/docker.ts';
 import { DockerCheckpointProvider } from '../src/providers/docker-checkpoint.ts';
 import { CheckpointLock } from '../src/providers/checkpoint-lock.ts';
@@ -92,6 +98,22 @@ describe('opt-in Docker checkpoint provider', () => {
     expect(anchor.Config).toMatchObject({ Image: 'alpine:3.19', Tty: false, Entrypoint: ['/bin/sleep'], Cmd: ['infinity'] });
     expect(anchor.HostConfig).toMatchObject({ RestartPolicy: { Name: 'unless-stopped' }, ReadonlyRootfs: true, CapDrop: ['ALL'], NetworkMode: 'default' });
   });
+  it('lists and counts one owner without inspecting unrelated desktops or their anchors', async () => {
+    const f = await fixture();
+    const alice = await f.p.create({ owner: { id: 'alice' } });
+    const bob = await f.p.create({ owner: { id: 'bob' } });
+    const foreign = f.find(bob.id);
+    const anchor = foreign.Config.Labels[`${L}network-anchor`];
+    f.all.delete(anchor);
+    const before = f.calls.length;
+    expect(await f.p.list('alice')).toEqual([alice]);
+    const calls = f.calls.slice(before);
+    const query = new URL(calls[0].path, 'http://docker');
+    expect(JSON.parse(query.searchParams.get('filters')!).label).toContain(`${L}owner=alice`);
+    expect(calls.map(call => call.path)).not.toContain(`/containers/${foreign.Id}/json`);
+    expect(calls.map(call => call.path)).not.toContain(`/containers/${anchor}/json`);
+    await expect(f.p.listAll()).rejects.toThrow(/anchor unavailable/);
+  });
   it('keeps an admin-selected id exclusively owned while the computer is saved', async () => {
     const { p } = await fixture();
     await expect(p.create({ id: 'ozc-net-foo', owner: { id: 'alice' } })).rejects.toThrow(/reserved/);
@@ -176,10 +198,67 @@ describe('opt-in Docker checkpoint provider', () => {
     f.outcome('save', 'running'); await expect(f.p.hibernate(c.id)).rejects.toThrow(/still running/); f.workers()[0].Config.Cmd = ['wrong'];
     await expect(f.p.withLock(c.id, async () => {})).rejects.toThrow(/identity\/configuration mismatch/);
   });
-  it('allows explicit deletion of an ambiguous owned transaction and retains other computers', async () => {
-    const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } }), other = await f.p.create({ owner: { id: 'bob' } }); f.outcome('save', 2);
-    await expect(f.p.hibernate(c.id)).rejects.toThrow(/ambiguous/); await f.p.destroy(c.id); expect(await f.p.get(c.id)).toBeNull(); expect(await f.p.get(other.id)).not.toBeNull(); expect(f.workers()).toHaveLength(0);
-    expect(f.all.size).toBe(2); // The unrelated application and its namespace anchor.
+  it('allows the owner to delete an ambiguous checkpoint through MCP after its worker exits', async () => {
+    const f = await fixture();
+    const mine = await f.p.create({ owner: { id: 'alice' } });
+    const other = await f.p.create({ owner: { id: 'bob' } });
+    const provider = instrumentProvider(f.make());
+    const lifecycle = new IdleController(provider, { idleMs: 0 });
+    const instances = new InstanceClient();
+    const mcp = buildMcpServer({ provider, lifecycle, client: instances, catalog: [], version: 'test' }, { id: 'alice' });
+    const client = new Client({ name: 'test', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const destroy = (id: string) => client.callTool({ name: 'destroy_computer', arguments: { instance_id: id } });
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      f.outcome('save', 'running');
+      await expect(f.p.hibernate(mine.id)).rejects.toThrow(/still running/);
+      const worker = f.workers()[0];
+      expect(await destroy(mine.id)).toMatchObject({ isError: true });
+      expect(f.workers()).toEqual([worker]);
+      expect(await f.p.get(mine.id)).not.toBeNull();
+
+      f.complete(worker, 2); // The worker exited without a definitive Docker response.
+      await expect(lifecycle.acquire(mine.id)).rejects.toThrow(/ambiguous/);
+      await expect(lifecycle.destroy({ ...mine, token: 'previous-token' })).rejects.toThrow(/no computer/);
+      expect(await destroy(other.id)).toMatchObject({ isError: true });
+      expect((await destroy(mine.id)).isError).toBeFalsy();
+      expect(await f.p.get(mine.id)).toBeNull();
+      expect(await f.p.get(other.id)).toEqual(other);
+      expect(f.workers()).toEqual([]);
+      expect(f.all.size).toBe(2); // The other desktop and its anchor.
+    } finally {
+      await client.close();
+      await mcp.close();
+      await lifecycle.close();
+      instances.close();
+    }
+  });
+  it('retains an ambiguous receipt when Docker refuses to delete the application', async () => {
+    const f = await fixture();
+    const c = await f.p.create({ owner: { id: 'alice' } });
+    f.outcome('save', 2);
+    await expect(f.p.hibernate(c.id)).rejects.toThrow(/ambiguous/);
+    f.failDeleteOnce(f.find(c.id).Id);
+    await expect(f.p.destroy(c.id)).rejects.toThrow(/HTTP 500/);
+    expect(f.workers()).toHaveLength(1);
+    await expect(f.make().start(c.id)).rejects.toThrow(/ambiguous/);
+    await f.make().destroy(c.id);
+    expect(f.all.size).toBe(0);
+  });
+  it('cancels an unstarted worker without force before deleting its target', async () => {
+    const f = await fixture();
+    const c = await f.p.create({ owner: { id: 'alice' } });
+    f.outcome('save', 'running');
+    await expect(f.p.hibernate(c.id)).rejects.toThrow(/still running/);
+    const worker = f.workers()[0], target = f.find(c.id);
+    worker.State = { Status: 'created', Pid: 0 };
+    const before = f.calls.length;
+    await f.p.destroy(c.id);
+    const removals = f.calls.slice(before).filter(call => call.method === 'DELETE').map(call => call.path);
+    expect(removals.slice(0, 2)).toEqual([`/containers/${worker.Id}?v=1`, `/containers/${target.Id}?force=1&v=1`]);
+    expect(f.all.size).toBe(0);
   });
   it('retries orphan cleanup after deletion fails between main and worker removal', async () => {
     const f = await fixture(), c = await f.p.create({ owner: { id: 'alice' } }), other = await f.p.create({ owner: { id: 'bob' } });

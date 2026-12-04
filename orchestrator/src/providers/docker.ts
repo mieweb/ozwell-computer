@@ -122,9 +122,9 @@ export class DockerProvider implements Provider {
 
   listAll(): Promise<Computer[]> { return this.listLabelled([]); }
 
-  private async listLabelled(extra: string[]): Promise<Computer[]> {
+  protected async listLabelled(extra: string[], engine = this.api): Promise<Computer[]> {
     const filters = encodeURIComponent(JSON.stringify({ label: [`${LABEL.managed}=true`, ...extra] }));
-    const rows: any[] = await this.api.ok('GET', `/containers/json?all=1&filters=${filters}`);
+    const rows: any[] = await engine.ok('GET', `/containers/json?all=1&filters=${filters}`);
     // List entries lack env (token) and full network detail: inspect each.
     const out = await Promise.all(rows.map((r) => this.get(r.Id)));
     return out.filter((c): c is Computer => c !== null);

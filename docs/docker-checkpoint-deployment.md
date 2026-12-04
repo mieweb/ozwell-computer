@@ -159,8 +159,9 @@ docker compose --env-file "$checkpoint_env" \
 A timed-out, missing or corrupt restore never falls back to an ordinary boot.
 The saved image and intent remain in place for diagnosis. If an operation worker
 was killed or its result is unknown, the provider keeps admission closed rather
-than guessing that the job finished. Explicit `destroy_computer` deliberately
-discards the computer, disk and saved RAM; it is not a restore repair command.
+than guessing that the job finished. After the worker exits, its owner can use
+`destroy_computer` to discard the computer, disk and saved RAM even if the
+checkpoint outcome is unknown. An active worker must exit before deletion.
 
 Do not run `docker start`, rename containers, remove checkpoints, delete runtime
 volumes, or replace images behind the provider. Keep the checkpoint runtime and
