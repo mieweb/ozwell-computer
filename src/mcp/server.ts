@@ -14,6 +14,7 @@ import { launchDetached } from '../routes/windows.js';
 import { deleteCookies, getCookies, setCookie } from '../browser/cookies.js';
 import { needBridge } from '../browser/bridge.js';
 import { m } from '../metrics.js';
+import { retainRequestWork } from '../lifecycle/admission.js';
 import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
@@ -81,7 +82,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await retainRequestWork(() => cb(...a));
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;

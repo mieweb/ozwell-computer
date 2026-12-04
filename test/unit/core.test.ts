@@ -300,7 +300,7 @@ Architecture: arm64
   });
 });
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
@@ -347,6 +347,7 @@ describe('git update channel', () => {
     writeFileSync(join(state, 'upgrade.status'), `failed ${Math.floor(Date.now() / 1000)}\n`);
     for (let i = 0; i < 50 && u.cached()?.upgrade.state !== 'failed'; i++) await new Promise((r) => setTimeout(r, 20));
     u.stop();
+    expect(u.lastCompletedAt).toBe(Math.round(statSync(join(state, 'upgrade.status')).mtimeMs));
     rmSync(state, { recursive: true, force: true });
     expect(u.cached()?.upgrade.state).toBe('failed');
     expect(changes.at(-1)).toBe('failed');

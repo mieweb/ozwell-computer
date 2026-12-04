@@ -114,6 +114,8 @@ export class Updater {
   private last: UpdateStatus | null = null;
   private watching: NodeJS.Timeout | null = null;
   protected upgradePollMs = 5_000;
+  private completedAt = 0;
+  get lastCompletedAt() { return this.completedAt; }
 
   constructor(
     private url: string | null,
@@ -225,22 +227,31 @@ export class Updater {
   }
 
   private async upgradeState(): Promise<UpdateStatus['upgrade']> {
+    const statusFile = join(this.stateDir, 'upgrade.status');
     const [statusText, logText, requested] = await Promise.all([
-      readFile(join(this.stateDir, 'upgrade.status'), 'utf8').catch(() => ''),
+      readFile(statusFile, 'utf8').catch(() => ''),
       readFile(join(this.stateDir, 'upgrade.log'), 'utf8').catch(() => ''),
       stat(join(this.stateDir, 'upgrade-request')).then(() => true, () => false),
     ]);
     let [state, at] = statusText.trim().split(/\s+/);
+    const statusAt = at ? new Date(Number(at) * 1000).toISOString() : null;
     let log = logText;
     // "running" with no upgrade service running means the run was interrupted
     // (container stopped, service killed); the next run repairs dpkg first.
     if (state === 'running' && !requested && !(await this.upgradeUnitActive())) {
+      if (this.last?.upgrade.state !== 'failed' || this.last.upgrade.at !== statusAt) {
+        this.completedAt = Date.now();
+      }
       state = 'failed';
       log += '\n(interrupted: the upgrade stopped before finishing; retry to complete it)\n';
+    } else if (!requested && ['succeeded', 'unchanged', 'failed'].includes(state)) {
+      // The upgrade unit atomically renames this file at completion, even when
+      // the controller is offline. Its mtime has sub-second precision.
+      this.completedAt = Math.max(this.completedAt, Math.round((await stat(statusFile)).mtimeMs));
     }
     return {
       state: requested ? 'requested' : (['running', 'succeeded', 'unchanged', 'failed'].includes(state) ? state as UpgradeState : 'idle'),
-      at: at ? new Date(Number(at) * 1000).toISOString() : null,
+      at: statusAt,
       log: log.slice(-4000),
     };
   }

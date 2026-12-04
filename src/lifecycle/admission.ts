@@ -1,0 +1,160 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequire } from 'node:module';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Lifecycle } from './state.js';
+
+// Scheduled scrapes must leave an idle desktop eligible for hibernation.
+const passiveReads = new Set(['/health', '/api/v1/metrics', '/api/v1/logs/entries', '/api/v1/traces']);
+
+function excluded(req: FastifyRequest) {
+  const path = req.routeOptions.url;
+  if (!path) return false;
+  if (path === '/api/v1/lifecycle' || path.startsWith('/api/v1/lifecycle/')) return true;
+  return (req.method === 'GET' || req.method === 'HEAD') && passiveReads.has(path);
+}
+
+interface RequestWork {
+  begin(): () => void;
+  terminal(): void;
+  transportEnded(): void;
+  replying(): void;
+  observeReply(fn: () => void): () => void;
+}
+const requestWork = new AsyncLocalStorage<RequestWork>();
+
+/** SDK dispatch can outlive its HTTP adapter (notably disconnected MCP calls). */
+export async function retainRequestWork<T>(fn: () => Promise<T>): Promise<T> {
+  const finish = requestWork.getStore()?.begin();
+  try { return await fn(); } finally { finish?.(); }
+}
+
+type Work = (this: FastifyInstance, ...args: any[]) => any;
+const hookNames = ['onRequest', 'preParsing', 'preValidation', 'preHandler', 'preSerialization', 'onSend', 'onError'] as const;
+type HookChain = Record<typeof hookNames[number], Work[] | null>;
+// Fastify assembles inherited and route-local hooks after onRoute. Its public
+// request.routeOptions omits these callbacks. Use its own context key to wrap
+// the final, bound chains, including hooks installed by encapsulated plugins.
+const contextKey: unique symbol = createRequire(import.meta.url)('fastify/lib/symbols.js').kRouteContext;
+
+/** Register after auth and before routes. Transport closure does not cancel work. */
+export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, authDisabled: boolean) {
+  const reservations = new WeakMap<FastifyRequest, RequestWork>();
+  const wrap = (fn: Work, handler = false): Work => function (...args) {
+    const state = reservations.get(args[0]);
+    if (!state) return fn.apply(this, args);
+    const finish = state.begin();
+    const settle = () => {
+      stopReply();
+      if (handler) state.terminal();
+      finish();
+    };
+    const last = args.length - 1;
+    const callback = !handler && typeof args[last] === 'function' ? args[last] : undefined;
+    let returned = false;
+    let replied = false;
+    // Callback hooks may legally send an early reply instead of calling done.
+    // Observe send, rather than close: disconnect does not complete that work.
+    const stopReply = callback ? state.observeReply(() => {
+      replied = true;
+      if (returned) settle();
+    }) : () => {};
+    if (callback) args[last] = (...values: any[]) => { try { return callback(...values); } finally { settle(); } };
+    try {
+      const result = requestWork.run(state, () => fn.apply(this, args));
+      returned = true;
+      if (result && typeof result.then === 'function') {
+        stopReply();
+        return Promise.resolve(result).finally(settle);
+      }
+      if (!callback || replied) settle();
+      return result;
+    } catch (error) { settle(); throw error; }
+  };
+  const wrapped = new WeakSet<HookChain>();
+  function wrapHooks(req: FastifyRequest) {
+    const chain = (req as FastifyRequest & { [contextKey]: HookChain })[contextKey];
+    if (wrapped.has(chain)) return;
+    wrapped.add(chain);
+    for (const name of hookNames) {
+      const hooks = chain[name];
+      // The onRequest runner may already be traversing this array.
+      if (hooks) for (let i = 0; i < hooks.length; i++) hooks[i] = wrap(hooks[i]);
+    }
+  }
+  app.addHook('onRoute', (route) => { route.handler = wrap(route.handler, true); });
+  app.addHook('onSend', (req, reply, payload, done) => {
+    // Also covers validation failures and prehandlers that reply without calling
+    // the handler. A still-running wrapped hook/handler keeps its execution pin.
+    const state = reservations.get(req);
+    state?.replying();
+    state?.terminal();
+    // Drain control-plane keep-alives before saving the guest, including this response.
+    if (lifecycle.admissionClosed) {
+      reply.header('connection', 'close');
+      app.server.closeIdleConnections();
+    }
+    done(null, payload);
+  });
+  app.addHook('onError', (req, _reply, _error, done) => { reservations.get(req)?.terminal(); done(); });
+  app.addHook('onRequest', async (req, reply) => {
+    if (excluded(req)) return;
+    // Signed file routes call admit after checking their HMAC.
+    if (req.routeOptions.url === '/files/*') return;
+    if (authDisabled || req.authSource) admit(req, reply);
+  });
+  return admit;
+
+  function admit(req: FastifyRequest, reply: FastifyReply) {
+    wrapHooks(req);
+    const path = req.routeOptions.url;
+    const upgrade = req.headers.upgrade?.toLowerCase() === 'websocket';
+    const persistent = upgrade || (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream'));
+    // The orchestrator reaps unused MCP sessions. Let teardown finish before
+    // preparing, without restarting the idle grace period for an absent user.
+    const countActivity = !(path === '/mcp' && req.method === 'DELETE');
+    let leave = lifecycle.enter(persistent, countActivity);
+    let released = false;
+    let executions = 0;
+    let terminal = false;
+    let transportEnded = false;
+    const replyObservers = new Set<() => void>();
+    const release = () => {
+      if (!released && terminal && transportEnded && executions === 0) {
+        released = true;
+        leave();
+      }
+    };
+    const state: RequestWork = {
+      begin() {
+        // A delayed SDK callback must acquire admission again if its adapter has
+        // already finished, and must fail before starting if prepare won the race.
+        if (released) {
+          leave = lifecycle.enter(false, countActivity);
+          released = false;
+        }
+        executions++;
+        let finished = false;
+        return () => {
+          if (finished) return;
+          finished = true;
+          executions--;
+          release();
+        };
+      },
+      terminal() { terminal = true; release(); },
+      transportEnded() { transportEnded = true; release(); },
+      replying() { for (const fn of [...replyObservers]) fn(); },
+      observeReply(fn) { replyObservers.add(fn); return () => { replyObservers.delete(fn); }; },
+    };
+    reservations.set(req, state);
+    const eventTarget = upgrade ? req.raw.socket : reply.raw;
+    const finish = () => {
+      eventTarget.removeListener('close', finish);
+      if (!upgrade) reply.raw.removeListener('finish', finish);
+      state.transportEnded();
+    };
+    eventTarget.once('close', finish);
+    if (!upgrade) reply.raw.once('finish', finish);
+    if (eventTarget.destroyed) finish();
+  }
+}
