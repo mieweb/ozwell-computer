@@ -192,11 +192,12 @@ reachable; others' look missing (404 `target_unavailable`).
 |---|---|
 | `GET /instances/:id/capabilities` | `GET /api/v1/capabilities` (check `features.browser`) |
 | `PUT /instances/:id/browser/cookies` | `PUT /api/v1/browser/cookies` (same JSON body) |
-| `DELETE /instances/:id/browser/cookies?name=&domain=[&path=]` | `DELETE /api/v1/browser/cookies` |
+| `DELETE /instances/:id/browser/cookies?name=&domain=&path=` | `DELETE /api/v1/browser/cookies` (one exact path) |
 
 Responses are the computer's, with `cache-control: no-store`; bodies (cookie values)
-are never logged. Errors keep the computer's reason. A stopped computer is 409
-`computer_stopped` (start it with `start_computer`), an unreachable one 503.
+are never logged. The computer's errors pass through unchanged (status and body). A
+stopped computer is 409 `computer_stopped` (start it with `start_computer`), an
+unreachable one 503. Each call may take up to 50 s while the browser starts.
 
 ## Run
 

@@ -59,7 +59,11 @@ export class ComputerApi {
     try { body = text ? JSON.parse(text) : null; } catch { /* not JSON (e.g. a proxy page) */ }
     if (res.status === 503) throw new InstanceError('target_unavailable', 'the computer is unavailable (HTTP 503)', true);
     if (res.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
-    if (!res.ok) throw new InstanceError(body?.error?.reason ?? 'internal', body?.error?.message ?? `${method} ${path}: HTTP ${res.status}`);
+    if (!res.ok) {
+      const error = body?.error && typeof body.error === 'object' ? body.error : undefined;
+      throw new InstanceError(error?.reason ?? 'internal', error?.message ?? `${method} ${path}: HTTP ${res.status}`, false,
+        error ? { status: res.status, error } : undefined);
+    }
     if (body === null || typeof body !== 'object') throw new InstanceError('target_unavailable', `${method} ${path}: no JSON in the response`);
     return body as T;
   }

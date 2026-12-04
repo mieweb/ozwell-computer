@@ -97,17 +97,27 @@ describe('browser cookie routes', () => {
     expect(seen).toHaveLength(0);
   });
 
-  it('requires name and domain to delete', async () => {
-    const r = await call('DELETE', '/instances/ozc-alice/browser/cookies?name=db_session_id');
+  it('requires name, domain and path to delete, and passes an empty path to the computer', async () => {
+    const r = await call('DELETE', '/instances/ozc-alice/browser/cookies?name=db_session_id&domain=wc.example.com');
     expect(r.status).toBe(400);
     expect(seen).toHaveLength(0);
+
+    instanceReply = { code: 400, body: { error: { reason: 'invalid_request', message: 'path must start with "/"' } } };
+    const empty = await call('DELETE', '/instances/ozc-alice/browser/cookies?name=db_session_id&domain=wc.example.com&path=');
+    expect(empty.status).toBe(400);
+    expect(seen.map((s) => s.url)).toEqual(['/api/v1/browser/cookies?name=db_session_id&domain=wc.example.com&path=']);
   });
 
-  it('passes the computer\'s errors through', async () => {
+  it('passes the computer\'s errors through unchanged', async () => {
     instanceReply = { code: 403, body: { error: { reason: 'permission_denied', message: 'browser cookies are disabled' } } };
     const r = await call('PUT', '/instances/ozc-alice/browser/cookies', { body: cookie });
     expect(r.status).toBe(403);
     expect(r.data.error).toEqual({ reason: 'permission_denied', message: 'browser cookies are disabled' });
+
+    instanceReply = { code: 501, body: { error: { reason: 'feature_unsupported', message: 'the browser bridge is not running', feature: 'browser' } } };
+    const unsupported = await call('PUT', '/instances/ozc-alice/browser/cookies', { body: cookie });
+    expect(unsupported.status).toBe(501);
+    expect(unsupported.data.error).toEqual({ reason: 'feature_unsupported', message: 'the browser bridge is not running', feature: 'browser' });
 
     instanceReply = { code: 404, body: { error: { reason: 'target_unavailable', message: 'Chromium is not running' } } };
     expect((await call('PUT', '/instances/ozc-alice/browser/cookies', { body: cookie })).data.error.reason).toBe('target_unavailable');
@@ -115,7 +125,7 @@ describe('browser cookie routes', () => {
 
   it('never logs cookie values', async () => {
     await call('PUT', '/instances/ozc-alice/browser/cookies', { body: cookie });
-    await call('DELETE', '/instances/ozc-alice/browser/cookies?name=db_session_id&domain=wc.example.com');
+    await call('DELETE', '/instances/ozc-alice/browser/cookies?name=db_session_id&domain=wc.example.com&path=%2Fwebchart%2F');
     expect(logLines.length).toBeGreaterThan(0);
     expect(logLines.join('\n')).not.toContain(COOKIE);
   });

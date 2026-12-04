@@ -30,7 +30,11 @@ export class InstanceError extends Error {
   /** A proxy 503 or a connection never made: the request didn't reach the computer, which may
    * have been stopped or moved. */
   readonly unreachable: boolean;
-  constructor(reason: string, message: string, unreachable = false) { super(message); this.reason = reason; this.unreachable = unreachable; }
+  /** The computer's own HTTP status and error object, when it answered with one. */
+  readonly upstream?: { status: number; error: Record<string, unknown> };
+  constructor(reason: string, message: string, unreachable = false, upstream?: { status: number; error: Record<string, unknown> }) {
+    super(message); this.reason = reason; this.unreachable = unreachable; this.upstream = upstream;
+  }
 }
 
 export class InstanceClient {

@@ -7,8 +7,9 @@ import { InstanceError } from './instance-client.ts';
 import type { Provider } from './providers/types.ts';
 import { requesterOf } from './server.ts';
 
-/** Longer than the computer's wait for its browser (10 s to connect, 15 s to answer). */
-const COOKIE_TIMEOUT_MS = 30_000;
+/** One cookie set or delete: up to 10 s for the browser to connect, then two calls of up
+ * to 15 s each (src/browser/bridge.ts), plus margin. Deletes are one exact path, so bounded. */
+const COOKIE_TIMEOUT_MS = 50_000;
 
 const STATUS: Record<string, number> = {
   invalid_request: 400, permission_denied: 403, target_unavailable: 404,
@@ -38,6 +39,8 @@ export function registerBrowserRoutes(app: FastifyInstance, provider: Provider) 
       return reply.send(await fn());
     } catch (e) {
       const err = e instanceof InstanceError ? e : new InstanceError('internal', 'browser cookie request failed');
+      // The computer's own answer passes through unchanged (e.g. feature_unsupported with its feature).
+      if (err.upstream) return reply.code(err.upstream.status).send({ error: err.upstream.error });
       return reply.code(statusOf(err)).send({ error: { reason: err.reason, message: err.message } });
     }
   };
@@ -47,7 +50,8 @@ export function registerBrowserRoutes(app: FastifyInstance, provider: Provider) 
     respond(reply, async () => (await owned(req)).setCookie((req.body ?? {}) as object)));
   app.delete('/instances/:id/browser/cookies', (req, reply) => respond(reply, async () => {
     const { name, domain, path } = req.query as Record<string, string | undefined>;
-    if (!name || !domain) throw new InstanceError('invalid_request', 'name and domain are required');
-    return (await owned(req)).deleteCookies({ name, domain, ...(path ? { path } : {}) });
+    // An exact path keeps a delete to one cookie (and so within the timeout); the computer validates it.
+    if (!name || !domain || path === undefined) throw new InstanceError('invalid_request', 'name, domain and path are required');
+    return (await owned(req)).deleteCookies({ name, domain, path });
   }));
 }
