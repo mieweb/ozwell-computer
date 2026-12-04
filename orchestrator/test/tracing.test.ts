@@ -178,6 +178,14 @@ describe('tool-call tracing', () => {
     const spans = JSON.stringify(exporter.getFinishedSpans().map((sp) => ({ name: sp.name, attributes: sp.attributes, events: sp.events, status: sp.status })));
     expect(spans).not.toContain(COOKIE);
   });
+
+  it('answers unknown tool names that match Object.prototype keys', async () => {
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      const r = await tool(name, {});
+      expect(r.isError).toBe(true);
+      expect(r.data.error.reason).toBe('invalid_request');
+    }
+  });
 });
 
 describe('background work is not traced', () => {
