@@ -1,10 +1,12 @@
 // PROVIDER_URI dispatch: the scheme picks a provider; the rest of the URI (and the
 // environment) is handed to that provider to interpret.
 import type { Provider, ProviderFactory } from './types.ts';
+import { libvirtProvider } from './libvirt.ts';
 import { dockerProvider } from './docker.ts';
 import { opensourceServerProvider } from './opensource-server.ts';
 
 const registry = new Map<string, ProviderFactory>([
+  ['libvirt', libvirtProvider],
   ['docker', dockerProvider],
   ['opensource-server', opensourceServerProvider],
 ]);
