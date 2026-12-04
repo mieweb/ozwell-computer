@@ -150,9 +150,6 @@ const stoppedError = (c: Computer) => settling(c)
   ? fail('target_unavailable', `computer ${c.id} is still starting; call get_computer with instance_id "${c.id}" (it waits until it's ready), then retry`)
   : fail('computer_stopped', `computer ${c.id} is stopped (status: ${c.status}); call start_computer with instance_id "${c.id}", then retry`);
 
-/** Span attribute size cap: larger arguments (e.g. pasted files) are truncated with their size. */
-const MAX_ATTR = 8192;
-
 /** Arguments that are credentials, per tool: kept out of logs and spans. */
 const SECRET_ARGS: Record<string, string[]> = { set_cookie: ['value'] };
 
@@ -162,6 +159,9 @@ export function observedArgs(name: string, args: Record<string, unknown>): Recor
   if (!secret?.length) return args;
   return { ...args, ...Object.fromEntries(secret.map((k) => [k, '[REDACTED]'])) };
 }
+
+/** Span attribute size cap: larger arguments (e.g. pasted files) are truncated with their size. */
+const MAX_ATTR = 8192;
 const argsAttr = (args: Record<string, unknown>) => {
   const j = JSON.stringify(args);
   return j.length <= MAX_ATTR ? j : `${j.slice(0, MAX_ATTR)}…(${j.length} bytes)`;
