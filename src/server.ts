@@ -40,7 +40,7 @@ export interface AppContext {
   a11y: A11y | null;
   ptyAvailable: boolean;
   updater: Updater | null;
-  /** The link to Firefox's ozwell-computer extension (cookies), or null when not running. */
+  /** The link to Chromium's ozwell-computer extension (cookies), or null when not running. */
   browser: BrowserBridge | null;
   log: Logger;
 }

@@ -154,7 +154,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       return text({ ok: true });
     }));
   mcp.registerTool('launch_app', {
-    description: 'Launch a GUI application on the desktop (e.g. "xterm", "firefox-esr").',
+    description: 'Launch a GUI application on the desktop (e.g. "xterm", "chromium").',
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
     if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled');
@@ -256,13 +256,13 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       return text({ ok: true, path: p, bytes: Buffer.byteLength(a.content) });
     }));
 
-    // Cookies in the desktop's Firefox (e.g. credentials to sign it in), through its extension.
+    // Cookies in the desktop's Chromium (e.g. credentials to sign it in), through its extension.
     const bridge = () => needBridge(ctx.browser);
-    const firefox = 'Firefox must be running (launch_app "firefox-esr"; a call waits up to 10 s for it to start). ';
+    const running = 'Chromium must be running (launch_app "chromium"; a call waits up to 10 s for it to start). ';
     const domain = z.string().min(1).describe('".example.com" for a domain cookie (also sent to subdomains), "example.com" for a host-only cookie');
     mcp.registerTool('set_cookie', {
-      description: 'Set a cookie in the desktop\'s Firefox, e.g. a session credential so its pages are signed in. Creates or replaces the ' +
-        'cookie with this name, domain and path, and returns it as stored. ' + firefox +
+      description: 'Set a cookie in the desktop\'s Chromium, e.g. a session credential so its pages are signed in. Creates or replaces the ' +
+        'cookie with this name, domain and path, and returns it as stored. ' + running +
         'Set it before opening the site, or reload pages that are already open.',
       inputSchema: {
         name: z.string().min(1), value: z.string(), domain,
@@ -275,17 +275,17 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       },
     }, async (a) => wrap(async () => text(await setCookie(bridge(), a))));
     mcp.registerTool('get_cookies', {
-      description: 'List cookies in the desktop\'s Firefox with their values, e.g. to check a credential is still set or pick up one the ' +
-        'site renewed. Domains use the same form as set_cookie, so a result can be passed back to it. ' + firefox,
+      description: 'List cookies in the desktop\'s Chromium with their values, e.g. to check a credential is still set or pick up one the ' +
+        'site renewed. Domains use the same form as set_cookie, so a result can be passed back to it. ' + running,
       inputSchema: {
         domain: z.string().optional().describe('Only cookies of this domain and its subdomains'),
         name: z.string().optional().describe('Only cookies with this name'),
-        url: z.string().optional().describe('Only cookies Firefox would send to this http(s) URL'),
+        url: z.string().optional().describe('Only cookies Chromium would send to this http(s) URL'),
       },
     }, async (a) => wrap(async () => text({ cookies: await getCookies(bridge(), a) })));
     mcp.registerTool('delete_cookie', {
-      description: 'Delete cookies from the desktop\'s Firefox by name and exact domain (on every path unless path is given); ' +
-        'returns the deleted cookies. ' + firefox,
+      description: 'Delete cookies from the desktop\'s Chromium by name and exact domain (on every path unless path is given); ' +
+        'returns the deleted cookies. ' + running,
       inputSchema: { name: z.string().min(1), domain, path: z.string().optional() },
     }, async (a) => wrap(async () => text({ deleted: await deleteCookies(bridge(), a) })));
   }

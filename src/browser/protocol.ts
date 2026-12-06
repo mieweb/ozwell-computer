@@ -1,8 +1,8 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The server talks to Firefox's ozwell-computer extension (contrib/firefox/extension)
-// through its native messaging host (native-host.ts), which Firefox starts and which
+// The server talks to Chromium's ozwell-computer extension (contrib/chromium/extension)
+// through its native messaging host (native-host.ts), which Chromium starts and which
 // connects to the server's Unix socket. Both legs use native messaging framing: a 32-bit
 // little-endian length, then that many bytes of UTF-8 JSON.
 //
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 export const MAX_FRAME = 64 * 1024 * 1024;
 
 /**
- * The socket the server listens on and the host connects to. Firefox inherits the
+ * The socket the server listens on and the host connects to. Chromium inherits the
  * session's XDG_RUNTIME_DIR (the server sets the same one, see sessionEnv), so both
  * ends agree; owner-only permissions on it keep other users out.
  */
