@@ -79,7 +79,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
       });
       const session = await readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie);
       if (!session) throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
-      return reply.type('text/html; charset=utf-8').send(browserHome(session.displayName, hub.list(session.user)));
+      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin));
     });
   }
   app.get('/device/v1/connect', { websocket: true }, socket => hub.attach(socket));
