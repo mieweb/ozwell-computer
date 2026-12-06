@@ -30,6 +30,7 @@
 //                        PROVIDER_URI is optional and authentication remains mandatory.
 //   ORCHESTRATOR_DATA_DIR / DATABASE_URL  pilot persistent directory or absolute sqlite URL.
 //   ORCHESTRATOR_PUBLIC_URL fixed HTTPS origin for remote connector enrollment URLs.
+//   ORCHESTRATOR_BROWSER_SESSION_COOKIE  oauth2-proxy cookie name for the optional read-only browser home.
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { providerFromUri } from './providers/index.ts';
@@ -88,7 +89,8 @@ operations?.start();
 const catalog = provider ? loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url)) : [];
 const legacy = provider ? { provider, catalog, client: new InstanceClient(), version, maxInstances, metrics, operations, logger } : undefined;
 const app = deviceMode
-  ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL, logger, legacy })).app
+  ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL,
+      browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE, logger, legacy })).app
   : await buildServer({ ...legacy!, psk: psk as string | null });
 app.log.info({ provider: provider?.scheme ?? 'disabled', deviceMode, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');

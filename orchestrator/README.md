@@ -9,6 +9,9 @@ The `@mieweb/ozwell-orchestrator` package provides the `ozwell-orchestrator`
 server and admin commands. On Linux with systemd and Node.js 24+, `setup`
 installs and starts the device service behind your HTTPS proxy.
 
+Behind oauth2-proxy, the optional browser home shows each signed-in user their
+devices. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-behind-oauth2-proxy)
+
 Once the package is published to npm, use your public hostname in this command.
 
 ```bash

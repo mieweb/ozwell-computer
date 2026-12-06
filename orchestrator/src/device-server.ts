@@ -8,6 +8,8 @@ import { DeviceError, DeviceStore } from './device-store.ts';
 import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { requesterOf, tokenOk } from './server.ts';
+import { browserHome } from './browser-home.ts';
+import { readBrowserSession } from './browser-session.ts';
 
 export interface DeviceServerOptions {
   token: string;
@@ -15,6 +17,8 @@ export interface DeviceServerOptions {
   version: string;
   /** Fixed externally reachable origin; no forwarded/header-derived URL authority. */
   publicUrl?: string;
+  /** Enables the browser home when oauth2-proxy serves /oauth2/userinfo on publicUrl. */
+  browserSessionCookie?: string;
   logger?: boolean | object;
   requestTimeoutMs?: number;
   legacy?: OrchestratorDeps;
@@ -34,6 +38,9 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     throw new DeviceError('invalid_request', 'public URL must be an HTTP(S) origin without credentials or a path');
   if (publicUrl?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname))
     throw new DeviceError('invalid_request', 'remote public URL requires HTTPS');
+  const browserCookie = opts.browserSessionCookie;
+  if (browserCookie !== undefined && (!/^[A-Za-z0-9_-]{1,128}$/.test(browserCookie) || publicUrl?.protocol !== 'https:'))
+    throw new DeviceError('invalid_request', 'browser sessions require a cookie name and a fixed HTTPS public URL');
   const store = new DeviceStore(opts.databasePath);
   const hub = new DeviceHub(store, opts.requestTimeoutMs);
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: MAX_FRAME_BYTES });
@@ -48,6 +55,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   });
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0];
+    if (browserCookie && req.routeOptions.url === '/' && (req.method === 'GET' || req.method === 'HEAD')) return;
     if ((path === '/health' && req.method === 'GET') || (path === '/device/v1/enroll' && req.method === 'POST') || (path === '/device/v1/connect' && req.method === 'GET')) return;
     const auth = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
     if (!tokenOk(opts.token, auth?.[1])) return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
@@ -61,6 +69,19 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     return `http://127.0.0.1:${address.port}`;
   };
   app.get('/health', async (_req, reply) => reply.code(204).send());
+  if (browserCookie && publicUrl) {
+    app.get('/', async (req, reply) => {
+      reply.headers({
+        'cache-control': 'private, no-store',
+        'vary': 'Cookie',
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        'x-content-type-options': 'nosniff',
+      });
+      const session = await readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie);
+      if (!session) throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
+      return reply.type('text/html; charset=utf-8').send(browserHome(session.displayName, hub.list(session.user)));
+    });
+  }
   app.get('/device/v1/connect', { websocket: true }, socket => hub.attach(socket));
   app.post('/device/v1/enroll', async req => {
     const body = z.object({ token: z.string().min(1).max(256), public_key: z.string().min(1).max(4096), name: z.string().min(1).max(128) }).strict().parse(req.body);

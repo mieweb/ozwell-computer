@@ -214,6 +214,26 @@ use that origin. If devices were enrolled directly against
 `http://127.0.0.1:8090`, keep the old port explicitly or enroll them with fresh
 connector state at the new origin.
 
+### Browser sign-in behind oauth2-proxy
+
+To show signed-in users their enrolled devices at `/`, enable authentication on
+the proxy route and set these values in the device service environment. For a
+systemd installation, edit `/etc/default/ozwell-computer-orchestrator` and
+restart `ozwell-computer-orchestrator`.
+
+```sh
+ORCHESTRATOR_PUBLIC_URL=https://orchestrator.example.com
+ORCHESTRATOR_BROWSER_SESSION_COOKIE=__Host-oauth2_proxy
+```
+
+Use the session cookie name configured by your proxy. The HTTPS origin must
+serve oauth2-proxy's `/oauth2/userinfo`. Orchestrator sends the session cookie
+there to verify each page request. It uses the returned `user` field as the
+device owner and `preferredUsername` as the display name. When issuing an
+enrollment credential for this view, use that stable owner ID with
+`device-admin --user`. Browser sessions grant read-only access to the home
+page. Management and MCP clients use the Orchestrator bearer credential.
+
 ### Enroll and connect a device
 
 Choose the admin command for your installation. For the Linux service, run
