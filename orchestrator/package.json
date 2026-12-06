@@ -9,7 +9,8 @@
   },
   "files": [
     "bin/ozwell-orchestrator",
-    "dist"
+    "dist",
+    "downloads/neb.tgz"
   ],
   "repository": {
     "type": "git",

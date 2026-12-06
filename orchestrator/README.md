@@ -12,6 +12,11 @@ installs and starts the device service behind your HTTPS proxy.
 Behind oauth2-proxy, the optional browser home shows each signed-in user their
 devices. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-behind-oauth2-proxy)
 
+CI builds a precompiled Neb download alongside Orchestrator. To include it in
+a local build, run `npm ci` and `npm run pack:neb` at the repository root before
+packing Orchestrator. Signed-in users download `neb.tgz` and run
+`npx ./neb.tgz` on the device. [Neb quickstart](../docs/neb.md#run-with-npx)
+
 Once the package is published to npm, use your public hostname in this command.
 
 ```bash

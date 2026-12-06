@@ -31,8 +31,9 @@
 //   ORCHESTRATOR_DATA_DIR / DATABASE_URL  pilot persistent directory or absolute sqlite URL.
 //   ORCHESTRATOR_PUBLIC_URL fixed HTTPS origin for remote connector enrollment URLs.
 //   ORCHESTRATOR_BROWSER_SESSION_COOKIE  oauth2-proxy cookie name for the optional read-only browser home.
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
 import { providerFromUri } from './providers/index.ts';
 import { InstanceClient } from './instance-client.ts';
 import { isReady, loadCatalog } from './mcp.ts';
@@ -56,7 +57,9 @@ const psk = env.ORCHESTRATOR_TOKEN || (authDisabled ? null : die('ORCHESTRATOR_T
 if (deviceMode && (authDisabled || !psk)) die('registered-device mode requires ORCHESTRATOR_TOKEN and cannot disable authentication');
 const host = env.ORCHESTRATOR_HOST || '127.0.0.1';
 if (deviceMode && !['127.0.0.1', '::1', 'localhost'].includes(host) && !env.ORCHESTRATOR_PUBLIC_URL) die('ORCHESTRATOR_PUBLIC_URL=https://<host> is required for a non-loopback registered-device listener');
-const version: string = JSON.parse(readFileSync(findPackageJSON(import.meta.url)!, 'utf8')).version;
+const manifestPath = findPackageJSON(import.meta.url)!;
+const version: string = JSON.parse(readFileSync(manifestPath, 'utf8')).version;
+const bundledNeb = join(dirname(manifestPath), 'downloads', 'neb.tgz');
 const rawMax = env.ORCHESTRATOR_MAX_INSTANCES;
 if (rawMax !== undefined && !/^\d+$/.test(rawMax)) die('ORCHESTRATOR_MAX_INSTANCES must be a non-negative integer');
 const maxInstances = rawMax === undefined ? undefined : Number(rawMax);
@@ -90,7 +93,8 @@ const catalog = provider ? loadCatalog(env.TOOL_CATALOG || new URL('../../docs/m
 const legacy = provider ? { provider, catalog, client: new InstanceClient(), version, maxInstances, metrics, operations, logger } : undefined;
 const app = deviceMode
   ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL,
-      browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE, logger, legacy })).app
+      browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE,
+      nebPackagePath: statSync(bundledNeb, { throwIfNoEntry: false })?.isFile() ? bundledNeb : undefined, logger, legacy })).app
   : await buildServer({ ...legacy!, psk: psk as string | null });
 app.log.info({ provider: provider?.scheme ?? 'disabled', deviceMode, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');

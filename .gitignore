@@ -6,6 +6,7 @@ coverage/
 .pkg/
 *.deb
 /artifacts/
+/orchestrator/downloads/
 # Generated from bin/*.in (bin/Makefile).
 /bin/*
 !/bin/*.in

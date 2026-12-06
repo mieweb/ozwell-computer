@@ -12,6 +12,7 @@ export function browserHome(
   session: { user: string; displayName: string },
   devices: ReadonlyArray<{ name: string; online: boolean; revoked: boolean }>,
   publicOrigin: string,
+  hasNebPackage: boolean,
 ): string {
   const deviceRows = devices.map(device => {
     const status = device.revoked ? 'Revoked' : device.online ? 'Online' : 'Offline';
@@ -20,6 +21,7 @@ export function browserHome(
   // The configured URL is shared by POSIX shells and PowerShell. Percent-encode a literal
   // apostrophe before placing the origin inside single quotes for both.
   const connectorArgs = `--orchestrator '${escapeHtml(publicOrigin.replaceAll("'", '%27'))}' --enrollment-token-file ./neb-enrollment`;
+  const runner = hasNebPackage ? 'npx ./neb.tgz' : 'neb';
 
   return `<!doctype html>
 <html lang="en">
@@ -68,26 +70,29 @@ export function browserHome(
     <section aria-labelledby="add-device">
       <h2 id="add-device">Add a device</h2>
       <ol>
-        <li><strong>Install Neb on the computer you want to share.</strong>
-          <p><a href="${repository}/archive/${sourceRevision}.zip">Download the source</a> and follow the
+        <li><strong>Get Neb on the computer you want to share.</strong>
+          ${hasNebPackage ? `<p><a href="/downloads/neb.tgz" download="neb.tgz">Download Neb</a>.
+          Keep <code>neb.tgz</code> in the folder where you’ll run it. You’ll need Node.js 24 or newer.</p>` :
+          `<p><a href="${repository}/archive/${sourceRevision}.zip">Download the source</a> and build Neb using the guide for your operating system.</p>`}
+          <p>For desktop access, follow the prerequisites for
           <a href="${guides}/neb.md#macos">macOS</a>, <a href="${guides}/neb.md#windows">Windows</a>, or
-          <a href="${guides}/neb.md#linux">Linux</a> setup guide. Sign in to the computer as the user who will run Neb.
-          Run <code>neb configure</code> to choose what to share. Desktop, shell, and files start selected.
-          On Windows, run <code>.\\scripts\\neb.ps1 configure</code> from the source checkout.</p></li>
+          <a href="${guides}/neb.md#linux">Linux</a>.</p></li>
         <li><strong>Request a one-time enrollment file.</strong>
           <p>Give your Orchestrator operator the owner ID <code><bdi>${escapeHtml(session.user)}</bdi></code>.
           Ask them to confirm Neb can reach the enrollment and WebSocket routes before they
           <a href="${guides}/orchestrator.md#enroll-and-connect-a-device">issue the file</a>.
           A browser sign-in redirect on either route prevents Neb from connecting.</p>
-          <p>Save the file privately on the device as <code>neb-enrollment</code>.
+          <p>Save the file privately ${hasNebPackage ? 'beside <code>neb.tgz</code>' : 'on the device'} as <code>neb-enrollment</code>.
           It expires after five minutes by default.</p></li>
         <li><strong>Start Neb and check that it appears online.</strong>
-          <p>Run this command from the folder containing the enrollment file.</p>
-          <pre><code>neb ${connectorArgs}</code></pre>
-          <details><summary>Windows PowerShell from the source checkout</summary>
+          <p>Run this command in a terminal from the folder containing the enrollment file.
+          On first use, choose which resources to share. Desktop, shell, and files start selected.</p>
+          <pre><code>${runner} ${connectorArgs}</code></pre>
+          ${hasNebPackage ? '<p>To review sharing separately, run <code>npx ./neb.tgz configure</code>.</p>' :
+          `<details><summary>Windows PowerShell from the source checkout</summary>
             <p>Run this from the checkout root. If the file is elsewhere, replace <code>./neb-enrollment</code> with its quoted full path.</p>
             <pre><code>.\\scripts\\neb.ps1 ${connectorArgs}</code></pre>
-          </details>
+          </details>`}
           <p>Refresh this page to check the device status. On later starts, keep Neb’s saved
           device identity and omit <code>--enrollment-token-file</code> and its filename.</p></li>
       </ol>

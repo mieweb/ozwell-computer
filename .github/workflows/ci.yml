@@ -59,15 +59,33 @@ jobs:
         working-directory: .
       - run: npm run typecheck
       - run: npm test
-      - name: Pack the standalone Orchestrator
+      - name: Pack Neb and the standalone Orchestrator
         run: |
           version="0.0.0-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
           if [[ "$GITHUB_EVENT_NAME" == release ]]; then version=${GITHUB_REF_NAME#v}; fi
+          (cd .. && npm run pack:neb -- "$version")
           npm version "$version" --no-git-tag-version
           out="$RUNNER_TEMP/ozwell-package"
           mkdir "$out"
           npm pack --pack-destination "$out"
           mv "$out"/*.tgz "$out/ozwell-orchestrator.tgz"
+      - name: Run the downloaded Neb package as a device owner
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir neb-client
+          cd neb-client
+          cp "$GITHUB_WORKSPACE/orchestrator/downloads/neb.tgz" .
+          export npm_config_cache="$PWD/npm-cache"
+          npx --yes ./neb.tgz --help | grep -F 'Usage: neb '
+          npx --yes ./neb.tgz configure --share none --sharing-file "$PWD/sharing.json"
+          test -s sharing.json
+          node - "$npm_config_cache"/_npx/*/node_modules/.bin/neb <<'NODE'
+          const { createRequire } = require('node:module');
+          const fromNeb = createRequire(require('node:fs').realpathSync(process.argv[2]));
+          const fromDbus = createRequire(fromNeb.resolve('dbus-next'));
+          const lock = require(process.env.GITHUB_WORKSPACE + '/package-lock.json');
+          require('node:assert/strict').equal(fromDbus('xml2js/package.json').version, lock.packages['node_modules/xml2js'].version);
+          NODE
       - name: Install with npx and restart without its cache
         working-directory: ${{ runner.temp }}
         run: |
@@ -81,6 +99,12 @@ jobs:
             --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health)
           test "$status" = 204
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/v1/devices)" = 401
+          sudo cmp "$GITHUB_WORKSPACE/orchestrator/downloads/neb.tgz" /opt/ozwell-orchestrator/current/node_modules/@mieweb/ozwell-orchestrator/downloads/neb.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: neb-npm
+          path: orchestrator/downloads/neb.tgz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: ozwell-orchestrator-npm
@@ -97,10 +121,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: ozwell-orchestrator-npm
-      - name: Attach the tested npx package to the release
+      - uses: actions/download-artifact@v8
+        with:
+          name: neb-npm
+      - name: Attach the tested npx packages to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" ozwell-orchestrator.tgz --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release upload "$GITHUB_REF_NAME" ozwell-orchestrator.tgz neb.tgz --repo "$GITHUB_REPOSITORY" --clobber
 
   image:
     env:

@@ -1,4 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildDeviceServer, type DeviceServerOptions } from '../src/device-server.ts';
 
@@ -67,6 +70,47 @@ describe('Orchestrator browser home', () => {
     expect(response.body).not.toContain('Private Owner');
     expect(response.body).not.toContain('subject-b');
     expect(response.body).not.toContain('session-ticket');
+    expect(response.body).toContain('Download the source');
+    expect(response.body).not.toContain('href="/downloads/neb.tgz"');
+  });
+
+  it('offers the bundled npx package to signed-in users and serves its bytes and metadata', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ozwell-neb-download-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const nebPackagePath = join(dir, 'neb.tgz');
+    const archive = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff]);
+    await writeFile(nebPackagePath, archive);
+    const { app } = await server({ nebPackagePath });
+    fetchSession.mockImplementation(async () => Response.json({ user: 'subject-a' }));
+
+    const home = await app.inject({ url: '/', headers: { cookie } });
+    expect(home.body).toContain('href="/downloads/neb.tgz"');
+    expect(home.body).toContain('npx ./neb.tgz configure');
+    const url = '/downloads/neb.tgz';
+    const download = await app.inject({ url, headers: { cookie } });
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload).toEqual(archive);
+    expect(download.headers['content-disposition']).toBe('attachment; filename="neb.tgz"');
+    expect(download.headers['content-type']).toBe('application/gzip');
+    expect(download.headers['cache-control']).toContain('no-store');
+    const head = await app.inject({ method: 'HEAD', url, headers: { cookie } });
+    expect(head.statusCode).toBe(200);
+    expect(Number(head.headers['content-length'])).toBe(archive.length);
+    expect(head.rawPayload.length).toBe(0);
+    expect(fetchSession).toHaveBeenCalledTimes(3);
+  });
+
+  it('requires browser authentication before handling downloads even with management credentials', async () => {
+    const { app } = await server({ nebPackagePath: '/absent/neb.tgz' });
+    const url = '/downloads/neb.tgz';
+    const headers = { authorization: 'Bearer test', 'x-user': 'subject-a', 'x-ozwell-user-id': 'subject-a' };
+    expect((await app.inject({ url, headers })).statusCode).toBe(401);
+    expect(fetchSession).not.toHaveBeenCalled();
+    fetchSession.mockResolvedValue(new Response(null, { status: 401 }));
+    const expired = await app.inject({ method: 'HEAD', url, headers: { ...headers, cookie } });
+    expect(expired.statusCode).toBe(401);
+    expect(expired.headers['content-disposition']).toBeUndefined();
+    expect(fetchSession).toHaveBeenCalledTimes(1);
   });
 
   it('denies a missing or expired browser session even with identity headers', async () => {

@@ -1,4 +1,6 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
@@ -11,6 +13,8 @@ import { requesterOf, tokenOk } from './server.ts';
 import { browserHome } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
+const nebDownloadRoute = '/downloads/neb.tgz';
+
 export interface DeviceServerOptions {
   token: string;
   databasePath: string;
@@ -19,6 +23,8 @@ export interface DeviceServerOptions {
   publicUrl?: string;
   /** Enables the browser home when oauth2-proxy serves /oauth2/userinfo on publicUrl. */
   browserSessionCookie?: string;
+  /** The bundled release artifact, when this installation includes it. */
+  nebPackagePath?: string;
   logger?: boolean | object;
   requestTimeoutMs?: number;
   legacy?: OrchestratorDeps;
@@ -39,6 +45,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   if (publicUrl?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname))
     throw new DeviceError('invalid_request', 'remote public URL requires HTTPS');
   const browserCookie = opts.browserSessionCookie;
+  const nebPackagePath = opts.nebPackagePath;
   if (browserCookie !== undefined && (!/^[A-Za-z0-9_-]{1,128}$/.test(browserCookie) || publicUrl?.protocol !== 'https:'))
     throw new DeviceError('invalid_request', 'browser sessions require a cookie name and a fixed HTTPS public URL');
   const store = new DeviceStore(opts.databasePath);
@@ -55,7 +62,8 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   });
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0];
-    if (browserCookie && req.routeOptions.url === '/' && (req.method === 'GET' || req.method === 'HEAD')) return;
+    const browserRoute = req.routeOptions.url === '/' || (nebPackagePath && req.routeOptions.url === nebDownloadRoute);
+    if (browserCookie && browserRoute && (req.method === 'GET' || req.method === 'HEAD')) return;
     if ((path === '/health' && req.method === 'GET') || (path === '/device/v1/enroll' && req.method === 'POST') || (path === '/device/v1/connect' && req.method === 'GET')) return;
     const auth = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
     if (!tokenOk(opts.token, auth?.[1])) return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
@@ -70,17 +78,32 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   };
   app.get('/health', async (_req, reply) => reply.code(204).send());
   if (browserCookie && publicUrl) {
-    app.get('/', async (req, reply) => {
-      reply.headers({
-        'cache-control': 'private, no-store',
-        'vary': 'Cookie',
-        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-        'x-content-type-options': 'nosniff',
-      });
+    const requireBrowserSession = async (req: FastifyRequest, reply: FastifyReply) => {
+      reply.headers({ 'cache-control': 'private, no-store', 'vary': 'Cookie', 'x-content-type-options': 'nosniff' });
       const session = await readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie);
       if (!session) throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
-      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin));
+      return session;
+    };
+    app.get('/', async (req, reply) => {
+      const session = await requireBrowserSession(req, reply);
+      reply.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(nebPackagePath)));
     });
+    if (nebPackagePath) {
+      app.route({
+        method: ['GET', 'HEAD'], url: nebDownloadRoute, exposeHeadRoute: false,
+        handler: async (req, reply) => {
+          await requireBrowserSession(req, reply);
+          const info = await stat(nebPackagePath);
+          reply.headers({
+            'content-type': 'application/gzip',
+            'content-disposition': 'attachment; filename="neb.tgz"',
+            'content-length': info.size,
+          });
+          return req.method === 'HEAD' ? reply.send() : reply.send(createReadStream(nebPackagePath));
+        },
+      });
+    }
   }
   app.get('/device/v1/connect', { websocket: true }, socket => hub.attach(socket));
   app.post('/device/v1/enroll', async req => {

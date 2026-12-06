@@ -5,8 +5,8 @@ desktop, shell and file APIs over authenticated HTTP and MCP. It runs as the OS
 account that owns those resources, on port **2069** by default. Docker and OrbStack
 are unnecessary for Neb.
 
-The shared npm package remains `@mieweb/ozwell-computer`, but the commands have
-different roles:
+The prebuilt `@mieweb/neb` tarball runs the actual-device agent. The shared
+`@mieweb/ozwell-computer` package from a checkout includes both entry points.
 
 | Command | Entry point | Purpose | Default port |
 |---|---|---|---|
@@ -18,6 +18,25 @@ Use Node.js 24 or newer. The macOS and Windows desktop backends use the optional
 See [macOS](#macos), [Windows](#windows) or [Linux](#linux) for platform setup.
 For remote enrollment, human authentication, agent grants and coordination, use
 the [orchestrator guide](orchestrator.md).
+
+## Run with npx
+
+Sign in to your Orchestrator on the device you want to share and choose
+**Download Neb**. Open a terminal in the folder containing `neb.tgz`. With
+Node.js 24 or newer, this command opens the local sharing checklist:
+
+```sh
+npx ./neb.tgz configure
+```
+
+Run `npx ./neb.tgz` to start Neb locally, or use the enrollment command on your
+Orchestrator page to connect the device. The same command works in PowerShell.
+On first launch, npm downloads runtime dependencies into its cache. Desktop
+sharing also needs the OS-specific prerequisites linked above.
+
+The public npm name `neb` belongs to another project. The leading `./` selects
+the downloaded Neb package explicitly. For commands below, you can substitute
+`npx ./neb.tgz` wherever you see the `neb` executable.
 
 ## Setup and owner policy
 

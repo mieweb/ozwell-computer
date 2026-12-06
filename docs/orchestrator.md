@@ -231,8 +231,10 @@ serve oauth2-proxy's `/oauth2/userinfo`. Orchestrator sends the session cookie
 there to verify each page request. It uses the returned `user` field as the
 device owner and `preferredUsername` as the display name. When issuing an
 enrollment credential for this view, use that stable owner ID with
-`device-admin --user`. Browser sessions grant read-only access to the home
-page. Management and MCP clients use the Orchestrator bearer credential.
+`device-admin --user`. When the Orchestrator package includes `downloads/neb.tgz`,
+the home page offers **Download Neb**. Both the page and the download require a
+verified browser session. In a terminal on the device, `npx ./neb.tgz configure`
+opens the sharing checklist. Management and MCP clients use the Orchestrator bearer credential.
 
 ### Enroll and connect a device
 
