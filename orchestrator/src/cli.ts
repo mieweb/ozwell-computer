@@ -30,6 +30,7 @@
 //                        PROVIDER_URI is optional and authentication remains mandatory.
 //   ORCHESTRATOR_DATA_DIR / DATABASE_URL  pilot persistent directory or absolute sqlite URL.
 //   ORCHESTRATOR_PUBLIC_URL fixed HTTPS origin for remote connector enrollment URLs.
+//   ORCHESTRATOR_OIDC_ISSUER and ORCHESTRATOR_OIDC_CLIENT_ID enable native browser sign-in.
 //   ORCHESTRATOR_BROWSER_SESSION_COOKIE  oauth2-proxy cookie name for the optional read-only browser home.
 import { readFileSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
@@ -45,12 +46,14 @@ import { buildInternalServer } from './internal-server.ts';
 import { OperationTracker } from './operations.ts';
 import { LogPuller } from './log-puller.ts';
 import { buildDeviceServer } from './device-server.ts';
-import { deviceDatabasePath } from './device-config.ts';
+import { browserOidcConfig, deviceDatabasePath } from './device-config.ts';
 
 const env = process.env;
 const die = (m: string) => { process.stderr.write(`ozwell-orchestrator: ${m}\n`); process.exit(2); };
 
 const deviceMode = process.argv.includes('--device-mode') || ['1', 'true', 'yes'].includes((env.ORCHESTRATOR_DEVICE_MODE ?? '').toLowerCase());
+const browserOidc = browserOidcConfig(env);
+if (browserOidc && !deviceMode) die('browser OIDC requires registered-device mode');
 const uri = env.PROVIDER_URI || (deviceMode ? undefined : die('PROVIDER_URI is required (e.g. docker:///var/run/docker.sock), or enable ORCHESTRATOR_DEVICE_MODE=true'));
 const authDisabled = ['1', 'true', 'yes'].includes((env.ORCHESTRATOR_AUTH_DISABLED ?? '').toLowerCase());
 const psk = env.ORCHESTRATOR_TOKEN || (authDisabled ? null : die('ORCHESTRATOR_TOKEN is required (or ORCHESTRATOR_AUTH_DISABLED=true)'));
@@ -93,7 +96,7 @@ const catalog = provider ? loadCatalog(env.TOOL_CATALOG || new URL('../../docs/m
 const legacy = provider ? { provider, catalog, client: new InstanceClient(), version, maxInstances, metrics, operations, logger } : undefined;
 const app = deviceMode
   ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL,
-      browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE,
+      browserOidc, browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE,
       nebPackagePath: statSync(bundledNeb, { throwIfNoEntry: false })?.isFile() ? bundledNeb : undefined, logger, legacy })).app
   : await buildServer({ ...legacy!, psk: psk as string | null });
 app.log.info({ provider: provider?.scheme ?? 'disabled', deviceMode, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');

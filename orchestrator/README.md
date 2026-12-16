@@ -9,8 +9,12 @@ The `@mieweb/ozwell-orchestrator` package provides the `ozwell-orchestrator`
 server and admin commands. On Linux with systemd and Node.js 24+, `setup`
 installs and starts the device service behind your HTTPS proxy.
 
-Behind oauth2-proxy, the optional browser home shows each signed-in user their
-devices. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-behind-oauth2-proxy)
+The browser dashboard shows each signed-in user their enrolled devices. Register
+Orchestrator as a web client with Authentik or another OpenID Connect provider
+and use `https://<your-orchestrator-host>/auth/callback` as the redirect URI.
+Orchestrator handles the login behind your HTTPS reverse proxy. The guide covers
+client settings, session lifetime and how to keep existing device ownership
+when moving from oauth2-proxy. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
 CI builds a precompiled Neb download alongside Orchestrator. To include it in
 a local build, run `npm ci` and `npm run pack:neb` at the repository root before
@@ -30,7 +34,7 @@ To try this branch before publication, use the CI tarball or pack the checkout.
   device enrollment, mixed-device/VM workflows, MCP tools, providers and operations.
 - [Neb guide](../docs/neb.md): install and configure the actual-device agent on
   macOS, Windows or Linux and choose which assets to share.
-- [Implementation plan](plan.md): unfinished identity, WebAuthn/OIDC, cluster and
+- [Implementation plan](plan.md): device-specific WebAuthn approval, MCP OAuth, cluster and
   coordination work, plus current verification gates.
 
 Run examples from the working directory stated in the guide. The current device

@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 
 export class DeviceError extends Error {
   readonly reason: string;
@@ -23,6 +24,57 @@ export interface DeviceRecord {
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
+const oidcSchema = `
+  CREATE TABLE IF NOT EXISTS oidc_owners (
+    issuer TEXT NOT NULL, subject TEXT NOT NULL, owner TEXT NOT NULL UNIQUE,
+    operator_linked INTEGER NOT NULL DEFAULT 0 CHECK (operator_linked IN (0, 1)),
+    PRIMARY KEY (issuer, subject)
+  )`;
+
+export function validateOidcIdentity(issuer: string, subject: string) {
+  const url = URL.parse(issuer);
+  if (!url || !/^https:\/\/[^/]/i.test(issuer) || url.username || url.password || /[\s?#\\\x00-\x1f\x7f]/u.test(issuer))
+    throw new DeviceError('invalid_request', 'issuer must be the exact HTTPS issuer URL without credentials, query or fragment');
+  if (!subject || subject.length > 255 || /[^\x20-\x7e]/.test(subject))
+    throw new DeviceError('invalid_request', 'subject must contain 1 to 255 printable ASCII characters');
+}
+
+/** Run locally against an existing registry after the operator verifies both identities. */
+export function linkOidcOwner(databasePath: string, issuer: string, subject: string, owner: string) {
+  validateOidcIdentity(issuer, subject);
+  if (!owner || owner.length > 256 || owner !== owner.trim() || /[\x00-\x1f\x7f]/.test(owner))
+    throw new DeviceError('invalid_request', 'user must be an exact legacy owner ID');
+  if (!isAbsolute(databasePath)) throw new Error('database must be an absolute path to an existing device registry');
+  const file = lstatSync(databasePath);
+  if (!file.isFile() || (process.platform !== 'win32' && (file.mode & 0o077) !== 0))
+    throw new Error('database must be a private regular file (mode 0600)');
+  const url = pathToFileURL(databasePath);
+  url.searchParams.set('mode', 'rw');
+  const db = new DatabaseSync(url.href);
+  try {
+    db.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+    if (!db.prepare('SELECT 1 FROM device_schema WHERE version = 1').get())
+      throw new Error('database is not a supported device registry');
+    db.exec(oidcSchema);
+    const binding = db.prepare('SELECT owner, operator_linked FROM oidc_owners WHERE issuer = ? AND subject = ?')
+      .get(issuer, subject) as { owner: string; operator_linked: number } | undefined;
+    if (binding?.owner !== owner) {
+      if (binding?.operator_linked || db.prepare('SELECT 1 FROM oidc_owners WHERE owner = ?').get(owner))
+        throw new DeviceError('conflict', 'the identity or owner is already linked to a different account', 409);
+      if (binding && db.prepare(`SELECT 1 FROM devices WHERE owner = ?
+          UNION ALL SELECT 1 FROM device_enrollments WHERE owner = ? AND consumed_at IS NULL AND expires_at > ? LIMIT 1`)
+        .get(binding.owner, binding.owner, Date.now()))
+        throw new DeviceError('conflict', 'the new OIDC owner already has a device or pending enrollment', 409);
+    }
+    db.prepare(`INSERT INTO oidc_owners (issuer, subject, owner, operator_linked) VALUES (?, ?, ?, 1)
+      ON CONFLICT (issuer, subject) DO UPDATE SET owner = excluded.owner, operator_linked = 1`).run(issuer, subject, owner);
+    db.exec('COMMIT');
+  } finally {
+    // Closing also rolls back an incomplete transaction.
+    db.close();
+  }
+}
 
 /** Canonical Ed25519 SPKI key; accepting other algorithms would weaken the handshake contract. */
 export function devicePublicKey(value: string): { pem: string; fingerprint: string } {
@@ -63,10 +115,26 @@ export class DeviceStore {
         consumed_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner);
+      ${oidcSchema};
     `);
   }
 
   close() { this.db.close(); }
+
+  resolveOidcOwner(issuer: string, subject: string): string {
+    validateOidcIdentity(issuer, subject);
+    const find = this.db.prepare('SELECT owner FROM oidc_owners WHERE issuer = ? AND subject = ?');
+    let binding = find.get(issuer, subject);
+    while (!binding) {
+      const owner = `oidc-${randomUUID()}`;
+      this.db.prepare(`INSERT INTO oidc_owners (issuer, subject, owner)
+        SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM devices WHERE owner = ?)
+          AND NOT EXISTS (SELECT 1 FROM device_enrollments WHERE owner = ?) ON CONFLICT DO NOTHING`)
+        .run(issuer, subject, owner, owner, owner);
+      binding = find.get(issuer, subject);
+    }
+    return binding.owner as string;
+  }
 
   issueEnrollment(owner: string, ttlMs = 5 * 60_000) {
     if (!owner) throw new DeviceError('invalid_request', 'an authenticated owner is required');

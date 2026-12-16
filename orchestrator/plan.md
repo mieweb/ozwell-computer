@@ -19,6 +19,9 @@ the product roadmap rather than a claim that every phase is complete.
 Wave one delivers a testable path from one orchestrator to Linux, macOS and
 Windows computer daemons. Wave two adds OIDC-backed MCP authorization for general
 harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
+The device-mode browser dashboard already supports sign-in through an OIDC
+provider. It uses a local session for the dashboard and the bundled Neb
+download. MCP and management routes still use the operator credential.
 
 The runtimes are separate products in the same npm package. **ozwell-computer**
 is the virtual Linux/X11 desktop service: `ozwell-computer`, `dist/cli.js`,
@@ -192,6 +195,12 @@ GUI validation remain separate gates.
 
 ### Wave two: OIDC and MCP harness interoperability
 
+- [x] Implement OIDC authorization code login with PKCE for the browser dashboard
+  and private Neb download. Bind the verified issuer and subject to a persistent
+  owner ID, with an explicit local operator command to link existing owners.
+- [ ] Test a real provider login from the public ingress. Confirm the returning
+  user sees their existing devices after the owner link and that a second
+  account sees only its own inventory. Complete the deployment checks below.
 - [ ] Integrate local/passkey, OIDC and trusted-proxy principal resolution with
   the device-specific WebAuthn approval and grant model below.
 - [ ] Implement standard MCP resource/authorization discovery, OAuth flows with
@@ -242,8 +251,9 @@ Current code anchors: [`src/server.ts`](src/server.ts),
 ## Deployment profiles and integration boundaries
 
 The following tables describe the target profiles. The runnable wave-one pilot
-uses SQLite and trusted operator credentials; local passkey identity and cluster
-mode are still roadmap work.
+uses SQLite, browser OIDC or the legacy proxy login, and trusted operator
+credentials for management and MCP. Local passkey identity and cluster mode
+are still roadmap work.
 
 | Setting | Local testing profile | Cluster profile |
 |---|---|---|
@@ -406,9 +416,12 @@ The reference source was inspected at commit
 
 ### Hosting through the generated nginx proxy
 
-- [ ] Keep browser console/approval routes behind existing oauth2-proxy login.
-  Confirm configured user-claim mapping, identity issuer and trusted proxy path
-  independently on each server.
+- [ ] For native browser OIDC, register a dedicated web client and deploy the
+  issuer, client settings and exact callback on each server. Verify
+  Orchestrator's sign-in routes before removing the ingress login challenge
+  for this service. Keep nginx TLS forwarding and WebSocket upgrades in place.
+  Installations that retain the legacy oauth2-proxy adapter require a trusted
+  proxy path and an independently verified, stable owner mapping.
 - [ ] Add supported path-specific auth policies or a separate machine-channel
   service hostname. `/mcp`, OAuth token endpoints, enrollment redemption and
   connector upgrades use their own orchestrator authentication and protocol
@@ -649,6 +662,25 @@ acceptance criteria apply to any installation.
 Run the pilots independently with separate issuers, keys, credentials and grants.
 Use them to validate the nginx reference integration and cross-installation
 isolation, without making either domain a default or prerequisite.
+
+For the MIE pilot, the Authentik administrator can register an application
+with slug `ozwell`, exact callback `https://ozwell.os.mieweb.org/auth/callback`,
+and per-provider issuer `https://auth.os.mieweb.org/application/o/ozwell/`.
+Select an asymmetric signing key and assign the intended users or groups.
+Record the client ID and place its secret in the Orchestrator service's protected
+configuration if using a confidential client.
+
+Verify public discovery for the new issuer, then configure native OIDC on
+Orchestrator. For returning owners, confirm the old owner ID and the subject
+issued specifically to the new client and link them locally. After removing
+the edge's interactive challenge on the Orchestrator hostname, verify that an
+anonymous dashboard or bundled-download request redirects to `/auth/login`,
+that an actual login reaches the requested destination, and that **Sign out**
+ends the local session. Check for HTTP 401 on an unsigned MCP request and test
+a Neb enrollment and connection through the same ingress. If a deployment
+needs to return to legacy login, restore its oauth2-proxy route and cookie
+adapter and remove the OIDC settings together.
+[Browser setup and owner linking](../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
 ### Repository checks
 

@@ -16,6 +16,9 @@ Commands:
   release <device_id> --lease-file <file>  Release the saved lease
   revoke <device_id>                      Revoke this registration and close its channel
 
+Run on the Orchestrator host to bind a verified OIDC identity to a legacy owner:
+  ozwell-orchestrator device-admin link-oidc --database <absolute-path> --user <owner> --issuer <https-issuer> --subject <sub>
+
 Options: --url <origin> (default http://127.0.0.1:8080), --ttl-ms <1000..300000>
 With --env-file, use ORCHESTRATOR_TOKEN from the specified server configuration.
 The management token and trusted owner/agent headers are a pilot trust boundary;
@@ -25,16 +28,27 @@ export async function deviceAdmin(argv: string[], output: (text: string) => void
   if (argv.includes('--help') || argv.includes('-h')) { output(usage); return; }
   const options: Record<string, string> = {};
   const positional: string[] = [];
-  const allowed = new Set(['url', 'token-file', 'env-file', 'user', 'agent', 'out', 'ttl-ms', 'lease-file', 'args-file']);
+  const localOptions = ['database', 'issuer', 'subject'];
+  const allowed = new Set(['url', 'token-file', 'env-file', 'user', 'agent', 'out', 'ttl-ms', 'lease-file', 'args-file', ...localOptions]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (!arg.startsWith('--')) { positional.push(arg); continue; }
     const name = arg.slice(2);
     const value = argv[++i];
-    if (!allowed.has(name) || !value || value.startsWith('--')) throw new Error(`Unknown or incomplete option ${arg}; use --help`);
+    if (!allowed.has(name) || !value || (name !== 'subject' && value.startsWith('--'))) throw new Error(`Unknown or incomplete option ${arg}; use --help`);
     options[name] = value;
   }
   const [command, deviceId, tool] = positional;
+  if (command === 'link-oidc') {
+    const { database, issuer, subject, user } = options;
+    if (argv.length !== 9 || !database || !issuer || !subject || !user)
+      throw new Error('link-oidc requires exactly --database, --user, --issuer and --subject');
+    const { linkOidcOwner } = await import('./device-store.ts');
+    linkOidcOwner(database, issuer, subject, user);
+    output(JSON.stringify({ linked: true, owner: user }));
+    return;
+  }
+  if (localOptions.some(name => options[name] !== undefined)) throw new Error('--database, --issuer and --subject require link-oidc');
   const methods: Record<string, string> = { enroll: 'POST', list: 'GET', status: 'GET', acquire: 'POST', renew: 'POST', call: 'POST', release: 'POST', revoke: 'DELETE' };
   if (!command || !methods[command]) throw new Error('Choose a command; use --help');
   const expected = command === 'call' ? 3 : ['enroll', 'list'].includes(command) ? 1 : 2;

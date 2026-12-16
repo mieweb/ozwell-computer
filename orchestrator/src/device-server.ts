@@ -10,6 +10,7 @@ import { DeviceError, DeviceStore } from './device-store.ts';
 import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { requesterOf, tokenOk } from './server.ts';
+import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
 import { browserHome } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
@@ -23,6 +24,7 @@ export interface DeviceServerOptions {
   publicUrl?: string;
   /** Enables the browser home when oauth2-proxy serves /oauth2/userinfo on publicUrl. */
   browserSessionCookie?: string;
+  browserOidc?: BrowserOidcOptions;
   /** The bundled release artifact, when this installation includes it. */
   nebPackagePath?: string;
   logger?: boolean | object;
@@ -36,7 +38,7 @@ export interface DeviceServer {
   store: DeviceStore;
 }
 
-/** Wave-one token-authenticated reverse transport. WebAuthn/OIDC are intentionally not simulated. */
+/** Device transport, trusted management API and optional interactive browser home. */
 export async function buildDeviceServer(opts: DeviceServerOptions): Promise<DeviceServer> {
   if (!opts.token) throw new DeviceError('invalid_request', 'device mode requires an orchestrator token');
   const publicUrl = opts.publicUrl ? new URL(opts.publicUrl) : undefined;
@@ -44,7 +46,10 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     throw new DeviceError('invalid_request', 'public URL must be an HTTP(S) origin without credentials or a path');
   if (publicUrl?.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(publicUrl.hostname))
     throw new DeviceError('invalid_request', 'remote public URL requires HTTPS');
-  const browserCookie = opts.browserSessionCookie;
+  if (opts.browserOidc && publicUrl?.protocol !== 'https:')
+    throw new DeviceError('invalid_request', 'browser OIDC requires a fixed HTTPS public URL');
+  const oidc = opts.browserOidc ? createBrowserOidc(publicUrl!.origin, opts.browserOidc) : undefined;
+  const browserCookie = oidc ? undefined : opts.browserSessionCookie;
   const nebPackagePath = opts.nebPackagePath;
   if (browserCookie !== undefined && (!/^[A-Za-z0-9_-]{1,128}$/.test(browserCookie) || publicUrl?.protocol !== 'https:'))
     throw new DeviceError('invalid_request', 'browser sessions require a cookie name and a fixed HTTPS public URL');
@@ -63,7 +68,9 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0];
     const browserRoute = req.routeOptions.url === '/' || (nebPackagePath && req.routeOptions.url === nebDownloadRoute);
-    if (browserCookie && browserRoute && (req.method === 'GET' || req.method === 'HEAD')) return;
+    if ((oidc || browserCookie) && browserRoute && (req.method === 'GET' || req.method === 'HEAD')) return;
+    if (oidc && ((req.method === 'GET' && (req.routeOptions.url === '/auth/login' || req.routeOptions.url === '/auth/callback')) ||
+        (req.method === 'POST' && req.routeOptions.url === '/auth/logout'))) return;
     if ((path === '/health' && req.method === 'GET') || (path === '/device/v1/enroll' && req.method === 'POST') || (path === '/device/v1/connect' && req.method === 'GET')) return;
     const auth = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
     if (!tokenOk(opts.token, auth?.[1])) return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
@@ -77,23 +84,33 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     return `http://127.0.0.1:${address.port}`;
   };
   app.get('/health', async (_req, reply) => reply.code(204).send());
-  if (browserCookie && publicUrl) {
+  oidc?.register(app);
+  if ((oidc || browserCookie) && publicUrl) {
     const requireBrowserSession = async (req: FastifyRequest, reply: FastifyReply) => {
-      reply.headers({ 'cache-control': 'private, no-store', 'vary': 'Cookie', 'x-content-type-options': 'nosniff' });
-      const session = await readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie);
+      reply.headers({ 'cache-control': 'private, no-store', 'vary': 'Cookie', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' });
+      if (oidc) {
+        const identity = oidc.session(req.headers.cookie);
+        if (!identity) {
+          reply.redirect(oidc.loginPath(req.routeOptions.url === nebDownloadRoute ? nebDownloadRoute : '/'), 303);
+          return null;
+        }
+        return { user: store.resolveOidcOwner(identity.issuer, identity.subject), displayName: identity.displayName };
+      }
+      const session = await readBrowserSession(publicUrl.origin, browserCookie!, req.headers.cookie);
       if (!session) throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
       return session;
     };
     app.get('/', async (req, reply) => {
       const session = await requireBrowserSession(req, reply);
-      reply.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
-      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(nebPackagePath)));
+      if (!session) return reply;
+      reply.header('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action '${oidc ? 'self' : 'none'}'`);
+      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(nebPackagePath), Boolean(oidc)));
     });
     if (nebPackagePath) {
       app.route({
         method: ['GET', 'HEAD'], url: nebDownloadRoute, exposeHeadRoute: false,
         handler: async (req, reply) => {
-          await requireBrowserSession(req, reply);
+          if (!await requireBrowserSession(req, reply)) return reply;
           const info = await stat(nebPackagePath);
           reply.headers({
             'content-type': 'application/gzip',

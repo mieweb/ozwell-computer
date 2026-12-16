@@ -153,3 +153,52 @@ describe('Orchestrator browser home', () => {
     await expect(buildDeviceServer({ ...options, publicUrl: 'http://localhost' })).rejects.toThrow(/HTTPS/);
   });
 });
+
+describe('native OIDC browser routes', () => {
+  const browserOidc = { issuer: 'https://id.example/oidc/', clientId: 'ozwell' };
+
+  it('redirects home and protected downloads to native sign-in without consulting the proxy', async () => {
+    const { app } = await server({ browserOidc, nebPackagePath: '/absent/neb.tgz' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const headers = { cookie, 'x-ozwell-user-id': 'other', authorization: 'Bearer test' };
+      for (const [url, location] of [['/', '/auth/login'], ['/downloads/neb.tgz', '/auth/login?returnTo=%2Fdownloads%2Fneb.tgz']]) {
+        for (const method of ['GET', 'HEAD'] as const) {
+          const reply = await app.inject({ method, url, headers });
+          expect(reply.statusCode).toBe(303);
+          expect(reply.headers.location).toBe(location);
+          expect(reply.headers['cache-control']).toContain('no-store');
+          expect(reply.headers['content-disposition']).toBeUndefined();
+        }
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  it('handles the callback and logout locally and keeps management and device routes independent', async () => {
+    const logs: string[] = [];
+    const { app } = await server({ browserOidc, logger: { stream: { write(line: string) { logs.push(line); } } } });
+    const callback = await app.inject({ url: '/auth/callback?code=sample-sensitive-code&state=sample-sensitive-state' });
+    expect(callback.statusCode).toBe(401);
+    expect(callback.headers['www-authenticate']).toBeUndefined();
+    expect(callback.headers['referrer-policy']).toBe('no-referrer');
+    expect(logs.join('')).not.toMatch(/sample-sensitive/);
+    const logout = await app.inject({ method: 'POST', url: '/auth/logout', headers: { origin: 'https://other.example' } });
+    expect(logout.statusCode).toBe(403);
+    for (const url of ['/auth/unknown', '/api/v1/devices', '/mcp']) {
+      const response = await app.inject({ url, headers: { cookie, 'x-ozwell-user-id': 'other' } });
+      expect(response.statusCode).toBe(401);
+      expect(response.headers['www-authenticate']).toBe('Bearer');
+    }
+    const list = await app.inject({ url: '/api/v1/devices', headers: { authorization: 'Bearer test', 'x-ozwell-user-id': 'owner' } });
+    expect(list.statusCode).toBe(200);
+    expect((await app.inject({ url: '/health' })).statusCode).toBe(204);
+    expect((await app.inject({ method: 'POST', url: '/device/v1/enroll', payload: {} })).statusCode).toBe(400);
+  });
+
+  it('rejects OIDC configuration without a fixed HTTPS public URL', async () => {
+    for (const publicUrl of [undefined, 'http://localhost']) {
+      await expect(server({ browserOidc, browserSessionCookie: undefined, publicUrl })).rejects.toThrow(/HTTPS/);
+    }
+  });
+});

@@ -1,5 +1,27 @@
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import type { BrowserOidcOptions } from './browser-oidc.ts';
+
+export function browserOidcConfig(env: NodeJS.ProcessEnv): BrowserOidcOptions | undefined {
+  const {
+    ORCHESTRATOR_OIDC_ISSUER: issuer,
+    ORCHESTRATOR_OIDC_CLIENT_ID: clientId,
+    ORCHESTRATOR_OIDC_CLIENT_SECRET: inlineSecret,
+    ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE: secretFile,
+    ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD: method,
+    ORCHESTRATOR_OIDC_ID_TOKEN_SIGNED_RESPONSE_ALG: idTokenSignedResponseAlg,
+  } = env;
+  if ([issuer, clientId, inlineSecret, secretFile, method, idTokenSignedResponseAlg].every(value => value === undefined)) return;
+  if (!issuer || !clientId) throw new Error('Browser OIDC requires ORCHESTRATOR_OIDC_ISSUER and ORCHESTRATOR_OIDC_CLIENT_ID.');
+  if (method !== undefined && method !== 'none' && method !== 'client_secret_basic' && method !== 'client_secret_post')
+    throw new Error('Unsupported ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD.');
+  if (inlineSecret !== undefined && secretFile !== undefined)
+    throw new Error('Set only one of ORCHESTRATOR_OIDC_CLIENT_SECRET and ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE.');
+  const clientSecret = secretFile !== undefined ? readFileSync(secretFile, 'utf8').replace(/\r?\n$/, '') : inlineSecret;
+  if (clientSecret === '') throw new Error('The OIDC client secret is empty.');
+  return { issuer, clientId, clientSecret, tokenEndpointAuthMethod: method, idTokenSignedResponseAlg };
+}
 
 /** Persistent pilot storage; SQL/network adapters are not silently inferred from a URL. */
 export function deviceDatabasePath(env: NodeJS.ProcessEnv, platform = process.platform, userHome?: string): string {

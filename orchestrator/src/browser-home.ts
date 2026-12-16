@@ -13,6 +13,7 @@ export function browserHome(
   devices: ReadonlyArray<{ name: string; online: boolean; revoked: boolean }>,
   publicOrigin: string,
   hasNebPackage: boolean,
+  showSignOut = false,
 ): string {
   const deviceRows = devices.map(device => {
     const status = device.revoked ? 'Revoked' : device.online ? 'Online' : 'Offline';
@@ -62,6 +63,7 @@ export function browserHome(
     <header>
       <h1>Ozwell Orchestrator</h1>
       <p>Signed in as <strong><bdi>${escapeHtml(session.displayName)}</bdi></strong></p>
+      ${showSignOut ? '<form method="post" enctype="text/plain" action="/auth/logout"><button type="submit">Sign out</button></form>' : ''}
     </header>
     <section aria-labelledby="devices">
       <h2 id="devices">Your devices</h2>

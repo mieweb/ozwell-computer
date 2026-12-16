@@ -66,14 +66,14 @@ sharing status, and a desktop lease enforced by each connector. Set
 `ORCHESTRATOR_DEVICE_MODE=true`; omit `PROVIDER_URI` to run without provisioning.
 Set both to expose registered-device and managed-computer tools together.
 
-The pilot uses an operator-managed bearer token plus trusted
+The device dashboard can authenticate people through OpenID Connect (OIDC).
+Management and MCP clients use an operator-managed bearer token plus trusted
 `X-Ozwell-User-Id` and `X-Ozwell-Agent-Name` headers. Anyone holding that token can
 assert those labels. They are not independently authenticated user or agent
 principals. Give the token only to a trusted operator or gateway, which must
-control the labels. This is a trusted pilot, not a general public multi-user
-login service.
+control the labels.
 
-Local passkey login, device-specific WebAuthn approval, OIDC, MCP OAuth,
+Local passkey login, device-specific WebAuthn approval, MCP OAuth,
 delegated grants, PostgreSQL/replica routing, host-wide arbitration and instrument
 adapters remain in the [plan](../orchestrator/plan.md). Their proposed routes and
 configuration are not enabled by the commands below.
@@ -214,9 +214,109 @@ use that origin. If devices were enrolled directly against
 `http://127.0.0.1:8090`, keep the old port explicitly or enroll them with fresh
 connector state at the new origin.
 
+### Browser sign-in with OpenID Connect
+
+In device mode, Orchestrator signs a person into the dashboard at `/` and the
+bundled Neb download at `/downloads/neb.tgz`. The identity provider authenticates
+the person and applies its access and MFA policies. Orchestrator verifies the
+result and lists devices for that owner. Management and MCP clients continue to
+use the operator credential. Neb uses its enrollment credential and device key.
+
+1. Register a web application with your OIDC provider. Enable the authorization
+   code flow with PKCE (S256), signed ID tokens, the `openid` scope and optionally
+   `profile`. Register one exact redirect URI, such as
+   `https://orchestrator.example.com/auth/callback`. Assign access to the people
+   who should be able to sign in.
+2. Copy the exact HTTPS `issuer` from the provider's OpenID configuration,
+   including any trailing slash. Orchestrator discovers the provider's endpoints
+   and public signing keys using that issuer. The server needs outbound HTTPS
+   access to discovery, token and signing-key endpoints.
+3. Set the public HTTPS origin, issuer and client credentials on the device
+   service. For the systemd installation, edit the root-only
+   `/etc/default/ozwell-computer-orchestrator`.
+
+```sh
+ORCHESTRATOR_PUBLIC_URL=https://orchestrator.example.com
+ORCHESTRATOR_OIDC_ISSUER=https://identity.example.com/application/o/ozwell/
+ORCHESTRATOR_OIDC_CLIENT_ID=ozwell
+ORCHESTRATOR_OIDC_CLIENT_SECRET=replace-with-the-registered-client-secret
+ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_basic
+```
+
+A confidential client defaults to `client_secret_basic`. Set
+`ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_post` if the client
+registration requires credentials in the token request body. To supply the
+secret from a file, use `ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE` in place of
+`ORCHESTRATOR_OIDC_CLIENT_SECRET` and give the service account read access to
+the file. For a registered public PKCE client, omit both secret settings and use
+`none` (the default without a secret). The default ID token signing algorithm
+is `RS256`. If the client registration uses another supported asymmetric
+algorithm, set `ORCHESTRATOR_OIDC_ID_TOKEN_SIGNED_RESPONSE_ALG` to its exact
+name, for example `ES256`.
+
+**Authentik.** In the admin interface, open **Applications → Applications → New
+Application** and choose an **OAuth2/OpenID Provider**. Select the per-provider
+issuer mode, a strict redirect URI, an asymmetric signing key and the default
+`openid` and `profile` scope mappings. Choose an authorization flow and bind the
+intended users or groups. With application slug `ozwell`, the issuer has the
+form shown above. [Authentik application setup](https://docs.goauthentik.io/add-secure-apps/applications/manage_apps)
+and [OAuth2 provider settings](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/).
+
+**Other providers.** Use the provider's registered client ID, client
+authentication method and published issuer with the same callback. For example,
+a Keycloak realm can publish `https://identity.example.com/realms/research`
+as its issuer. [Keycloak OIDC endpoints](https://www.keycloak.org/securing-apps/oidc-layers).
+
+Point the HTTPS reverse proxy at Orchestrator and forward the login and callback
+paths. Configure proxy access logs to omit the query string on `/auth/callback`,
+which carries a one-time authorization code. Native OIDC takes precedence when a legacy proxy cookie is also
+configured. With native login configured, the proxy can forward the request
+without a separate browser sign-in challenge.
+
+For the systemd install, run `sudo systemctl restart ozwell-computer-orchestrator`,
+then open `/` in a private window. A signed-out browser receives HTTP 303 to
+`/auth/login`, then another 303 to the provider. After sign-in, the browser
+returns through `/auth/callback` to the dashboard or the Neb download it
+originally requested. Orchestrator gives the browser an opaque, HTTP-only session
+cookie. The server keeps sessions in memory for up to eight hours or the ID
+token's expiry, whichever comes first. Run one device-mode Orchestrator instance.
+A restart ends browser sessions and pending sign-ins. **Sign out** ends the
+local session. The provider manages its own single sign-on session.
+
+#### Device ownership after sign-in
+
+Orchestrator uses the verified issuer and subject (`iss` and `sub`) to look
+up a persistent local owner ID. A new identity receives an owner ID on first
+use. Give the operator the owner ID shown on the dashboard when requesting
+enrollment. Display names and email addresses can change independently of
+device ownership.
+
+To keep devices previously enrolled under a proxy or operator-assigned owner,
+verify the exact existing owner ID and independently verify the subject issued
+for this OIDC client. A provider can issue different subjects to different
+clients for the same person. On the Orchestrator host, run the following as a
+local account with write access to the existing registry. On Linux and macOS
+the registry file must be private to its owner (mode `0600`).
+
+```bash
+ozwell-orchestrator device-admin link-oidc \
+  --database /var/lib/ozwell-orchestrator/orchestrator.sqlite \
+  --user '<existing owner ID>' \
+  --issuer 'https://identity.example.com/application/o/ozwell/' \
+  --subject '<verified subject for this client>'
+```
+
+Use the installed binary at
+`/opt/ozwell-orchestrator/current/node_modules/.bin/ozwell-orchestrator` for
+the systemd setup. Each owner can be linked to one OIDC identity. Link before
+first sign-in when possible. A later link requires that the automatically
+assigned owner has no devices or live enrollment credentials. After linking,
+refresh the dashboard to verify the existing inventory.
+
 ### Browser sign-in behind oauth2-proxy
 
-To show signed-in users their enrolled devices at `/`, enable authentication on
+For an installation using the legacy browser integration, leave the
+`ORCHESTRATOR_OIDC_*` settings unset, enable authentication on
 the proxy route and set these values in the device service environment. For a
 systemd installation, edit `/etc/default/ozwell-computer-orchestrator` and
 restart `ozwell-computer-orchestrator`.
@@ -523,6 +623,30 @@ to the HTTPS proxy origin in `.env`. For a same-host debug run, set
 `ORCHESTRATOR_PUBLISH_PORT=8090` to publish on an alternate loopback port.
 Compose uses the published port for its default local enrollment origin. The
 provider/observability Compose stack below is a different profile.
+
+For browser login, put the public HTTPS origin and the OIDC client settings in
+the environment or the Compose project's protected `.env` file.
+[Browser sign-in settings](#browser-sign-in-with-openid-connect)
+
+To supply the client secret as a file, set
+`ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc_client_secret` and
+mount the file at that path in the container. For example, save this override
+as `compose.oidc-secret.yml` beside `compose.device.yml`. Use a source file
+readable by the container's `node` user.
+
+```yaml
+services:
+  orchestrator:
+    secrets:
+      - oidc_client_secret
+secrets:
+  oidc_client_secret:
+    file: /etc/ozwell/oidc-client-secret
+```
+
+```bash
+docker compose -f compose.device.yml -f compose.oidc-secret.yml up -d --build
+```
 
 Mount the SQLite parent directory, not just the database file. Make it writable
 by the runtime account and retain journal/WAL files. Stop the process for a cold
