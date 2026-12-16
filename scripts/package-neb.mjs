@@ -9,15 +9,6 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const npm = process.env.npm_execpath;
 if (!npm || process.argv.length > 3) throw new Error('Usage: npm run pack:neb [-- <version>]');
 const source = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-const lock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
-const dbusDir = join(root, 'node_modules', 'dbus-next');
-const dbus = JSON.parse(await readFile(join(dbusDir, 'package.json'), 'utf8'));
-// npx installs Neb as a dependency and ignores its project-level npm overrides.
-// Bundle only the D-Bus JS package, and resolve its dependencies on the device.
-dbus.dependencies.xml2js = lock.packages['node_modules/xml2js'].version;
-// Neb routes Linux filesystem and abstract D-Bus sockets through node:net.
-// Drop the unused native transport from both the bundled and outer manifests.
-delete dbus.optionalDependencies.usocket;
 const manifest = {
   name: 'ozwell',
   version: process.argv[2] ?? source.version,
@@ -27,9 +18,8 @@ const manifest = {
   bin: { ozwell: source.bin.neb, neb: source.bin.neb },
   files: ['dist', 'docs'],
   engines: source.engines,
-  dependencies: { ...dbus.dependencies, ...source.dependencies, 'dbus-next': dbus.version },
-  optionalDependencies: { ...dbus.optionalDependencies, ...source.optionalDependencies },
-  bundleDependencies: ['dbus-next'],
+  dependencies: source.dependencies,
+  optionalDependencies: source.optionalDependencies,
   repository: { type: 'git', url: 'git+https://github.com/mieweb/ozwell-computer.git' },
 };
 const downloads = join(root, 'orchestrator', 'downloads');
@@ -37,13 +27,6 @@ await mkdir(downloads, { recursive: true });
 const stage = await mkdtemp(join(downloads, '.pack-'));
 try {
   await cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true });
-  const bundledDbus = join(stage, 'node_modules', 'dbus-next');
-  await mkdir(bundledDbus, { recursive: true });
-  for (const file of ['index.js', 'LICENSE', 'README.md']) {
-    await copyFile(join(dbusDir, file), join(bundledDbus, file));
-  }
-  await cp(join(dbusDir, 'lib'), join(bundledDbus, 'lib'), { recursive: true });
-  await writeFile(join(bundledDbus, 'package.json'), JSON.stringify(dbus, null, 2) + '\n');
   await mkdir(join(stage, 'docs'));
   for (const guide of ['neb.md', 'orchestrator.md']) {
     await copyFile(join(root, 'docs', guide), join(stage, 'docs', guide));

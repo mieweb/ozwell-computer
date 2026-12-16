@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { resolveKeysym, charToKeysym, keysymToChar, normalizeModifier, XK } from '../../src/x11/keymap.js';
 import { ScreenshotRegistry, resolvePoint, fitSize } from '../../src/coords.js';
 import { loadConfig, parseArgs, sessionEnv } from '../../src/config.js';
@@ -182,12 +182,18 @@ describe('presence', () => {
   });
 });
 
-import { netBusAddress, mapRole } from '../../src/a11y/atspi.js';
+import { A11y, mapRole } from '../../src/a11y/atspi.js';
 describe('a11y helpers', () => {
-  it('rewrites D-Bus unix addresses for node net', () => {
-    expect(netBusAddress('unix:abstract=/tmp/dbus-X,guid=abc')).toBe('unix:socket=\0/tmp/dbus-X,guid=abc');
-    expect(netBusAddress('unix:path=/run/user/1/bus')).toBe('unix:socket=/run/user/1/bus');
-    expect(netBusAddress('tcp:host=a,port=1')).toBe('tcp:host=a,port=1');
+  it('reports accessibility unavailable for a stale D-Bus session address', async () => {
+    vi.stubEnv('AT_SPI_BUS_ADDRESS', undefined);
+    vi.stubEnv('DBUS_SESSION_BUS_ADDRESS', 'unix:path=/nonexistent/ozwell-test/dbus');
+    const a11y = new A11y('auto', pino({ enabled: false }));
+    try {
+      expect(await a11y.capability()).toMatchObject({ available: false });
+    } finally {
+      vi.unstubAllEnvs();
+      await a11y.close();
+    }
   });
   it('maps roles', () => {
     expect(mapRole('push button')).toBe('button');

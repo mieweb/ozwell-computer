@@ -1,11 +1,9 @@
-import dbus from 'dbus-next';
+import { Message, sessionBus, Variant, type MessageBus } from '@jellybrick/dbus-next';
 import type { Logger } from 'pino';
 import { ApiError, unsupported } from '../errors.js';
 import type { Desktop } from '../desktop.js';
 import { getProperty, parseWindowId } from '../x11/windows.js';
 import { withSpan } from '../tracing.js';
-
-const { Message } = dbus as any;
 
 type Ref = [string, string]; // [bus name, object path]
 
@@ -33,27 +31,6 @@ const ROLE_MAP: Record<string, string> = {
   'split pane': 'split_group', 'canvas': 'canvas', 'terminal': 'terminal', 'desktop frame': 'desktop',
 };
 export const mapRole = (r: string, states: string[] = []) => r === 'text' && states.includes('editable') ? 'text_field' : ROLE_MAP[r] ?? r.replace(/\s+/g, '_');
-
-/**
- * dbus-next opens `unix:path=`/`unix:abstract=` through the `usocket` native module,
- * which is broken on Node >= 23. Node's `net` handles both (abstract names via a
- * leading NUL), so rewrite them to `unix:socket=` which dbus-next passes to `net`.
- */
-export function netBusAddress(address: string): string {
-  return address
-    .split(';')
-    .map((a) => {
-      const m = /^unix:(.*)$/.exec(a);
-      if (!m) return a;
-      const params = m[1].split(',');
-      const kept = params.filter((p) => !/^(path|abstract)=/.test(p));
-      const path = params.find((p) => p.startsWith('path='))?.slice(5);
-      const abs = params.find((p) => p.startsWith('abstract='))?.slice(9);
-      if (path === undefined && abs === undefined) return a;
-      return `unix:socket=${path ?? '\0' + abs}${kept.length ? ',' + kept.join(',') : ''}`;
-    })
-    .join(';');
-}
 
 export interface A11yNode {
   element_id: string;
@@ -87,8 +64,8 @@ export interface FindOptions {
 }
 
 export class A11y {
-  private bus: any | null = null;
-  private connecting: Promise<any> | null = null;
+  private bus: MessageBus | null = null;
+  private connecting: Promise<MessageBus> | null = null;
   private snapshots: Snapshot[] = [];
   private snapSeq = 0;
   private lastError: string | null = null;
@@ -107,23 +84,31 @@ export class A11y {
     }
     if (process.env.DBUS_SESSION_BUS_ADDRESS) {
       try {
-        const sb = dbus.sessionBus({ busAddress: netBusAddress(process.env.DBUS_SESSION_BUS_ADDRESS) } as any);
-        const reply = await sb.call(new Message({ destination: 'org.a11y.Bus', path: '/org/a11y/bus', interface: 'org.a11y.Bus', member: 'GetAddress' }));
-        sb.disconnect();
-        return reply?.body?.[0] ?? null;
+        const sb = sessionBus({ busAddress: process.env.DBUS_SESSION_BUS_ADDRESS });
+        try {
+          // Connection failures are emitted as events, independently of the method reply.
+          const failed = new Promise<never>((_, reject) => sb.on('error', reject));
+          const reply = await Promise.race([failed, sb.call(new Message({
+            destination: 'org.a11y.Bus', path: '/org/a11y/bus', interface: 'org.a11y.Bus', member: 'GetAddress',
+          }))]);
+          const address = reply?.body[0];
+          return typeof address === 'string' ? address : null;
+        } finally {
+          sb.disconnect();
+        }
       } catch { /* none */ }
     }
     return null;
   }
 
-  private async connect(): Promise<any> {
+  private async connect(): Promise<MessageBus> {
     if (this.mode === 'off') throw unsupported('a11y', 'accessibility is disabled (OZWELL_COMPUTER_A11Y=off)');
     if (this.bus) return this.bus;
     if (!this.connecting) {
       this.connecting = (async () => {
         const addr = await this.busAddress();
         if (!addr) throw unsupported('a11y', 'no AT-SPI bus found (AT_SPI_BUS root property or org.a11y.Bus); start at-spi2-core in the desktop session');
-        const bus = dbus.sessionBus({ busAddress: netBusAddress(addr) } as any);
+        const bus = sessionBus({ busAddress: addr });
         bus.on('error', (e: Error) => { this.log.debug({ err: e.message }, 'a11y bus error'); this.bus = null; });
         await this.call(bus, 'org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root', 'org.a11y.atspi.Accessible', 'GetRoleName');
         this.bus = bus;
@@ -154,7 +139,7 @@ export class A11y {
   private waiting: Array<() => void> = [];
   private static readonly MAX_INFLIGHT = 24;
 
-  private async call(bus: any, dest: string, path: string, iface: string, member: string, signature?: string, body?: unknown[]): Promise<any[]> {
+  private async call(bus: MessageBus, dest: string, path: string, iface: string, member: string, signature?: string, body?: unknown[]): Promise<any[]> {
     if (this.inflight >= A11y.MAX_INFLIGHT) await new Promise<void>((r) => this.waiting.push(r));
     this.inflight++;
     try {
@@ -162,16 +147,16 @@ export class A11y {
       let timer: NodeJS.Timeout | undefined;
       const reply = await Promise.race([
         bus.call(msg),
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout calling ${iface}.${member}`)), 5000); }),
+        new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout calling ${iface}.${member}`)), 5000); }),
       ]).finally(() => clearTimeout(timer));
-      return (reply as any)?.body ?? [];
+      return reply?.body ?? [];
     } finally {
       this.inflight--;
       this.waiting.shift()?.();
     }
   }
 
-  private async props(bus: any, ref: Ref, iface: string): Promise<Record<string, any>> {
+  private async props(bus: MessageBus, ref: Ref, iface: string): Promise<Record<string, any>> {
     const [all] = await this.call(bus, ref[0], ref[1], 'org.freedesktop.DBus.Properties', 'GetAll', 's', [iface]);
     const out: Record<string, any> = {};
     for (const [k, v] of Object.entries(all ?? {})) out[k] = (v as any)?.value ?? v;
@@ -179,7 +164,7 @@ export class A11y {
   }
 
   /** Cheap per-node facts used for filtering: role, name, child count, states (2 calls). */
-  private async light(bus: any, ref: Ref) {
+  private async light(bus: MessageBus, ref: Ref) {
     const A = 'org.a11y.atspi.Accessible';
     const [props, [roleName], [stateBits]] = await Promise.all([
       this.props(bus, ref, A),
@@ -197,7 +182,7 @@ export class A11y {
   }
 
   /** Bounds, actions and value, fetched only for nodes that are returned. */
-  private async details(bus: any, ref: Ref, l: Awaited<ReturnType<A11y['light']>>) {
+  private async details(bus: MessageBus, ref: Ref, l: Awaited<ReturnType<A11y['light']>>) {
     const [ifaces] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.Accessible', 'GetInterfaces').catch(() => [[]]);
     const ifs = new Set<string>(ifaces ?? []);
     const [bounds, actions, value] = await Promise.all([
@@ -237,18 +222,18 @@ export class A11y {
     return { bounds, actions, value, ifs };
   }
 
-  private async describe(bus: any, ref: Ref) {
+  private async describe(bus: MessageBus, ref: Ref) {
     const l = await this.light(bus, ref);
     return { ...l, ...(await this.details(bus, ref, l)) };
   }
 
 
-  private async children(bus: any, ref: Ref): Promise<Ref[]> {
+  private async children(bus: MessageBus, ref: Ref): Promise<Ref[]> {
     const [kids] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.Accessible', 'GetChildren');
     return (kids ?? []).map((k: any) => [k[0], k[1]] as Ref).filter((r: Ref) => r[1] !== '/org/a11y/atspi/null');
   }
 
-  private async appPid(bus: any, name: string): Promise<number | null> {
+  private async appPid(bus: MessageBus, name: string): Promise<number | null> {
     try {
       const [pid] = await this.call(bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'GetConnectionUnixProcessID', 's', [name]);
       return Number(pid);
@@ -257,7 +242,7 @@ export class A11y {
 
   /** Top-level roots to walk: all apps, or the frames that belong to one X window. */
   /** Roots to walk, each with the application name its nodes belong to ('' = use the root's own name). */
-  private async roots(bus: any, window?: string): Promise<Array<{ ref: Ref; app: string }>> {
+  private async roots(bus: MessageBus, window?: string): Promise<Array<{ ref: Ref; app: string }>> {
     const apps = await this.children(bus, ['org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root']);
     if (!window) return apps.map((ref) => ({ ref, app: '' }));
     if (!this.desktop) throw unsupported('a11y', 'window filter requires an X connection');
@@ -388,7 +373,7 @@ export class A11y {
         if (d.ifs.has('org.a11y.atspi.Value')) {
           const n = Number(value);
           if (!Number.isFinite(n)) throw new ApiError('invalid_request', 'value must be numeric for this element');
-          await this.call(bus, ref[0], ref[1], 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ['org.a11y.atspi.Value', 'CurrentValue', new (dbus as any).Variant('d', n)]);
+          await this.call(bus, ref[0], ref[1], 'org.freedesktop.DBus.Properties', 'Set', 'ssv', ['org.a11y.atspi.Value', 'CurrentValue', new Variant('d', n)]);
           return { ok: true };
         }
         throw unsupported('a11y', 'element does not support set_value');
