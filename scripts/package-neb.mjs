@@ -15,6 +15,9 @@ const dbus = JSON.parse(await readFile(join(dbusDir, 'package.json'), 'utf8'));
 // npx installs Neb as a dependency and ignores its project-level npm overrides.
 // Bundle only the D-Bus JS package, and resolve its dependencies on the device.
 dbus.dependencies.xml2js = lock.packages['node_modules/xml2js'].version;
+// Neb routes Linux filesystem and abstract D-Bus sockets through node:net.
+// Drop the unused native transport from both the bundled and outer manifests.
+delete dbus.optionalDependencies.usocket;
 const manifest = {
   name: 'ozwell',
   version: process.argv[2] ?? source.version,

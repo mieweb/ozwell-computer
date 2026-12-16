@@ -76,7 +76,10 @@ jobs:
           cd neb-client
           cp "$GITHUB_WORKSPACE/orchestrator/downloads/neb.tgz" .
           export npm_config_cache="$PWD/npm-cache"
-          npx --yes ./neb.tgz --help | grep -F 'Usage: neb '
+          set -o pipefail
+          npx --yes ./neb.tgz --help 2>&1 | tee install.log
+          grep -F 'Usage: neb ' install.log
+          if grep -iF 'npm warn deprecated' install.log; then exit 1; fi
           npx --yes --package=./neb.tgz ozwell --help | grep -F 'Usage: neb '
           npx --yes ./neb.tgz configure --share none --sharing-file "$PWD/sharing.json"
           test -s sharing.json
