@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeNebNotices } from './neb-notices.mjs';
 
 // npm run pack:neb [-- <version>] builds dist first and atomically replaces the download.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -15,12 +16,12 @@ const dbus = JSON.parse(await readFile(join(dbusDir, 'package.json'), 'utf8'));
 // Bundle only the D-Bus JS package, and resolve its dependencies on the device.
 dbus.dependencies.xml2js = lock.packages['node_modules/xml2js'].version;
 const manifest = {
-  name: '@mieweb/neb',
+  name: 'ozwell',
   version: process.argv[2] ?? source.version,
-  description: 'Nebuchadnezzar actual-device daemon for Ozwell Orchestrator',
+  description: 'Run Nebuchadnezzar on your device and choose which desktop, shell, and files to share with Ozwell Orchestrator',
   license: source.license,
   type: source.type,
-  bin: { neb: source.bin.neb },
+  bin: { ozwell: source.bin.neb, neb: source.bin.neb },
   files: ['dist', 'docs'],
   engines: source.engines,
   dependencies: { ...dbus.dependencies, ...source.dependencies, 'dbus-next': dbus.version },
@@ -44,13 +45,17 @@ try {
   for (const guide of ['neb.md', 'orchestrator.md']) {
     await copyFile(join(root, 'docs', guide), join(stage, 'docs', guide));
   }
+  await writeNebNotices(root, stage);
   await writeFile(join(stage, 'README.md'), [
-    '# Nebuchadnezzar',
+    '# Ozwell',
     '',
-    'Use Node.js 24 or newer. From the directory containing the downloaded package,',
-    'run `npx ./neb.tgz configure` to choose which assets to share.',
+    'Run `npx ozwell` on your Mac, Windows PC, or Linux computer with Node.js 24 or newer.',
+    'On first interactive launch, Nebuchadnezzar asks which desktop, shell, and files to share.',
+    'Run `npx ozwell configure` to change those settings or `npx ozwell --help` for all options.',
     '',
-    '[Platform setup and permissions](docs/neb.md) · [Device enrollment](docs/orchestrator.md#enroll-and-connect-a-device)',
+    'To connect a device to your Orchestrator, follow the enrollment instructions on its signed-in page.',
+    'The package includes the platform and enrollment guides in `docs/`.',
+    'Bundled third-party components carry the licenses listed in `docs/third-party-notices.txt`.',
     '',
   ].join('\n'));
   await writeFile(join(stage, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');

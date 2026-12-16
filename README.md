@@ -369,9 +369,9 @@ Its separate commands are `neb` / `nebuchadnezzar` (`node dist/neb/cli.js` from 
 checkout), with port 2069 and `NEB_*` settings. First setup offers desktop, shells
 and files as checked options; saved selections are preserved across restarts.
 
-On a device with Node.js 24+, select **Download Neb** on the signed-in
-Orchestrator page. In the download folder, run `npx ./neb.tgz configure` to
-choose what to share, or use the page’s command to enroll the device.
+On a device with Node.js 24 or newer, run `npx ozwell` to start Neb or
+`npx ozwell configure` to review sharing. To enroll the device, follow the
+instructions on your signed-in Orchestrator page.
 
 The [Neb guide](docs/neb.md) covers the sharing checklist, installation on each
 platform, OS permissions, per-user sessions, configuration, EMP and verification.

@@ -5,7 +5,7 @@ desktop, shell and file APIs over authenticated HTTP and MCP. It runs as the OS
 account that owns those resources, on port **2069** by default. Docker and OrbStack
 are unnecessary for Neb.
 
-The prebuilt `@mieweb/neb` tarball runs the actual-device agent. The shared
+The `ozwell` npm package runs the actual-device agent. The shared
 `@mieweb/ozwell-computer` package from a checkout includes both entry points.
 
 | Command | Entry point | Purpose | Default port |
@@ -21,22 +21,21 @@ the [orchestrator guide](orchestrator.md).
 
 ## Run with npx
 
-Sign in to your Orchestrator on the device you want to share and choose
-**Download Neb**. Open a terminal in the folder containing `neb.tgz`. With
-Node.js 24 or newer, this command opens the local sharing checklist:
+On a device with Node.js 24 or newer, start Neb from a terminal with:
 
 ```sh
-npx ./neb.tgz configure
+npx ozwell
 ```
 
-Run `npx ./neb.tgz` to start Neb locally, or use the enrollment command on your
-Orchestrator page to connect the device. The same command works in PowerShell.
-On first launch, npm downloads runtime dependencies into its cache. Desktop
-sharing also needs the OS-specific prerequisites linked above.
+The first interactive launch opens the sharing checklist. Run `npx ozwell configure`
+to change your selection later. These commands also work in PowerShell. On first
+launch npm downloads the package and dependencies. Desktop sharing requires the
+OS-specific setup linked above.
 
-The public npm name `neb` belongs to another project. The leading `./` selects
-the downloaded Neb package explicitly. For commands below, you can substitute
-`npx ./neb.tgz` wherever you see the `neb` executable.
+To connect the device, use the enrollment instructions on your signed-in
+Orchestrator page. If the operator provides a specific build through **Download Neb**,
+run `npx ./neb.tgz` from the download folder. In the commands below, `npx ozwell`
+and `npx ./neb.tgz` both accept the options shown for `neb`.
 
 ## Setup and owner policy
 

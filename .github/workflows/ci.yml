@@ -77,6 +77,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/orchestrator/downloads/neb.tgz" .
           export npm_config_cache="$PWD/npm-cache"
           npx --yes ./neb.tgz --help | grep -F 'Usage: neb '
+          npx --yes --package=./neb.tgz ozwell --help | grep -F 'Usage: neb '
           npx --yes ./neb.tgz configure --share none --sharing-file "$PWD/sharing.json"
           test -s sharing.json
           node - "$npm_config_cache"/_npx/*/node_modules/.bin/neb <<'NODE'
