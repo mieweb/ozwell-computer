@@ -1,0 +1,70 @@
+name: Deploy
+
+# Deploys main (not a release) to the orchestrator on os.mieweb.org: the self-hosted
+# runner on that host asks orchestrator/deploy/deploy.sh (through sudo, as the stack's
+# owner) to roll out this commit and update the computers. Host setup and how it works:
+# orchestrator/README.md, "Continuous deployment".
+on:
+  push:
+    branches: [main]
+    # Docs-only merges don't redeploy (an update restarts every computer); the files the
+    # stack reads under orchestrator/deploy/ (e.g. the RCA guide) still do.
+    paths:
+      - '**'
+      - '!**.md'
+      - 'orchestrator/deploy/**'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit of main to deploy (default the head of main; an older one rolls the orchestrator back, computers still update to the head)
+        required: false
+        default: ''
+      force_update:
+        description: Update computers even when someone is connected (drops their viewers and MCP sessions)
+        type: boolean
+        default: false
+
+# One deploy at a time, never cancelled midway (a newer one waits, superseding older waiting ones).
+concurrency:
+  group: deploy-os.mieweb.org
+  cancel-in-progress: false
+
+# The job needs no token: it only runs the deploy script, which fetches the public repo itself.
+permissions: {}
+
+env:
+  PUBLIC_URL: https://computer-mcp.os.mieweb.org
+
+jobs:
+  deploy:
+    # Only this label: the runner is registered with --no-default-labels, so jobs asking
+    # for [self-hosted, Linux, X64] (CI's image job) never land on it.
+    runs-on: [ozwell-deploy-os-mieweb]
+    environment:
+      name: os.mieweb.org
+      url: ${{ env.PUBLIC_URL }}
+    # Draining the old orchestrator (up to 11 min) + smoke test + computer updates (15 min each, 4 at a time).
+    timeout-minutes: 60
+    steps:
+      - name: Deploy ${{ inputs.commit || github.sha }}
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+          FORCE: ${{ (inputs.force_update || vars.FORCE_COMPUTER_UPDATES == 'true') && '1' || '' }}
+          OPERATOR: github:${{ github.actor }}
+        run: |
+          set +e
+          sudo -n -u ozwell-orchestrator /srv/ozwell-computer/orchestrator/deploy/deploy.sh \
+            ${FORCE:+--force-update} --operator "$OPERATOR" "$COMMIT"
+          code=$?
+          if [ "$code" = 3 ]; then
+            echo "::warning title=Some computers were not updated::Someone was connected, or updates are off on them (see the log). Run Deploy with force_update to update them anyway."
+            code=0
+          fi
+          [ "$code" != 0 ] || echo "Deployed \`$COMMIT\` to $PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      - name: Public health check
+        # 204 once the orchestrator answers through the public reverse proxy.
+        run: |
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 3 -o /dev/null \
+            -w "GET $PUBLIC_URL/health: %{http_code}\n" "$PUBLIC_URL/health"

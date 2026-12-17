@@ -369,6 +369,90 @@ docker:// provider: also set `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) an
 `-f compose.yml -f compose.docker.yml` to the `docker compose` and `deploy/smoke.sh`
 commands.
 
+#### Continuous deployment (os.mieweb.org)
+
+Every push to `main` (except docs-only changes) is deployed to the orchestrator at
+`https://computer-mcp.os.mieweb.org` by [`deploy.yml`](../.github/workflows/deploy.yml),
+in the GitHub environment `os.mieweb.org`. It deploys `main`, not the latest release; the
+computers (`:main` images, git update channel) update to the head of `main`.
+
+On the host (`desktop-dev.os.mieweb.org`):
+
+| | |
+|---|---|
+| `/srv/ozwell-computer` | the checkout the stack runs from, at the deployed commit (detached); `orchestrator/.env` (mode 600) holds every secret |
+| `ozwell-orchestrator` | owns the checkout; in the `docker` group; no login, no sudo |
+| `github-runner` | runs the self-hosted runner (label `ozwell-deploy-os-mieweb` only); not in the `docker` group, can't read `.env` |
+| `/etc/sudoers.d/ozwell-deploy` | lets `github-runner` run only `deploy/deploy.sh`, as `ozwell-orchestrator` |
+
+The job runs one command: `sudo -n -u ozwell-orchestrator
+/srv/ozwell-computer/orchestrator/deploy/deploy.sh <commit>`. The script fetches `main`
+from GitHub itself and refuses any commit that isn't on it, so the runner (and any job
+that reaches it) can only deploy what is already on `main`. It then:
+
+1. checks out the commit and re-runs its new copy of itself (changes to it apply at once);
+2. `docker rollout orchestrator`, then `docker compose up -d`;
+3. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
+   `vmagent/`, grafana-mcp for the RCA guide;
+4. runs `deploy/smoke.sh`;
+5. `bin/admin update --all`, with operator `github:<actor>` in the audit lines.
+
+Computers with someone connected are not updated (the job ends with a warning), unless
+the run asked for it: **Actions → Deploy → Run workflow** with `force_update`, or always
+with the environment variable `FORCE_COMPUTER_UPDATES=true`. Stopped computers are
+skipped, as with `bin/admin`. **Run workflow** also takes an older commit of `main` to roll
+the orchestrator back. Extra compose files (the docker:// provider) go in `.env` as
+`COMPOSE_FILE=compose.yml:compose.docker.yml`, which the script's commands all read.
+
+By hand on the host, as an admin: `sudo -u ozwell-orchestrator
+/srv/ozwell-computer/orchestrator/deploy/deploy.sh <commit>` deploys, and `cd
+/srv/ozwell-computer/orchestrator && sudo -u ozwell-orchestrator docker compose exec -e
+OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list` runs the admin CLI. Don't edit
+the checkout: a deploy refuses to overwrite local changes.
+
+Setting it up (once; any Debian/Ubuntu host with Docker):
+
+1. GitHub: create the environment `os.mieweb.org` (Settings → Environments), with
+   deployment branches limited to `main`. It needs no secrets. Since the repository is
+   public, keep fork pull request workflows requiring approval (Settings → Actions →
+   General), so a fork can't send its own workflow to the runner.
+2. The stack's owner and checkout, and docker rollout for every user:
+   ```bash
+   sudo useradd --system --create-home --home-dir /var/lib/ozwell-orchestrator \
+     --shell /usr/sbin/nologin --groups docker ozwell-orchestrator
+   sudo install -d -o ozwell-orchestrator -g ozwell-orchestrator /srv/ozwell-computer
+   sudo -u ozwell-orchestrator git -C /srv clone https://github.com/mieweb/ozwell-computer
+   sudo install -m 600 -o ozwell-orchestrator -g ozwell-orchestrator <your .env> /srv/ozwell-computer/orchestrator/.env
+   sudo install -d /usr/local/lib/docker/cli-plugins
+   sudo curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-rollout \
+     https://github.com/wowu/docker-rollout/releases/download/v0.14/docker-rollout
+   sudo chmod 755 /usr/local/lib/docker/cli-plugins/docker-rollout
+   ```
+3. The runner's user and its one sudo rule:
+   ```bash
+   sudo useradd --system --create-home --home-dir /var/lib/github-runner \
+     --shell /usr/sbin/nologin github-runner
+   echo 'github-runner ALL=(ozwell-orchestrator) NOPASSWD: /srv/ozwell-computer/orchestrator/deploy/deploy.sh' \
+     | sudo tee /etc/sudoers.d/ozwell-deploy
+   sudo chmod 440 /etc/sudoers.d/ozwell-deploy && sudo visudo -cf /etc/sudoers.d/ozwell-deploy
+   ```
+4. The runner: take the version and registration token from Settings → Actions → Runners →
+   New self-hosted runner (Linux, x64), then:
+   ```bash
+   v=2.339.1   # the page's version
+   sudo -u github-runner sh -c "cd /var/lib/github-runner && curl -fsSL https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-x64-$v.tar.gz | tar xz"
+   sudo /var/lib/github-runner/bin/installdependencies.sh
+   sudo -u github-runner sh -c 'cd /var/lib/github-runner && ./config.sh --unattended --url https://github.com/mieweb/ozwell-computer \
+     --token <token> --name os-mieweb-deploy --labels ozwell-deploy-os-mieweb --no-default-labels'
+   sudo sh -c 'cd /var/lib/github-runner && ./svc.sh install github-runner && ./svc.sh start'
+   ```
+   `--no-default-labels` keeps the runner to jobs that ask for `ozwell-deploy-os-mieweb`
+   (CI's image job asks for `self-hosted`).
+5. Deploy: **Actions → Deploy → Run workflow** (or wait for the next push). Moving an
+   existing stack to `/srv` this way keeps its data (same Compose project,
+   `ozwell-orchestrator`), but recreates the services whose bind mounts moved: the proxy is
+   down for a few seconds. Then remove the old checkout.
+
 ## Admin CLI
 
 `bin/admin` manages computers for every user with the orchestrator's own configuration
