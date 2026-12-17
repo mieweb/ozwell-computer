@@ -17,10 +17,11 @@ docker rollout orchestrator >/dev/null 2>&1 || {
 }
 docker compose up -d          # every other service
 
-# Changed files these services only read when they start (README.md, "Alerts" and
-# "LLM access"). vmagent's config is a single-file mount, which keeps the old file.
+# Changed files these services only read when they start: all of Grafana's provisioning
+# (README.md, "Alerts"), vmagent's config (a single-file mount keeps the old file), and
+# the RCA guide (README.md, "LLM access").
 changed() { ! git diff --quiet "$from" HEAD -- "$@"; }
-if changed deploy/grafana/provisioning/alerting; then docker compose restart grafana; fi
+if changed deploy/grafana/provisioning; then docker compose restart grafana; fi
 if changed deploy/vmagent; then docker compose restart vmagent; fi
 if changed deploy/grafana-mcp/rca-guide.md; then docker compose up -d --force-recreate grafana-mcp; fi
 

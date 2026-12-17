@@ -393,7 +393,7 @@ brings them:
 1. `docker compose build orchestrator`, then `docker rollout orchestrator` with its output
    hidden (when the new orchestrator isn't healthy, it prints that container's logs, with
    users and tool arguments), then `docker compose up -d`;
-2. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
+2. restarts what doesn't see changed files by itself: Grafana for `provisioning/`, vmagent for
    `vmagent/`, grafana-mcp for the RCA guide, compared with the last deploy that got this
    far (`refs/deployed`), so a retry after a failure still restarts them;
 3. `bin/admin update --all` (operator `deploy`). Its output names owners and the people
