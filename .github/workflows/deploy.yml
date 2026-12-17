@@ -37,9 +37,8 @@ env:
 
 jobs:
   deploy:
-    # Only this label: the runner is registered with --no-default-labels, so jobs asking
-    # for [self-hosted, Linux, X64] (CI's image job) never land on it.
-    runs-on: [ozwell-deploy-os-mieweb]
+    # The runner on the os.mieweb.org host (CI's image job asks for computer-builder).
+    runs-on: [self-hosted, ozwell-deploy-os-mieweb]
     environment:
       name: os.mieweb.org
       url: ${{ env.PUBLIC_URL }}

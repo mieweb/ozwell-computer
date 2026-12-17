@@ -443,11 +443,11 @@ Setting it up (once; any Debian/Ubuntu host with Docker):
    sudo -u github-runner sh -c "cd /var/lib/github-runner && curl -fsSL https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-x64-$v.tar.gz | tar xz"
    sudo /var/lib/github-runner/bin/installdependencies.sh
    sudo -u github-runner sh -c 'cd /var/lib/github-runner && ./config.sh --unattended --url https://github.com/mieweb/ozwell-computer \
-     --token <token> --name os-mieweb-deploy --labels ozwell-deploy-os-mieweb --no-default-labels'
+     --token <token> --name os-mieweb-deploy --labels ozwell-deploy-os-mieweb'
    sudo sh -c 'cd /var/lib/github-runner && ./svc.sh install github-runner && ./svc.sh start'
    ```
-   `--no-default-labels` keeps the runner to jobs that ask for `ozwell-deploy-os-mieweb`
-   (CI's image job asks for `self-hosted`).
+   CI's image job, which needs Docker, asks for the `computer-builder` label, so it never
+   lands on this runner.
 5. Deploy: **Actions → Deploy → Run workflow** (or wait for the next push). Moving an
    existing stack to `/srv` this way keeps its data (same Compose project,
    `ozwell-orchestrator`), but recreates the services whose bind mounts moved: the proxy is
