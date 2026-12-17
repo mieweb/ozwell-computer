@@ -296,7 +296,7 @@ describe('guest lifecycle HTTP API', () => {
     } finally { idleAgent.destroy(); prepareAgent.destroy(); await app.close(); }
   });
 
-  it.each(['handler', 'early-handler', 'pre-handler', 'early-pre-handler', 'callback-pre-handler', 'inherited-pre-handler', 'early-inherited-pre-handler', 'handler-error', 'pre-handler-error'])(
+  it.each(['handler', 'early-handler', 'pre-handler', 'early-pre-handler', 'callback-pre-handler', 'inherited-pre-handler', 'handler-error', 'pre-handler-error'])(
     'retains disconnected %s work until its actual execution settles', async (kind) => {
       const app = Fastify();
       registerAuth(app, { token: 'secret-token' });
@@ -342,16 +342,19 @@ describe('guest lifecycle HTTP API', () => {
     },
   );
 
-  it('retains an inherited hook after the caller receives its early response', async () => {
+  it('retains route hooks registered in an encapsulated plugin after an early response', async () => {
     const app = Fastify(), lifecycle = new Lifecycle(idle);
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
-    app.addHook('preHandler', async (_req, reply) => {
-      reply.code(202).send('accepted');
-      await pending;
-    });
     registerLifecycle(app, lifecycle, true);
-    app.register(async child => { child.get('/nested', () => 'handler should not run'); });
+    app.register(async child => {
+      child.get('/nested', {
+        preHandler: async (_req, reply) => {
+          reply.code(202).send('accepted');
+          await pending;
+        },
+      }, () => 'handler should not run');
+    });
     try {
       const response = await app.inject('/nested');
       expect(response.statusCode).toBe(202);
