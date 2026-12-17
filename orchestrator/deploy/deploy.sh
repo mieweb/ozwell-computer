@@ -16,6 +16,14 @@ exec 9>.git/deploy.lock; flock 9  # one deploy at a time, including ones run by 
 git fetch --quiet origin main
 git merge-base --is-ancestor "$sha" FETCH_HEAD || { echo "$sha is not on main" >&2; exit 1; }
 git diff --quiet HEAD || { echo "$PWD has local changes; not deploying over them" >&2; exit 1; }
-from=$(git rev-parse HEAD)
+# Older commits of main have no deploy scripts: checking one out would fail this deploy
+# and leave no deploy.sh for sudo to run next time.
+for f in deploy.sh rollout.sh; do
+  git cat-file -e "$sha:orchestrator/deploy/$f" 2>/dev/null || { echo "$sha has no orchestrator/deploy/$f" >&2; exit 1; }
+done
+# The last commit whose rollout finished (rollout.sh records it; before the first one, the
+# clone's), not HEAD: after a failed rollout, HEAD has changes that were never applied.
+git rev-parse --quiet --verify refs/deployed >/dev/null || git update-ref refs/deployed HEAD
+from=$(git rev-parse refs/deployed)
 # One line: bash has read it all before the checkout replaces this file.
 git checkout --quiet "$sha"; exec orchestrator/deploy/rollout.sh "$from" "${force[@]}"

@@ -55,7 +55,7 @@ jobs:
           code=0
           sudo -n /srv/ozwell-computer/orchestrator/deploy/deploy.sh ${FORCE:+--force} "$COMMIT" || code=$?
           if [ "$code" = 3 ]; then
-            echo "::warning title=Some computers were not updated::Someone was connected to them (see the log). Run Deploy with force_update to update them anyway."
+            echo "::warning title=Some computers were not updated::Someone was connected to some of them (bin/admin list on the host shows who). Run Deploy with force_update to update them anyway."
             exit 0
           fi
           exit "$code"

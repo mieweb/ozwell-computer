@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The deploy steps. deploy.sh runs this, as root, from the commit it just checked out, so
 # a change here applies to the deploy that brings it.
-#   rollout.sh <previously deployed commit> [--force]
+#   rollout.sh <last deployed commit> [--force]
 # Exit codes: 0 deployed; 1 failed; 3 deployed, but computers with someone connected
 # were not updated (--force updates them anyway).
 set -euo pipefail
@@ -18,10 +18,12 @@ if changed deploy/grafana/provisioning/alerting; then docker compose restart gra
 if changed deploy/vmagent; then docker compose restart vmagent; fi
 if changed deploy/grafana-mcp/rca-guide.md; then docker compose up -d --force-recreate grafana-mcp; fi
 
-# bin/admin exits 1 when any computer was not updated, including stopped ones (expected),
-# so tell failures and computers in use apart by their outcomes. Exit 2 is an error.
-out=$(docker compose exec -T -e OZWELL_ADMIN_OPERATOR=deploy orchestrator \
-  bin/admin update --all --json "$@") || [ $? = 1 ]
-echo "$out"
-if grep -qE '"outcome":"(failed|timeout|not found)"' <<<"$out"; then exit 1; fi
-if grep -q '"outcome":"in use"' <<<"$out"; then exit 3; fi
+git update-ref refs/deployed HEAD   # what the next deploy's `changed` compares against
+
+# Its output names computers' owners and who is connected, and Actions logs are public on
+# this repo, so it's discarded: the audit lines and traces go to VictoriaLogs and
+# VictoriaTraces anyway. Exit 3: someone was connected to some computers (--force).
+code=0
+docker compose exec -T -e OZWELL_ADMIN_OPERATOR=deploy orchestrator bin/admin update --all "$@" >/dev/null 2>&1 || code=$?
+[ "$code" = 0 ] || [ "$code" = 3 ] || echo "bin/admin update failed (exit $code); see service ozwell-computer-admin in Grafana" >&2
+exit "$code"

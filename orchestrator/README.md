@@ -385,14 +385,18 @@ lets it run `deploy/deploy.sh` as root, which is all the job does:
 
 `deploy.sh` is the part the runner controls, so it only checks the arguments, fetches
 `main` from GitHub and refuses a commit that isn't on it (the runner, or any job that
-reaches it, can only deploy what is on `main`), and checks it out. It then runs
+reaches it, can only deploy what is on `main`) or that predates the deploy scripts, and
+checks it out. It then runs
 `deploy/rollout.sh` from that commit, so changes to the steps apply in the deploy that
 brings them:
 
 1. `docker rollout orchestrator`, then `docker compose up -d`;
 2. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
-   `vmagent/`, grafana-mcp for the RCA guide;
-3. `bin/admin update --all` (operator `deploy` in the audit lines).
+   `vmagent/`, grafana-mcp for the RCA guide, compared with the last deploy that got this
+   far (`refs/deployed`), so a retry after a failure still restarts them;
+3. `bin/admin update --all` (operator `deploy`). Its output names owners and the people
+   connected, and this repo's Actions logs are public, so it is discarded; its audit lines
+   and traces are in Grafana (service `ozwell-computer-admin`).
 
 Computers with someone connected are not updated (the job ends with a warning), unless
 the run asked for it: **Actions → Deploy → Run workflow** with `force_update`, or always
@@ -493,8 +497,10 @@ admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--time
   `--parallel` at a time (default 4), and prints the end of the upgrade log on failure.
 - **Output:** a table, or with `--json` one JSON object per computer (stdout; messages and
   the summary go to stderr). Tokens are never printed.
-- **Exit codes:** `0` all succeeded, `1` some failed or were skipped, `2` usage or
-  configuration error.
+- **Exit codes:** `0` all succeeded, `1` some failed (`create` and `delete`: or were
+  skipped), `2` usage or configuration error. `update` also exits `0` when it skipped
+  computers that are stopped or have updates off, and `3` when none failed but some were
+  skipped because someone was connected (`--force` updates them).
 - **Audit:** every create, delete and update is a structured log line on stderr
   (`component: admin`, with an `operator`). With the OTLP endpoints set (they are in
   `compose.yml`), the lines and the CLI's traces also go to VictoriaLogs and VictoriaTraces,
