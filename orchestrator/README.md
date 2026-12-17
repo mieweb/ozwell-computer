@@ -390,7 +390,9 @@ checks it out. It then runs
 `deploy/rollout.sh` from that commit, so changes to the steps apply in the deploy that
 brings them:
 
-1. `docker rollout orchestrator`, then `docker compose up -d`;
+1. `docker compose build orchestrator`, then `docker rollout orchestrator` with its output
+   hidden (when the new orchestrator isn't healthy, it prints that container's logs, with
+   users and tool arguments), then `docker compose up -d`;
 2. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
    `vmagent/`, grafana-mcp for the RCA guide, compared with the last deploy that got this
    far (`refs/deployed`), so a retry after a failure still restarts them;

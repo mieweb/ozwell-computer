@@ -8,7 +8,13 @@ set -euo pipefail
 from=$1; shift
 cd "$(dirname "$0")/.."   # orchestrator/, where compose.yml and .env are
 
-docker rollout orchestrator   # starts the new orchestrator, then drains the old one (up to 11 min)
+docker compose build orchestrator   # shown here; docker rollout's own build is then all cached
+# When the new orchestrator isn't healthy, docker rollout prints its logs (users, tool
+# arguments) and removes it; Actions logs are public, and those logs are in VictoriaLogs.
+docker rollout orchestrator >/dev/null 2>&1 || {
+  echo "docker rollout failed (output hidden); the new orchestrator's logs: Grafana, service ozwell-computer-orchestrator" >&2
+  exit 1
+}
 docker compose up -d          # every other service
 
 # Changed files these services only read when they start (README.md, "Alerts" and
