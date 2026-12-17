@@ -1,0 +1,14 @@
+[Unit]
+Description=ozwell-computer: swap file and resume settings for hibernation
+DefaultDependencies=no
+After=local-fs.target
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ozwell-computer-hibernate-setup
+
+[Install]
+WantedBy=swap.target

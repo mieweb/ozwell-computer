@@ -22,7 +22,7 @@ INSTALL_DATA := $(INSTALL) -m 0644
 # Config files (dpkg conffiles): keep an existing copy, like apt's --force-confold.
 conffile = [ -e $(2) ] || $(INSTALL_DATA) $(1) $(2)
 
-.PHONY: help deps system-deps build test install deb clean
+.PHONY: help deps system-deps build test install deb image-deb ami clean
 
 help:
 	@echo "ozwell-computer"
@@ -34,6 +34,8 @@ help:
 	@echo "  test     run the full test suite (npm test; uses the compose dev container)"
 	@echo "  install  stage the application, units and config into DESTDIR (default /)"
 	@echo "  deb      build ozwell-computer_<version>_amd64.deb with fpm"
+	@echo "  image-deb  build the .deb in a container into image/out/deb (no local fpm needed)"
+	@echo "  ami      build an EC2 AMI with Packer (image/; needs AWS credentials)"
 	@echo "  clean    remove build output, the staging directory and built packages"
 	@echo ""
 	@echo "Variables: PREFIX (default /opt/ozwell-computer), DESTDIR (default /;"
@@ -101,6 +103,22 @@ deb:
 	$(MAKE) install DESTDIR=$(STAGE) PREFIX=$(PREFIX)
 	fpm -s dir -t deb -v "$$(./package-version deb)" -C $(STAGE) -p $(CURDIR) -f .
 
+# Images (image/): the .deb is built in the Dockerfile's build stage, on the same base as
+# the container, so its native modules match Debian 13 and Node 24.
+DOCKER ?= docker
+PACKER ?= packer
+IMAGE_OUT := image/out
+
+image-deb:
+	rm -rf $(IMAGE_OUT)/deb
+	$(DOCKER) build --target deb --output type=local,dest=$(IMAGE_OUT)/deb .
+
+ami: image-deb
+	$(PACKER) init image
+	$(PACKER) build -only='*.amazon-ebs.debian' \
+		-var "version=$$(./package-version deb)" \
+		-var "deb=$$(ls $(IMAGE_OUT)/deb/ozwell-computer_*.deb)" image
+
 clean:
-	rm -rf dist .pkg
+	rm -rf dist .pkg $(IMAGE_OUT)
 	rm -f *.deb $(BIN)
