@@ -376,39 +376,37 @@ Every push to `main` (except docs-only changes) is deployed to the orchestrator 
 in the GitHub environment `os.mieweb.org`. It deploys `main`, not the latest release; the
 computers (`:main` images, git update channel) update to the head of `main`.
 
-On the host (`desktop-dev.os.mieweb.org`):
+On the host (`desktop-dev.os.mieweb.org`), the stack runs as root from
+`/srv/ozwell-computer` (root's checkout, at the deployed commit; `orchestrator/.env`,
+mode 600, holds every secret). The runner runs as `github-runner`, which isn't in the
+`docker` group and can't read `.env`. Its one sudo rule (`/etc/sudoers.d/ozwell-deploy`)
+lets it run `deploy/deploy.sh` as root, which is all the job does:
+`sudo -n /srv/ozwell-computer/orchestrator/deploy/deploy.sh [--force] <commit sha>`.
 
-| | |
-|---|---|
-| `/srv/ozwell-computer` | the checkout the stack runs from, at the deployed commit (detached); `orchestrator/.env` (mode 600) holds every secret |
-| `ozwell-orchestrator` | owns the checkout; in the `docker` group; no login, no sudo |
-| `github-runner` | runs the self-hosted runner (label `ozwell-deploy-os-mieweb` only); not in the `docker` group, can't read `.env` |
-| `/etc/sudoers.d/ozwell-deploy` | lets `github-runner` run only `deploy/deploy.sh`, as `ozwell-orchestrator` |
+`deploy.sh` is the part the runner controls, so it only checks the arguments, fetches
+`main` from GitHub and refuses a commit that isn't on it (the runner, or any job that
+reaches it, can only deploy what is on `main`), and checks it out. It then runs
+`deploy/rollout.sh` from that commit, so changes to the steps apply in the deploy that
+brings them:
 
-The job runs one command: `sudo -n -u ozwell-orchestrator
-/srv/ozwell-computer/orchestrator/deploy/deploy.sh <commit>`. The script fetches `main`
-from GitHub itself and refuses any commit that isn't on it, so the runner (and any job
-that reaches it) can only deploy what is already on `main`. It then:
-
-1. checks out the commit and re-runs its new copy of itself (changes to it apply at once);
-2. `docker rollout orchestrator`, then `docker compose up -d`;
-3. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
+1. `docker rollout orchestrator`, then `docker compose up -d`;
+2. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
    `vmagent/`, grafana-mcp for the RCA guide;
-4. runs `deploy/smoke.sh`;
-5. `bin/admin update --all`, with operator `github:<actor>` in the audit lines.
+3. `deploy/smoke.sh`;
+4. `bin/admin update --all` (operator `deploy` in the audit lines).
 
 Computers with someone connected are not updated (the job ends with a warning), unless
 the run asked for it: **Actions → Deploy → Run workflow** with `force_update`, or always
 with the environment variable `FORCE_COMPUTER_UPDATES=true`. Stopped computers are
-skipped, as with `bin/admin`. **Run workflow** also takes an older commit of `main` to roll
-the orchestrator back. Extra compose files (the docker:// provider) go in `.env` as
-`COMPOSE_FILE=compose.yml:compose.docker.yml`, which the script's commands all read.
+skipped, as with `bin/admin`. **Run workflow** also takes the full sha of an older commit
+of `main`, to roll the orchestrator back. Extra compose files (the docker:// provider) go
+in `.env` as `COMPOSE_FILE=compose.yml:compose.docker.yml`, which every command reads.
 
-By hand on the host, as an admin: `sudo -u ozwell-orchestrator
-/srv/ozwell-computer/orchestrator/deploy/deploy.sh <commit>` deploys, and `cd
-/srv/ozwell-computer/orchestrator && sudo -u ozwell-orchestrator docker compose exec -e
-OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list` runs the admin CLI. Don't edit
-the checkout: a deploy refuses to overwrite local changes.
+By hand on the host: `sudo /srv/ozwell-computer/orchestrator/deploy/deploy.sh <sha>`
+deploys, and `cd /srv/ozwell-computer/orchestrator && sudo docker compose exec -e
+OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list` runs the admin CLI (compose
+reads `.env`, hence `sudo`). Don't edit the checkout: a deploy refuses to overwrite local
+changes.
 
 Setting it up (once; any Debian/Ubuntu host with Docker):
 
@@ -416,13 +414,10 @@ Setting it up (once; any Debian/Ubuntu host with Docker):
    deployment branches limited to `main`. It needs no secrets. Since the repository is
    public, keep fork pull request workflows requiring approval (Settings → Actions →
    General), so a fork can't send its own workflow to the runner.
-2. The stack's owner and checkout, and docker rollout for every user:
+2. The checkout, its `.env`, and docker rollout (for root):
    ```bash
-   sudo useradd --system --create-home --home-dir /var/lib/ozwell-orchestrator \
-     --shell /usr/sbin/nologin --groups docker ozwell-orchestrator
-   sudo install -d -o ozwell-orchestrator -g ozwell-orchestrator /srv/ozwell-computer
-   sudo -u ozwell-orchestrator git -C /srv clone https://github.com/mieweb/ozwell-computer
-   sudo install -m 600 -o ozwell-orchestrator -g ozwell-orchestrator <your .env> /srv/ozwell-computer/orchestrator/.env
+   sudo git clone https://github.com/mieweb/ozwell-computer /srv/ozwell-computer
+   sudo install -m 600 <your .env> /srv/ozwell-computer/orchestrator/.env
    sudo install -d /usr/local/lib/docker/cli-plugins
    sudo curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-rollout \
      https://github.com/wowu/docker-rollout/releases/download/v0.14/docker-rollout
@@ -432,7 +427,7 @@ Setting it up (once; any Debian/Ubuntu host with Docker):
    ```bash
    sudo useradd --system --create-home --home-dir /var/lib/github-runner \
      --shell /usr/sbin/nologin github-runner
-   echo 'github-runner ALL=(ozwell-orchestrator) NOPASSWD: /srv/ozwell-computer/orchestrator/deploy/deploy.sh' \
+   echo 'github-runner ALL=(root) NOPASSWD: /srv/ozwell-computer/orchestrator/deploy/deploy.sh' \
      | sudo tee /etc/sudoers.d/ozwell-deploy
    sudo chmod 440 /etc/sudoers.d/ozwell-deploy && sudo visudo -cf /etc/sudoers.d/ozwell-deploy
    ```

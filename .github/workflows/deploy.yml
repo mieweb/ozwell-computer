@@ -1,8 +1,8 @@
 name: Deploy
 
 # Deploys main (not a release) to the orchestrator on os.mieweb.org: the self-hosted
-# runner on that host asks orchestrator/deploy/deploy.sh (through sudo, as the stack's
-# owner) to roll out this commit and update the computers. Host setup and how it works:
+# runner on that host runs orchestrator/deploy/deploy.sh as root (its only sudo rule) to
+# roll out this commit and update the computers. Host setup and how it works:
 # orchestrator/README.md, "Continuous deployment".
 on:
   push:
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Commit of main to deploy (default the head of main; an older one rolls the orchestrator back, computers still update to the head)
+        description: Full sha of a commit of main to deploy (default the head of main; an older one rolls the orchestrator back, computers still update to the head)
         required: false
         default: ''
       force_update:
@@ -49,18 +49,15 @@ jobs:
       - name: Deploy ${{ inputs.commit || github.sha }}
         env:
           COMMIT: ${{ inputs.commit || github.sha }}
-          FORCE: ${{ (inputs.force_update || vars.FORCE_COMPUTER_UPDATES == 'true') && '1' || '' }}
-          OPERATOR: github:${{ github.actor }}
+          FORCE: ${{ (inputs.force_update || vars.FORCE_COMPUTER_UPDATES == 'true') && 'true' || '' }}
+        # deploy.sh exits 3 when it deployed but left computers someone is connected to.
         run: |
-          set +e
-          sudo -n -u ozwell-orchestrator /srv/ozwell-computer/orchestrator/deploy/deploy.sh \
-            ${FORCE:+--force-update} --operator "$OPERATOR" "$COMMIT"
-          code=$?
+          code=0
+          sudo -n /srv/ozwell-computer/orchestrator/deploy/deploy.sh ${FORCE:+--force} "$COMMIT" || code=$?
           if [ "$code" = 3 ]; then
-            echo "::warning title=Some computers were not updated::Someone was connected, or updates are off on them (see the log). Run Deploy with force_update to update them anyway."
-            code=0
+            echo "::warning title=Some computers were not updated::Someone was connected to them (see the log). Run Deploy with force_update to update them anyway."
+            exit 0
           fi
-          [ "$code" != 0 ] || echo "Deployed \`$COMMIT\` to $PUBLIC_URL" >> "$GITHUB_STEP_SUMMARY"
           exit "$code"
 
       - name: Public health check
