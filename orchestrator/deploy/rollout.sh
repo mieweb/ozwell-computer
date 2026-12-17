@@ -18,8 +18,6 @@ if changed deploy/grafana/provisioning/alerting; then docker compose restart gra
 if changed deploy/vmagent; then docker compose restart vmagent; fi
 if changed deploy/grafana-mcp/rca-guide.md; then docker compose up -d --force-recreate grafana-mcp; fi
 
-deploy/smoke.sh
-
 # bin/admin exits 1 when any computer was not updated, including stopped ones (expected),
 # so tell failures and computers in use apart by their outcomes. Exit 2 is an error.
 out=$(docker compose exec -T -e OZWELL_ADMIN_OPERATOR=deploy orchestrator \

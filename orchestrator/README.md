@@ -392,8 +392,7 @@ brings them:
 1. `docker rollout orchestrator`, then `docker compose up -d`;
 2. restarts what doesn't see changed files by itself: Grafana for `alerting/`, vmagent for
    `vmagent/`, grafana-mcp for the RCA guide;
-3. `deploy/smoke.sh`;
-4. `bin/admin update --all` (operator `deploy` in the audit lines).
+3. `bin/admin update --all` (operator `deploy` in the audit lines).
 
 Computers with someone connected are not updated (the job ends with a warning), unless
 the run asked for it: **Actions → Deploy → Run workflow** with `force_update`, or always

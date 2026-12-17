@@ -43,7 +43,7 @@ jobs:
     environment:
       name: os.mieweb.org
       url: ${{ env.PUBLIC_URL }}
-    # Draining the old orchestrator (up to 11 min) + smoke test + computer updates (15 min each, 4 at a time).
+    # Draining the old orchestrator (up to 11 min) + computer updates (15 min each, 4 at a time).
     timeout-minutes: 60
     steps:
       - name: Deploy ${{ inputs.commit || github.sha }}
