@@ -27,7 +27,7 @@ import type { A11y } from './a11y/atspi.js';
 import type { BrowserBridge } from './browser/bridge.js';
 import { upgrading, type Updater } from './update.js';
 import { jobsFor } from './process/jobs.js';
-import { Lifecycle } from './lifecycle/state.js';
+import { Lifecycle, lifecycleStore } from './lifecycle/state.js';
 import { registerLifecycle } from './lifecycle/admission.js';
 import lifecycleRoutes from './routes/lifecycle.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
@@ -167,17 +167,23 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   registerAuth(app, { token: ctx.token });
+  // The lifecycle is polled every few seconds, so it reads what Jobs and Updater already
+  // track in memory. Jobs only knows the jobs this process started, so read the job
+  // directory once to watch jobs left running by an earlier server process; until that
+  // succeeds, status and prepare fail (prepare fails closed).
   const jobs = jobsFor(ctx.config, ctx.desktop);
+  let scanned: Promise<unknown> | null = null;
+  const scanJobs = () => scanned ??= jobs.list().catch((err) => { scanned = null; throw err; });
+  void scanJobs().catch((err) => app.log.warn({ err }, 'could not read command jobs from an earlier server process'));
   const lifecycle = new Lifecycle(async () => {
-    const [all, update] = await Promise.all([jobs.list(), ctx.updater?.status()]);
-    let running_jobs = 0;
-    let completedAt = ctx.updater?.lastCompletedAt ?? 0;
-    for (const job of all) {
-      if (job.state === 'running') running_jobs++;
-      else completedAt = Math.max(completedAt, Date.parse(job.started_at) + job.duration_ms);
-    }
-    return { running_jobs, busy: !!update && upgrading(update), completedAt };
-  });
+    await scanJobs();
+    const update = ctx.updater?.cached();
+    return {
+      running_jobs: jobs.runningCount,
+      busy: !!update && upgrading(update),
+      completedAt: Math.max(jobs.lastCompletedAt, ctx.updater?.lastCompletedAt ?? 0),
+    };
+  }, Date.now, lifecycleStore(dirname(ctx.config.tokenFile)));
   const admit = registerLifecycle(app, lifecycle, ctx.token === null);
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js

@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -9,7 +9,7 @@ import websocket from '@fastify/websocket';
 import { WebSocket } from 'ws';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Lifecycle, MAX_LEASE_MS } from '../../src/lifecycle/state.js';
+import { Lifecycle, MAX_LEASE_MS, systemInstance, type LifecycleStore } from '../../src/lifecycle/state.js';
 import { registerLifecycle } from '../../src/lifecycle/admission.js';
 import { toApiError } from '../../src/errors.js';
 import { registerAuth } from '../../src/auth/plugin.js';
@@ -38,7 +38,7 @@ describe('guest hibernation admission', () => {
     const saved = await lifecycle.prepare(500);
     expect(saved).toMatchObject({ prepared: true, lease_id: expect.any(String), active_requests: 0 });
     expect(() => lifecycle.enter()).toThrow(/preparing to hibernate/);
-    await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+    await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'already_prepared', status: 409 });
     now += 24 * 3600_000;
     expect((await lifecycle.status()).lease_id).toBe(saved.lease_id); // never silently thaws
     lifecycle.resume();
@@ -94,12 +94,79 @@ describe('guest hibernation admission', () => {
     expect(() => lifecycle.keepAwake('bad/id', 100)).toThrow(/lease id/);
     for (const ttl of [0, -1, MAX_LEASE_MS + 1, Infinity, 1.2]) expect(() => lifecycle.keepAwake('bad', ttl)).toThrow(/ttl_ms/);
   });
+
+  async function store(instance: string | null = 'boot-a:100'): Promise<LifecycleStore> {
+    const dir = await mkdtemp(join(tmpdir(), 'oz-lifecycle-store-'));
+    temporary.push(dir);
+    return { dir: join(dir, 'lifecycle'), instance };
+  }
+
+  it('keeps leases across a server restart, and drops expired or damaged ones', async () => {
+    let now = 1000;
+    const s = await store();
+    const first = new Lifecycle(idle, () => now, s);
+    first.keepAwake('download', 60_000);
+    first.keepAwake('short', 1000);
+    first.keepAwake('released', 60_000);
+    first.release('released');
+    await writeFile(join(s.dir, 'leases', 'damaged'), 'not a time');
+    await writeFile(join(s.dir, 'leases', 'bad.id'), String(now + 60_000));
+    now += 5000;
+    const restarted = new Lifecycle(idle, () => now, s);
+    expect((await restarted.status()).leases).toBe(1);
+    await expect(restarted.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+    expect((await readdir(join(s.dir, 'leases'))).sort()).toEqual(['download']);
+    now += 60_000;
+    expect((await restarted.status()).leases).toBe(0);
+    expect(await readdir(join(s.dir, 'leases'))).toEqual([]);
+  });
+
+  it('keeps a preparation across a server restart in the same run of the system only', async () => {
+    const s = await store();
+    const saved = await new Lifecycle(idle, Date.now, s).prepare(0);
+    const restarted = new Lifecycle(idle, Date.now, s);
+    expect(await restarted.status()).toMatchObject({ prepared: true, lease_id: saved.lease_id });
+    expect(() => restarted.enter()).toThrow(/preparing to hibernate/);
+    await expect(restarted.prepare(0)).rejects.toMatchObject({ reason: 'already_prepared' });
+    restarted.resume();
+    expect((await new Lifecycle(idle, Date.now, s).status()).prepared).toBe(false);
+
+    await new Lifecycle(idle, Date.now, s).prepare(0);
+    const rebooted = new Lifecycle(idle, Date.now, { ...s, instance: 'boot-b:100' });
+    expect((await rebooted.status()).prepared).toBe(false);
+    rebooted.enter()();
+    expect(await readdir(s.dir)).toEqual([]);
+
+    // Where the run can't be identified, a preparation isn't kept at all.
+    const unknown = { ...s, instance: null };
+    await new Lifecycle(idle, Date.now, unknown).prepare(0);
+    expect((await new Lifecycle(idle, Date.now, unknown).status()).prepared).toBe(false);
+  });
+
+  it('rolls back a preparation it cannot record, and forgets a failed one', async () => {
+    const s = await store();
+    await writeFile(join(s.dir, '..', 'blocker'), '');
+    const blocked = new Lifecycle(idle, Date.now, { ...s, dir: join(s.dir, '..', 'blocker', 'lifecycle') });
+    await expect(blocked.prepare(0)).rejects.toThrow();
+    blocked.enter()();
+    const busy = new Lifecycle(async () => ({ running_jobs: 1, busy: false }), Date.now, s);
+    await expect(busy.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+    expect((await new Lifecycle(idle, Date.now, s).status()).prepared).toBe(false);
+  });
+
+  it('identifies this run of the system from the boot ID and PID 1', () => {
+    const id = systemInstance();
+    if (id === null) return; // no /proc
+    expect(id).toMatch(/^[0-9a-f-]{36}:\d*$/);
+    expect(systemInstance()).toBe(id);
+  });
 });
 
 describe('guest lifecycle HTTP API', () => {
-  async function make() {
+  async function make(setup?: (root: string) => Promise<void>) {
     const root = await mkdtemp(join(tmpdir(), 'oz-lifecycle-'));
     temporary.push(root);
+    await setup?.(root);
     return { ...await makeApp({ tokenFile: join(root, 'token') }), root };
   }
 
@@ -166,43 +233,28 @@ describe('guest lifecycle HTTP API', () => {
     } finally { finish(); await app.close(); }
   });
 
-  it('discovers persisted running jobs from an earlier server before preparing', async () => {
-    const { app, root } = await make();
-    const dir = join(root, 'jobs', 'j-000000000000');
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'meta.json'), JSON.stringify({ command: 'persisted job', started: Date.now(), pid: process.pid }));
-    try {
-      expect((await app.inject({ url: '/api/v1/lifecycle', headers: auth })).json().running_jobs).toBe(1);
-      const prepare = await app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 0 } });
-      expect(prepare.statusCode).toBe(409);
-      expect((await app.inject({ url: '/api/v1/capabilities', headers: auth })).statusCode).toBe(200);
-      await writeFile(join(dir, 'exit'), '0');
-      expect((await app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 0 } })).statusCode).toBe(200);
-    } finally { await app.close(); }
-  });
-
-  it('enforces the full grace after a persisted job completes during a gap in polling', async () => {
-    const start = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
-    const { app, root } = await make();
-    const dir = join(root, 'jobs', 'j-000000000000');
-    const finished = start + 30_000;
-    const prepare = () => app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 1000 } });
-    try {
-      // Another server started this job. Its wrapper records completion while
-      // no controller is polling and this process has never seen it running.
+  it('watches jobs left running by an earlier server and starts the grace when they finish', async () => {
+    const lifecycle = '/api/v1/lifecycle';
+    let dir = '';
+    const { app } = await make(async (root) => {
+      dir = join(root, 'jobs', 'j-000000000000');
       await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, 'meta.json'), JSON.stringify({ command: 'persisted job', started: start, pid: process.pid }));
+      await writeFile(join(dir, 'meta.json'), JSON.stringify({ command: 'persisted job', started: Date.now(), pid: process.pid }));
+    });
+    const prepare = (idle_ms: number) => app.inject({ method: 'POST', url: `${lifecycle}/prepare`, headers: auth, payload: { idle_ms } });
+    try {
+      expect((await app.inject({ url: lifecycle, headers: auth })).json().running_jobs).toBe(1);
+      expect((await prepare(0)).statusCode).toBe(409);
+      expect((await app.inject({ url: '/api/v1/capabilities', headers: auth })).statusCode).toBe(200);
+      const exited = Date.now();
       await writeFile(join(dir, 'exit'), '0');
-      await utimes(join(dir, 'exit'), finished / 1000, finished / 1000);
-      clock.mockReturnValue(finished + 999);
-      expect((await prepare()).statusCode).toBe(409);
-      expect((await app.inject({ url: '/api/v1/lifecycle', headers: auth })).json()).toMatchObject({
-        running_jobs: 0, last_activity_at: finished, prepared: false,
-      });
-      clock.mockReturnValue(finished + 1000);
-      expect((await prepare()).statusCode).toBe(200);
-    } finally { clock.mockRestore(); await app.close(); }
+      // No polls while the job finishes: the job watcher records its completion.
+      await new Promise((r) => setTimeout(r, 1500));
+      expect((await prepare(60_000)).json().error.reason).toBe('not_idle');
+      expect((await app.inject({ url: lifecycle, headers: auth })).json()).toMatchObject({ running_jobs: 0, prepared: false });
+      expect((await app.inject({ url: lifecycle, headers: auth })).json().last_activity_at).toBeGreaterThanOrEqual(exited);
+      expect((await prepare(0)).statusCode).toBe(200);
+    } finally { await app.close(); }
   });
 
   it('drains idle control-plane TCP connections before checkpointing', async () => {

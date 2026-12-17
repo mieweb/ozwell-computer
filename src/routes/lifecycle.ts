@@ -8,18 +8,20 @@ const status = record('Guest work and hibernation admission state', {
   connections: prop('integer', 'Open WebSocket and event-stream requests'),
   running_jobs: prop('integer', 'Detached command jobs still running, including jobs recovered after server restart'),
   busy: prop('boolean', 'An upgrade is requested or running'),
-  leases: prop('integer', 'Unexpired explicit keep-awake leases'),
+  leases: prop('integer', 'Unexpired explicit keep-awake leases; they survive server restarts'),
   prepared: prop('boolean', 'Admission is closed for an external managed save'),
-  lease_id: prop(['string', 'null'], 'Preparation identity; retained until explicit resume, including across VM save/restore'),
+  lease_id: prop(['string', 'null'], 'Preparation identity; retained until explicit resume, across VM save/restore and server restarts, but not a reboot or container restart'),
 });
 const schema = (summary: string) => ({ tags: ['system'], summary, response: { 200: status, ...errors } });
 
 export default async function lifecycleRoutes(app: FastifyInstance, lifecycle: Lifecycle) {
   app.addHook('onSend', async (_req, reply, payload) => { reply.header('cache-control', 'no-store'); return payload; });
-  app.get('/api/v1/lifecycle', { schema: schema('Guest idleness and hibernation state; polling does not keep the guest awake') }, async () => lifecycle.status());
+  // The controller polls status and prepare every few seconds; resume and leases are rare state changes.
+  app.get('/api/v1/lifecycle', { logLevel: 'warn', schema: schema('Guest idleness and hibernation state; polling does not keep the guest awake') }, async () => lifecycle.status());
   app.post('/api/v1/lifecycle/prepare', {
+    logLevel: 'warn',
     schema: {
-      ...schema('Close work admission only if the guest has been idle; returns not_idle (409) otherwise'),
+      ...schema('Close work admission only if the guest has been idle; returns not_idle (409) otherwise, or already_prepared (409) until resume'),
       body: record('Required idle grace', { idle_ms: prop('integer', 'Minimum time without activity', { minimum: 0, maximum: MAX_LEASE_MS }) }, { additionalProperties: false }),
     },
   }, async (req) => lifecycle.prepare((req.body as { idle_ms: number }).idle_ms));

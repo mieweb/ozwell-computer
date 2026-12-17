@@ -30,8 +30,9 @@ describe('guest lifecycle', () => {
     expect(job.body.state).toBe('running');
     const launched = Date.now();
     try {
-      // Send no other requests to the guest while the detached command runs.
-      await new Promise(resolve => setTimeout(resolve, 1600));
+      // Send no other work to the guest while the detached command runs. Lifecycle reads
+      // are passive: they show when the job watcher has seen the command stop.
+      await waitFor(async () => (await api('GET', lifecycle)).body.running_jobs === 0);
       const idle_ms = Date.now() - launched - 300;
       const prepared = await api('POST', lifecycle + '/prepare', { idle_ms });
       expect(prepared.status).toBe(409);

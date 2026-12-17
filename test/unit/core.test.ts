@@ -300,7 +300,7 @@ Architecture: arm64
   });
 });
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
@@ -343,11 +343,14 @@ describe('git update channel', () => {
     writeFileSync(join(state, 'upgrade-request'), '');
     expect((await u.status()).upgrade.state).toBe('requested');
     // the root unit takes the request, then fails without restarting the server
+    expect(u.lastCompletedAt).toBe(0);
+    const ended = Date.now();
     rmSync(join(state, 'upgrade-request'));
     writeFileSync(join(state, 'upgrade.status'), `failed ${Math.floor(Date.now() / 1000)}\n`);
     for (let i = 0; i < 50 && u.cached()?.upgrade.state !== 'failed'; i++) await new Promise((r) => setTimeout(r, 20));
     u.stop();
-    expect(u.lastCompletedAt).toBe(Math.round(statSync(join(state, 'upgrade.status')).mtimeMs));
+    // The watcher records when it saw the upgrade end, for the idle lifecycle.
+    expect(u.lastCompletedAt).toBeGreaterThanOrEqual(ended);
     rmSync(state, { recursive: true, force: true });
     expect(u.cached()?.upgrade.state).toBe('failed');
     expect(changes.at(-1)).toBe('failed');
