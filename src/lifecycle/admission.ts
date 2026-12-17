@@ -36,8 +36,9 @@ const hookNames = ['onRequest', 'preParsing', 'preValidation', 'preHandler', 'pr
  * Each route's handler and its own hooks are tracked until they settle, even after an
  * early reply or a disconnect. Hooks added with `app.addHook` are not wrapped (Fastify
  * offers no public way to), so they are tracked only until the response is sent: an
- * app-level hook must not keep working after it replies. Put such work in a route's own
- * hooks or handler, or wrap it in retainRequestWork().
+ * app-level hook must not keep working after it replies; put such work in a route's own
+ * hooks or handler. (retainRequestWork() doesn't help there: an app-level hook has no
+ * tracking context unless a wrapped hook ran before it.)
  */
 export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, authDisabled: boolean) {
   const reservations = new WeakMap<FastifyRequest, RequestWork>();

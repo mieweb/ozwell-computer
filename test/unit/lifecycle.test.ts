@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -15,6 +15,7 @@ import { toApiError } from '../../src/errors.js';
 import { registerAuth } from '../../src/auth/plugin.js';
 import { openSse } from '../../src/routes/sse.js';
 import { makeApp } from '../helpers.js';
+import type { UpdateStatus, Updater } from '../../src/update.js';
 
 const idle = async () => ({ running_jobs: 0, busy: false });
 const auth = { authorization: 'Bearer secret-token' };
@@ -154,6 +155,35 @@ describe('guest hibernation admission', () => {
     expect((await new Lifecycle(idle, Date.now, s).status()).prepared).toBe(false);
   });
 
+  it('stays closed when it cannot remove a stored preparation, until a resume can', async () => {
+    if (process.getuid?.() === 0) return; // root ignores directory permissions
+    const s = await store();
+    const lifecycle = new Lifecycle(idle, Date.now, s);
+    await lifecycle.prepare(0);
+    await chmod(s.dir, 0o500);
+    try {
+      expect(() => lifecycle.resume()).toThrow();
+      expect((await lifecycle.status()).prepared).toBe(true);
+      expect(() => lifecycle.enter()).toThrow(/preparing to hibernate/);
+    } finally { await chmod(s.dir, 0o700); }
+    lifecycle.resume();
+    expect((await new Lifecycle(idle, Date.now, s).status()).prepared).toBe(false);
+
+    let release!: (work: { running_jobs: number; busy: boolean }) => void;
+    const gate = new Promise<{ running_jobs: number; busy: boolean }>((r) => { release = r; });
+    let first = true;
+    const busy = new Lifecycle(() => first ? (first = false, gate) : idle(), Date.now, s);
+    const preparing = busy.prepare(0);
+    await chmod(s.dir, 0o500);
+    try {
+      release({ running_jobs: 1, busy: false });
+      await expect(preparing).rejects.toMatchObject({ reason: 'internal' });
+      expect((await busy.status()).prepared).toBe(true);
+    } finally { await chmod(s.dir, 0o700); }
+    busy.resume();
+    expect((await busy.status()).prepared).toBe(false);
+  });
+
   it('identifies this run of the system from the boot ID and PID 1', () => {
     const id = systemInstance();
     if (id === null) return; // no /proc
@@ -231,6 +261,24 @@ describe('guest lifecycle HTTP API', () => {
       await expect(lifecycle.prepare(5000)).resolves.toMatchObject({ prepared: true });
       expect((await app.inject({ method: 'DELETE', url: '/mcp', headers: auth })).statusCode).toBe(503);
     } finally { finish(); await app.close(); }
+  });
+
+  it('refuses to prepare until the updater has read the local upgrade state', async () => {
+    let cached: UpdateStatus | null = null;
+    const updater = { cached: () => cached, status: async () => cached, lastCompletedAt: 0 } as unknown as Updater;
+    const { app } = await makeApp({ tokenFile: join(await mkdtemp(join(tmpdir(), 'oz-lifecycle-')), 'token') }, 'secret-token', updater);
+    const prepare = () => app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 0 } });
+    const upgrade = (state: UpdateStatus['upgrade']['state']): UpdateStatus => ({
+      supported: true, url: null, current: '1.0.0', latest: null, available: false, checked_at: null, error: null, upgrade: { state, at: null, log: '' },
+    });
+    try {
+      expect((await app.inject({ url: '/api/v1/lifecycle', headers: auth })).json().busy).toBe(true);
+      expect((await prepare()).json().error.reason).toBe('not_idle');
+      cached = upgrade('running');
+      expect((await prepare()).json().error.reason).toBe('not_idle');
+      cached = upgrade('succeeded');
+      expect((await prepare()).statusCode).toBe(200);
+    } finally { await app.close(); }
   });
 
   it('watches jobs left running by an earlier server and starts the grace when they finish', async () => {

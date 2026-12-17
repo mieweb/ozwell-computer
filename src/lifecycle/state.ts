@@ -103,7 +103,15 @@ export class Lifecycle {
     renameSync(`${path}.tmp`, path);
   }
 
-  /** Best effort: a stale lease expires on load, and a stale preparation belongs to another run. */
+  /**
+   * Remove the current preparation before reopening admission. Throws if it can't, so the
+   * guest stays closed rather than reopening in memory while a restart would reload it.
+   */
+  private dropPreparation() {
+    if (this.store) rmSync(join(this.store.dir, 'prepared'), { force: true });
+  }
+
+  /** Best effort, for obsolete records only: an expired lease, or a preparation from another run. */
   private forget(name: string) {
     if (!this.store) return;
     try { rmSync(join(this.store.dir, name), { force: true, recursive: true }); } catch { /* see above */ }
@@ -163,8 +171,12 @@ export class Lifecycle {
       throw new ApiError('not_idle', 'computer has active work, a keep-awake lease, or recent activity');
     const reservation = randomUUID();
     this.prepared = reservation; // closes admission before the asynchronous workload check
+    let stored = false;
     try {
-      if (this.store?.instance) this.save('prepared', JSON.stringify({ id: reservation, instance: this.store.instance }));
+      if (this.store?.instance) {
+        this.save('prepared', JSON.stringify({ id: reservation, instance: this.store.instance }));
+        stored = true;
+      }
       const work = await this.readWork();
       if (this.prepared !== reservation) throw new ApiError('not_idle', 'preparation was cancelled');
       if (work.running_jobs || work.busy || this.now() - this.lastActivity < idleMs)
@@ -172,16 +184,20 @@ export class Lifecycle {
       return this.view(work);
     } catch (e) {
       if (this.prepared === reservation) {
+        try { if (stored) this.dropPreparation(); } catch (cleanup) {
+          // Stay closed: the controller's recovery calls resume, which retries the removal.
+          throw new ApiError('internal', `could not withdraw the preparation: ${(cleanup as Error).message}`);
+        }
         this.prepared = null;
-        this.forget('prepared');
       }
       throw e;
     }
   }
 
+  /** Throws, leaving admission closed, if the stored preparation can't be removed. */
   resume() {
+    this.dropPreparation();
     this.prepared = null;
-    this.forget('prepared');
     this.touch();
   }
 

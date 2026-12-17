@@ -177,10 +177,12 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   void scanJobs().catch((err) => app.log.warn({ err }, 'could not read command jobs from an earlier server process'));
   const lifecycle = new Lifecycle(async () => {
     await scanJobs();
+    // Until the updater has read the local upgrade state (start() does so first), an
+    // upgrade may be in progress: report busy, so prepare fails closed.
     const update = ctx.updater?.cached();
     return {
       running_jobs: jobs.runningCount,
-      busy: !!update && upgrading(update),
+      busy: ctx.updater ? !update || upgrading(update) : false,
       completedAt: Math.max(jobs.lastCompletedAt, ctx.updater?.lastCompletedAt ?? 0),
     };
   }, Date.now, lifecycleStore(dirname(ctx.config.tokenFile)));
