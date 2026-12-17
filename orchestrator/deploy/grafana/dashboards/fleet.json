@@ -361,7 +361,8 @@
     },
     {
       "type": "timeseries",
-      "title": "MCP tool calls on instances",
+      "title": "MCP tool calls on instances (per $__interval)",
+      "description": "Tool calls in each bar's time span, stacked by instance. The span follows the zoom: about 100 bars across the range, rounded to 15s, 30s, 1m, 5m, 15m, 1h and so on, and never shorter than the 15s scrape interval (the counters aren't sampled more often).",
       "datasource": {
         "type": "prometheus",
         "uid": "victoriametrics"
@@ -372,11 +373,32 @@
         "x": 12,
         "y": 20
       },
+      "interval": "15s",
+      "maxDataPoints": 100,
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps"
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": -1,
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
         },
         "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc",
+          "hideZeros": true
+        }
       },
       "targets": [
         {
@@ -385,7 +407,7 @@
             "type": "prometheus",
             "uid": "victoriametrics"
           },
-          "expr": "sum by (instance_id) (rate(ozwell_mcp_tool_calls_total{instance_id=~\"$instance_id\"}[$__rate_interval]))",
+          "expr": "sum by (instance_id) (increase(ozwell_mcp_tool_calls_total{instance_id=~\"$instance_id\"}[$__interval]))",
           "legendFormat": "{{instance_id}}",
           "exemplar": false
         }
