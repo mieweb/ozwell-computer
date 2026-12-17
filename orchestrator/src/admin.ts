@@ -11,7 +11,10 @@
 //   (also `npm run -s admin -- <command>`). Any command: --operator <name> (or
 //   OZWELL_ADMIN_OPERATOR) records who ran it in the audit log.
 //
-// Exit codes: 0 all succeeded, 1 some failed or were skipped, 2 usage or configuration error.
+// Exit codes: 0 all succeeded, 1 some failed (create, delete: or were skipped), 2 usage or
+// configuration error, 3 update only: none failed, but some were skipped because someone
+// was connected (--force updates them anyway). Stopped computers and ones with updates off
+// are skipped with 0: there is nothing to retry.
 // Every change is written to stderr as a structured audit line (and over OTLP when the
 // telemetry endpoints are set, since telemetry.ts is preloaded).
 import { parseArgs } from 'node:util';
@@ -251,7 +254,8 @@ export interface UpdateResult {
   detail?: string;
   log?: string;
 }
-const UPDATE_OK = new Set<UpdateResult['outcome']>(['updated', 'unchanged', 'current']);
+// Not failures: done, nothing to do, or skipped for a reason a retry wouldn't change.
+const UPDATE_OK = new Set<UpdateResult['outcome']>(['updated', 'unchanged', 'current', 'stopped', 'unsupported']);
 const TERMINAL = new Set(['succeeded', 'unchanged', 'failed']);
 
 async function updateOne(deps: AdminDeps, c: Computer, o: { force: boolean; timeoutMs: number }): Promise<UpdateResult> {
@@ -347,7 +351,8 @@ async function update(deps: AdminDeps, args: string[]): Promise<number> {
   });
   for (const id of missing) { const r: UpdateResult = { id, outcome: 'not found' }; report(r); results.push(r); }
   summary(deps, results);
-  return results.every((r) => UPDATE_OK.has(r.outcome)) ? 0 : 1;
+  if (!results.every((r) => UPDATE_OK.has(r.outcome) || r.outcome === 'in use')) return 1;
+  return results.some((r) => r.outcome === 'in use') ? 3 : 0;
 }
 
 const COMMANDS: Record<string, (deps: AdminDeps, args: string[]) => Promise<number>> = { list, create, delete: remove, update };

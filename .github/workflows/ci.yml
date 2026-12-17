@@ -64,7 +64,9 @@ jobs:
       UPDATE_CHANNEL: ${{ github.event_name == 'release' && 'release' || 'main' }}
     # Self-hosted (more reliable for the desktop/VNC/browser suite). Only trusted events
     # reach this job; see the README before allowing PRs from forks to run workflows.
-    runs-on: [self-hosted, Linux, X64]
+    # The computer-builder runner by its custom label: other self-hosted runners (deploy
+    # hosts) keep the default labels and have no Docker access for this job.
+    runs-on: [self-hosted, computer-builder]
     needs: test
     if: contains(fromJSON('["release", "schedule", "workflow_dispatch"]'), github.event_name)
     permissions:

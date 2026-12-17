@@ -305,7 +305,7 @@ describe('admin update', () => {
     const current = await onFake('cur', { version: '3.0.0' });
     const { p } = memoryProvider([comp('stopped', { stopped: true, status: 'exited' }), unsupported.c, noRoute.c, current.c]);
     const h = harness(p);
-    expect(await h.run('update', '--all', '--json')).toBe(1);
+    expect(await h.run('update', '--all', '--json')).toBe(0);
     const r = Object.fromEntries(results(h).map((x) => [x.id, x]));
     expect(r.stopped.outcome).toBe('stopped');
     expect(r.unsup).toMatchObject({ outcome: 'unsupported', detail: 'update checks are off' });
@@ -320,17 +320,23 @@ describe('admin update', () => {
     expect(await harness(memoryProvider([current.c]).p).run('update', '--all')).toBe(0);
   });
 
-  it('skips a computer in use unless --force', async () => {
+  it('skips a computer in use unless --force (exit 3)', async () => {
     const busy = await onFake('busy', { latest: '1.1.0', roster: [{ name: 'Alice', kind: 'human' }] });
     const { p } = memoryProvider([busy.c]);
     let h = harness(p);
-    expect(await h.run('update', '--id', 'busy', '--json')).toBe(1);
+    expect(await h.run('update', '--id', 'busy', '--json')).toBe(3);
     expect(results(h)[0]).toMatchObject({ outcome: 'in use', detail: expect.stringMatching(/Alice/) });
     expect(busy.f.s.applied).toBe(0);
     h = harness(p);
     expect(await h.run('update', '--id', 'busy', '--force', '--json')).toBe(0);
     expect(results(h)[0]).toMatchObject({ outcome: 'updated', before: '1.0.0', after: '1.1.0' });
     expect(h.audit[0]).toMatchObject({ action: 'update', instance: 'busy', forced: true, outcome: 'requested' });
+  });
+
+  it('exits 1, not 3, when one fails and another is in use', async () => {
+    const busy = await onFake('busy', { latest: '1.1.0', roster: [{ name: 'Alice', kind: 'human' }] });
+    const bad = await onFake('bad', { latest: '1.1.0', behaviour: 'fail' });
+    expect(await harness(memoryProvider([busy.c, bad.c]).p).run('update', '--all', '--json')).toBe(1);
   });
 
   it('reports success, unchanged, and failure with the upgrade log', async () => {

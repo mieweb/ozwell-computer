@@ -1,0 +1,66 @@
+name: Deploy
+
+# Deploys main (not a release) to the orchestrator on os.mieweb.org: the self-hosted
+# runner on that host runs orchestrator/deploy/deploy.sh as root (its only sudo rule) to
+# roll out this commit and update the computers. Host setup and how it works:
+# orchestrator/README.md, "Continuous deployment".
+on:
+  push:
+    branches: [main]
+    # Docs-only merges don't redeploy (an update restarts every computer); the files the
+    # stack reads under orchestrator/deploy/ (e.g. the RCA guide) still do.
+    paths:
+      - '**'
+      - '!**.md'
+      - 'orchestrator/deploy/**'
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full sha of a commit of main to deploy (default the head of main; an older one rolls the orchestrator back, computers still update to the head)
+        required: false
+        default: ''
+      force_update:
+        description: Update computers even when someone is connected (drops their viewers and MCP sessions)
+        type: boolean
+        default: false
+
+# One deploy at a time, never cancelled midway (a newer one waits, superseding older waiting ones).
+concurrency:
+  group: deploy-os.mieweb.org
+  cancel-in-progress: false
+
+# The job needs no token: it only runs the deploy script, which fetches the public repo itself.
+permissions: {}
+
+env:
+  PUBLIC_URL: https://computer-mcp.os.mieweb.org
+
+jobs:
+  deploy:
+    # The runner on the os.mieweb.org host (CI's image job asks for computer-builder).
+    runs-on: [self-hosted, ozwell-deploy-os-mieweb]
+    environment:
+      name: os.mieweb.org
+      url: ${{ env.PUBLIC_URL }}
+    # Draining the old orchestrator (up to 11 min) + computer updates (15 min each, 4 at a time).
+    timeout-minutes: 60
+    steps:
+      - name: Deploy ${{ inputs.commit || github.sha }}
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+          FORCE: ${{ (inputs.force_update || vars.FORCE_COMPUTER_UPDATES == 'true') && 'true' || '' }}
+        # deploy.sh exits 3 when it deployed but left computers someone is connected to.
+        run: |
+          code=0
+          sudo -n /srv/ozwell-computer/orchestrator/deploy/deploy.sh ${FORCE:+--force} "$COMMIT" || code=$?
+          if [ "$code" = 3 ]; then
+            echo "::warning title=Some computers were not updated::Someone was connected to some of them (bin/admin list on the host shows who). Run Deploy with force_update to update them anyway."
+            exit 0
+          fi
+          exit "$code"
+
+      - name: Public health check
+        # 204 once the orchestrator answers through the public reverse proxy.
+        run: |
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 3 -o /dev/null \
+            -w "GET $PUBLIC_URL/health: %{http_code}\n" "$PUBLIC_URL/health"

@@ -369,6 +369,90 @@ docker:// provider: also set `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) an
 `-f compose.yml -f compose.docker.yml` to the `docker compose` and `deploy/smoke.sh`
 commands.
 
+#### Continuous deployment (os.mieweb.org)
+
+Every push to `main` (except docs-only changes) is deployed to the orchestrator at
+`https://computer-mcp.os.mieweb.org` by [`deploy.yml`](../.github/workflows/deploy.yml),
+in the GitHub environment `os.mieweb.org`. It deploys `main`, not the latest release; the
+computers (`:main` images, git update channel) update to the head of `main`.
+
+On the host (`desktop-dev.os.mieweb.org`), the stack runs as root from
+`/srv/ozwell-computer` (root's checkout, at the deployed commit; `orchestrator/.env`,
+mode 600, holds every secret). The runner runs as `github-runner`, which isn't in the
+`docker` group and can't read `.env`. Its one sudo rule (`/etc/sudoers.d/ozwell-deploy`)
+lets it run `deploy/deploy.sh` as root, which is all the job does:
+`sudo -n /srv/ozwell-computer/orchestrator/deploy/deploy.sh [--force] <commit sha>`.
+
+`deploy.sh` is the part the runner controls, so it only checks the arguments, fetches
+`main` from GitHub and refuses a commit that isn't on it (the runner, or any job that
+reaches it, can only deploy what is on `main`) or that predates the deploy scripts, and
+checks it out. It then runs
+`deploy/rollout.sh` from that commit, so changes to the steps apply in the deploy that
+brings them:
+
+1. `docker compose build orchestrator`, then `docker rollout orchestrator` with its output
+   hidden (when the new orchestrator isn't healthy, it prints that container's logs, with
+   users and tool arguments), then `docker compose up -d`;
+2. restarts what doesn't see changed files by itself: Grafana for `provisioning/`, vmagent for
+   `vmagent/`, grafana-mcp for the RCA guide, compared with the last deploy that got this
+   far (`refs/deployed`), so a retry after a failure still restarts them;
+3. `bin/admin update --all` (operator `deploy`). Its output names owners and the people
+   connected, and this repo's Actions logs are public, so it is discarded; its audit lines
+   and traces are in Grafana (service `ozwell-computer-admin`).
+
+Computers with someone connected are not updated (the job ends with a warning), unless
+the run asked for it: **Actions → Deploy → Run workflow** with `force_update`, or always
+with the environment variable `FORCE_COMPUTER_UPDATES=true`. Stopped computers are
+skipped, as with `bin/admin`. **Run workflow** also takes the full sha of an older commit
+of `main`, to roll the orchestrator back. Extra compose files (the docker:// provider) go
+in `.env` as `COMPOSE_FILE=compose.yml:compose.docker.yml`, which every command reads.
+
+By hand on the host: `sudo /srv/ozwell-computer/orchestrator/deploy/deploy.sh <sha>`
+deploys, and `cd /srv/ozwell-computer/orchestrator && sudo docker compose exec -e
+OZWELL_ADMIN_OPERATOR=$USER orchestrator bin/admin list` runs the admin CLI (compose
+reads `.env`, hence `sudo`). Don't edit the checkout: a deploy refuses to overwrite local
+changes.
+
+Setting it up (once; any Debian/Ubuntu host with Docker):
+
+1. GitHub: create the environment `os.mieweb.org` (Settings → Environments), with
+   deployment branches limited to `main`. It needs no secrets. Since the repository is
+   public, keep fork pull request workflows requiring approval (Settings → Actions →
+   General), so a fork can't send its own workflow to the runner.
+2. The checkout, its `.env`, and docker rollout (for root):
+   ```bash
+   sudo git clone https://github.com/mieweb/ozwell-computer /srv/ozwell-computer
+   sudo install -m 600 <your .env> /srv/ozwell-computer/orchestrator/.env
+   sudo install -d /usr/local/lib/docker/cli-plugins
+   sudo curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-rollout \
+     https://github.com/wowu/docker-rollout/releases/download/v0.14/docker-rollout
+   sudo chmod 755 /usr/local/lib/docker/cli-plugins/docker-rollout
+   ```
+3. The runner's user and its one sudo rule:
+   ```bash
+   sudo useradd --system --create-home --home-dir /var/lib/github-runner \
+     --shell /usr/sbin/nologin github-runner
+   echo 'github-runner ALL=(root) NOPASSWD: /srv/ozwell-computer/orchestrator/deploy/deploy.sh' \
+     | sudo tee /etc/sudoers.d/ozwell-deploy
+   sudo chmod 440 /etc/sudoers.d/ozwell-deploy && sudo visudo -cf /etc/sudoers.d/ozwell-deploy
+   ```
+4. The runner: take the version and registration token from Settings → Actions → Runners →
+   New self-hosted runner (Linux, x64), then:
+   ```bash
+   v=2.339.1   # the page's version
+   sudo -u github-runner sh -c "cd /var/lib/github-runner && curl -fsSL https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-x64-$v.tar.gz | tar xz"
+   sudo /var/lib/github-runner/bin/installdependencies.sh
+   sudo -u github-runner sh -c 'cd /var/lib/github-runner && ./config.sh --unattended --url https://github.com/mieweb/ozwell-computer \
+     --token <token> --name os-mieweb-deploy --labels ozwell-deploy-os-mieweb'
+   sudo sh -c 'cd /var/lib/github-runner && ./svc.sh install github-runner && ./svc.sh start'
+   ```
+   CI's image job, which needs Docker, asks for the `computer-builder` label, so it never
+   lands on this runner.
+5. Deploy: **Actions → Deploy → Run workflow** (or wait for the next push). Moving an
+   existing stack to `/srv` this way keeps its data (same Compose project,
+   `ozwell-orchestrator`), but recreates the services whose bind mounts moved: the proxy is
+   down for a few seconds. Then remove the old checkout.
+
 ## Admin CLI
 
 `bin/admin` manages computers for every user with the orchestrator's own configuration
@@ -415,8 +499,10 @@ admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--time
   `--parallel` at a time (default 4), and prints the end of the upgrade log on failure.
 - **Output:** a table, or with `--json` one JSON object per computer (stdout; messages and
   the summary go to stderr). Tokens are never printed.
-- **Exit codes:** `0` all succeeded, `1` some failed or were skipped, `2` usage or
-  configuration error.
+- **Exit codes:** `0` all succeeded, `1` some failed (`create` and `delete`: or were
+  skipped), `2` usage or configuration error. `update` also exits `0` when it skipped
+  computers that are stopped or have updates off, and `3` when none failed but some were
+  skipped because someone was connected (`--force` updates them).
 - **Audit:** every create, delete and update is a structured log line on stderr
   (`component: admin`, with an `operator`). With the OTLP endpoints set (they are in
   `compose.yml`), the lines and the CLI's traces also go to VictoriaLogs and VictoriaTraces,
