@@ -269,6 +269,12 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
       for (let i = 0; i < 20; i++) expect((await f.ask(host, '/', { authorization: `Bearer wrong-${i}` })).statusCode).toBe(401);
       expect(listings()).toBe(before + 1); // bad tokens within 2 s share no further listing
       expect((await f.ask(host, '/', { authorization: 'Bearer guest-secret' })).statusCode).toBe(401); // the old token is gone
+      // A failing provider: one attempt per 2 s, and the last good listing still serves.
+      vi.mocked(f.provider.listAll).mockRejectedValue(new Error('provider down'));
+      vi.setSystemTime(Date.now() + 2500);
+      for (let i = 0; i < 20; i++) expect((await f.ask(`ozc-guess-${i}.computers.test`, '/')).statusCode).toBe(401);
+      expect(listings()).toBe(before + 2);
+      expect((await f.ask(host, '/api/v1/windows', { authorization: 'Bearer new-secret' })).statusCode).toBe(200);
     } finally { vi.useRealTimers(); }
   });
 

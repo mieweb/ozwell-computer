@@ -213,11 +213,11 @@ export class IdleController {
     return this.index.get(id);
   }
 
+  /** A failed listing keeps the last index, and still counts for the limit: no retry per request during a provider outage. */
   private reindex(): Promise<void> {
     this.indexing ??= this.provider.listAll().then((all) => {
       this.index = new Map(all.map((c) => [c.id, c]));
-      this.indexedAt = Date.now();
-    }).finally(() => { this.indexing = undefined; });
+    }).finally(() => { this.indexedAt = Date.now(); this.indexing = undefined; });
     return this.indexing;
   }
 
