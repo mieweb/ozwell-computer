@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { type Lifecycle, MAX_LEASE_MS } from '../lifecycle/state.js';
 import { errors, prop, record } from './schemas.js';
+import { eventStreams } from './sse.js';
 
 const status = record('Guest work and hibernation admission state', {
   last_activity_at: prop('integer', 'Last authenticated activity, in milliseconds since the Unix epoch'),
@@ -21,10 +22,16 @@ export default async function lifecycleRoutes(app: FastifyInstance, lifecycle: L
   app.post('/api/v1/lifecycle/prepare', {
     logLevel: 'warn',
     schema: {
-      ...schema('Close work admission only if the guest has been idle; returns not_idle (409) otherwise, or already_prepared (409) until resume'),
+      ...schema('Close work admission only if the guest has been idle (and end open event streams); returns not_idle (409) otherwise, or already_prepared (409) until resume'),
       body: record('Required idle grace', { idle_ms: prop('integer', 'Minimum time without activity', { minimum: 0, maximum: MAX_LEASE_MS }) }, { additionalProperties: false }),
     },
-  }, async (req) => lifecycle.prepare((req.body as { idle_ms: number }).idle_ms));
+  }, async (req) => {
+    const status = await lifecycle.prepare((req.body as { idle_ms: number }).idle_ms);
+    // Idle clients' event streams end now, rather than hanging across the save: a browser
+    // reconnects and gets 503, so an idle tab stops; an active viewer reopens it after waking.
+    for (const sse of eventStreams.values()) sse.end();
+    return status;
+  });
   app.post('/api/v1/lifecycle/resume', {
     schema: {
       ...schema('Reopen work admission after restore, save failure, or controller recovery'),

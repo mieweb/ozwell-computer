@@ -238,6 +238,20 @@ describe('guest lifecycle HTTP API', () => {
     } finally { await app.close(); }
   });
 
+  it('ends open event streams when it prepares', async () => {
+    const { app } = await make();
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const response = await fetch(`http://127.0.0.1:${(app.server.address() as { port: number }).port}/api/v1/events`, { headers: auth });
+      const reader = response.body!.getReader();
+      await reader.read(); // hello
+      expect((await app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 0 } })).statusCode).toBe(200);
+      let done = false;
+      while (!done) ({ done } = await reader.read());
+      expect(done).toBe(true);
+    } finally { await app.close(); }
+  });
+
   it('finishes MCP session cleanup without extending the idle grace', async () => {
     let now = 1000;
     const app = Fastify();
