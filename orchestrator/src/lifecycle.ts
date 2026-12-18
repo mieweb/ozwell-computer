@@ -4,6 +4,7 @@
 // waking a computer and the first request reaching it, with a short "wake" lease.
 import type { Computer, Provider } from './providers/types.ts';
 import { InstanceError } from './instance-client.ts';
+import { ComputerApi, type UpdateStatus } from './computer-api.ts';
 
 type Identity = Pick<Computer, 'owner' | 'token'>;
 
@@ -15,7 +16,11 @@ export interface LifecycleOptions {
   requestTimeoutMs?: number;
   /** The wake lease (default 60 s). */
   wakeLeaseMs?: number;
-  log?: { info(o: object, message: string): void; warn(o: object, message: string): void };
+  /** Install an available update on an idle computer instead of saving it (default true). */
+  autoUpdate?: boolean;
+  /** Ask the computer's release source again when its last check is older than this (default 1 h). */
+  updateCheckMs?: number;
+  log?: { info(o: object, message: string): void; warn(o: object, message: string): void; error(o: object, message: string): void };
 }
 
 /** Lookups of unknown ids, and of known ids whose cached token didn't match, share one listing at most this often. */
@@ -44,6 +49,8 @@ export class IdleController {
   private requestTimeoutMs: number;
   /** A computer woken less than half of this ago is reused without asking the guest again. */
   private wakeLeaseMs: number;
+  readonly autoUpdate: boolean;
+  private updateCheckMs: number;
   private log?: LifecycleOptions['log'];
 
   constructor(provider: Provider, opts: LifecycleOptions = {}) {
@@ -54,7 +61,9 @@ export class IdleController {
     this.readyTimeoutMs = opts.readyTimeoutMs ?? 40_000;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? 10_000;
     this.wakeLeaseMs = opts.wakeLeaseMs ?? 60_000;
-    for (const [name, value] of Object.entries({ idleMs: this.idleMs, pollMs: this.pollMs, readyTimeoutMs: this.readyTimeoutMs, requestTimeoutMs: this.requestTimeoutMs, wakeLeaseMs: this.wakeLeaseMs })) {
+    this.autoUpdate = opts.autoUpdate ?? true;
+    this.updateCheckMs = opts.updateCheckMs ?? 3_600_000;
+    for (const [name, value] of Object.entries({ idleMs: this.idleMs, pollMs: this.pollMs, readyTimeoutMs: this.readyTimeoutMs, requestTimeoutMs: this.requestTimeoutMs, wakeLeaseMs: this.wakeLeaseMs, updateCheckMs: this.updateCheckMs })) {
       if (!Number.isSafeInteger(value) || value < (name === 'idleMs' ? 0 : 1) || value > 86_400_000) throw new Error(`invalid lifecycle ${name}`);
     }
     this.log = opts.log;
@@ -163,7 +172,46 @@ export class IdleController {
     });
   }
 
-  async hibernate(id: string, idleMs = 0, expected?: Identity): Promise<Computer> {
+  /**
+   * The update an idle, prepared computer should install, if any. Reading the update status
+   * and checking the release source are passive in the guest (no activity, allowed while
+   * prepared). A check older than updateCheckMs is refreshed: the computer itself checks a
+   * release channel only every few hours. Failures never stop the save.
+   *
+   * A computer whose last upgrade failed isn't asked to try again: it is saved, and stays on
+   * its version until an admin intervenes (admin update), so a release that fails to install
+   * can't keep idle computers awake retrying it. The failure is logged at error.
+   */
+  private async pendingUpdate(c: Computer): Promise<UpdateStatus | null> {
+    try {
+      const api = new ComputerApi(c, this.requestTimeoutMs);
+      let s = await api.updateStatus();
+      if (!s.supported || ['requested', 'running'].includes(s.upgrade?.state)) return null;
+      if (s.upgrade?.state === 'failed') {
+        this.log?.error({ instance: c.id, current: s.current, latest: s.latest, at: s.upgrade.at }, 'idle update failed; saving the computer without retrying');
+        return null;
+      }
+      const checked = s.checked_at ? Date.parse(s.checked_at) : 0;
+      if (!(Date.now() - checked < this.updateCheckMs)) s = await api.checkUpdate();
+      // A failed check keeps the release found earlier (available stays true), but the source
+      // is unreachable and the upgrade would fail the same way: save, and try after a good check.
+      if (s.error) {
+        this.log?.warn({ instance: c.id, err: s.error }, 'update check failed; saving without updating');
+        return null;
+      }
+      return s.available ? s : null;
+    } catch (e) {
+      this.log?.warn({ instance: c.id, err: (e as Error).message }, 'could not check for an update; saving anyway');
+      return null;
+    }
+  }
+
+  /**
+   * Save an idle computer. With update (idle sweeps, when autoUpdate is on), a computer with an
+   * update available installs it instead: nobody is using it, and the next sweep saves it
+   * once the upgrade is done and it has been idle again for the full grace.
+   */
+  async hibernate(id: string, idleMs = 0, expected?: Identity, update = false): Promise<Computer> {
     return this.lock(id, async () => {
       const c = await this.current(id, expected);
       if (c.hibernated && c.stopped) return c;
@@ -177,6 +225,15 @@ export class IdleController {
       }
       if (prepared.status === 409) throw new InstanceError('not_idle', `computer ${id} has connections, work, keep-awake leases, or recent activity`);
       if (!prepared.ok) throw new InstanceError('target_unavailable', `computer ${id} could not prepare for hibernation (HTTP ${prepared.status})`);
+      const pending = update && this.autoUpdate ? await this.pendingUpdate(c) : null;
+      if (pending) {
+        // The guest refuses updates while prepared: reopen (which restarts its idle grace),
+        // then apply. While the upgrade runs, the guest reports itself busy and won't prepare.
+        await this.checked(c, '/resume', 'POST', {});
+        await new ComputerApi(c, this.requestTimeoutMs).applyUpdate();
+        this.log?.info({ instance: id, from: pending.current, to: pending.latest }, 'updating idle computer before it hibernates');
+        throw new InstanceError('not_idle', `computer ${id} is installing ozwell-computer ${pending.latest}`);
+      }
       try {
         const saved = await this.provider.hibernate!(id);
         if (!saved.hibernated || !saved.stopped) throw new Error(`computer ${id} did not reach a saved, stopped state`);
@@ -252,7 +309,7 @@ export class IdleController {
     this.enumeration ??= this.reindex().then(() => {
       for (const c of this.index.values()) {
         if (this.closed || this.stopping || c.stopped || this.saves.has(c.id) || this.awakeComputer(c.id)) continue;
-        const save = this.hibernate(c.id, this.idleMs, c).then(() => {}).catch(e => {
+        const save = this.hibernate(c.id, this.idleMs, c, true).then(() => {}).catch(e => {
           if (!(e instanceof InstanceError && e.reason === 'not_idle')) this.log?.warn({ instance: c.id, err: (e as Error).message }, 'idle hibernation failed; retaining computer state');
         }).finally(() => { this.saves.delete(c.id); });
         this.saves.set(c.id, save);

@@ -15,7 +15,6 @@ import { deleteCookies, getCookies, setCookie } from '../browser/cookies.js';
 import { needBridge } from '../browser/bridge.js';
 import { m } from '../metrics.js';
 import { retainRequestWork, streamEstablished } from '../lifecycle/admission.js';
-import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
 
@@ -53,20 +52,12 @@ const Coord = {
 };
 const Mods = z.array(z.string()).optional().describe('Modifiers held during the action: ctrl, shift, alt, super');
 
-/** Added to every tool result while the last check found an update that isn't being installed yet. */
-export function updateNotice(s: UpdateStatus | null): string | null {
-  if (!s?.supported || !s.available || upgrading(s)) return null;
-  return `Update available: ozwell-computer ${s.latest} (installed: ${s.current}). Call update_computer to install it. ` +
-    'You may finish your current task first, but install it before you start your next turn that uses this computer.';
-}
-
 function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
     instructions:
       'Controls a Linux X11 desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ' +
-      'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
-      'When a tool result says an update is available, call update_computer at the next break in your work.',
+      'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot.',
   });
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
@@ -88,8 +79,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         return res;
       }, { traceparent: meta?.traceparent ?? extra?.requestInfo?.headers?.traceparent });
       m.mcpToolCalls.inc({ tool: name, outcome: r.isError ? 'error' : 'ok' });
-      const notice = updateNotice(ctx.updater?.cached() ?? null);
-      return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
+      return r;
     });
 
   mcp.registerTool('screenshot', {
@@ -197,7 +187,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
     async (a) => wrap(async () => text({ generation: await desktop.ctl().clipboard.write({ text: a.text }) })));
 
   mcp.registerTool('update_computer', {
-    description: 'Install the ozwell-computer update that tool results announce. The server restarts while it installs ' +
+    description: 'Install an available ozwell-computer update, if any. Only when asked to: the orchestrator updates idle computers itself. The server restarts while it installs ' +
       '(the desktop and its apps keep running), so tool calls fail for a short while, or several minutes when it builds from git: ' +
       'wait, then retry.',
     inputSchema: {},

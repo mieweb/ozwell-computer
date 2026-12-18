@@ -7,7 +7,7 @@
 //   bin/admin list   [--user <id|email>] [--json]
 //   bin/admin create --user <id> [--email <email>] [--name <name>] [--id <id>] [--wait] [--timeout <d>] [--json]
 //   bin/admin delete (--id <id>… | --user <id|email> | --all) [--yes] [--json]
-//   bin/admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--timeout <d>] [--force] [--json]
+//   bin/admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--timeout <d>] [--force] [--wake] [--json]
 //   (also `npm run -s admin -- <command>`). Any command: --operator <name> (or
 //   OZWELL_ADMIN_OPERATOR) records who ran it in the audit log.
 //
@@ -46,7 +46,7 @@ const USAGE = `usage:
   admin list   [--user <id|email>] [--json]
   admin create --user <id> [--email <email>] [--name <display name>] [--id <id>] [--wait] [--timeout <duration>] [--json]
   admin delete (--id <id>... | --user <id|email> | --all) [--yes] [--json]
-  admin update (--id <id>... | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--json]
+  admin update (--id <id>... | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--wake] [--json]
 durations: 90s, 15m, 1h, 500ms (a bare number is seconds)`;
 
 /** "15m", "90s", "500ms", "1h", or bare seconds. */
@@ -254,9 +254,37 @@ export interface UpdateResult {
 const UPDATE_OK = new Set<UpdateResult['outcome']>(['updated', 'unchanged', 'current']);
 const TERMINAL = new Set(['succeeded', 'unchanged', 'failed']);
 
-async function updateOne(deps: AdminDeps, c: Computer, o: { force: boolean; timeoutMs: number }): Promise<UpdateResult> {
+/**
+ * Start a stopped or hibernated computer for --wake and wait until it serves. A restored
+ * computer is still prepared for its save (admission closed): reopen it, as the
+ * orchestrator does when it wakes one. Its idle controller saves it again later.
+ */
+async function wake(deps: AdminDeps, c: Computer, timeoutMs: number): Promise<Computer | string> {
+  deps.audit({ action: 'wake', instance: c.id, owner: observedOwner(c), reason: 'update' }, 'admin update --wake');
+  const started = await deps.provider.start(c.id);
+  const { c: now, ready } = await waitReady(deps.provider, started, timeoutMs, true, deps.readyIntervalMs ?? 1500);
+  if (!now || !ready) return `did not become ready after starting (status ${now?.status ?? 'missing'})`;
+  const r = await fetch(`${now.internalUrl!.replace(/\/+$/, '')}/api/v1/lifecycle/resume`, {
+    method: 'POST', headers: { authorization: `Bearer ${now.token}`, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000),
+  });
+  await r.body?.cancel();
+  // 404: a computer without idle hibernation (nothing to reopen).
+  if (!r.ok && r.status !== 404) return `could not reopen it after starting (HTTP ${r.status})`;
+  return now;
+}
+
+async function updateOne(deps: AdminDeps, c: Computer, o: { force: boolean; wake: boolean; timeoutMs: number }): Promise<UpdateResult> {
   const base = { id: c.id };
-  if (c.stopped) return { ...base, outcome: 'stopped', detail: settling(c) ? 'still starting' : `status ${c.status}` };
+  if (c.stopped && o.wake && !settling(c)) {
+    try {
+      const woken = await wake(deps, c, Math.min(o.timeoutMs, 5 * 60_000));
+      if (typeof woken === 'string') return { ...base, outcome: 'failed', detail: woken };
+      c = woken;
+    } catch (e) {
+      return { ...base, outcome: 'failed', detail: `could not start it: ${(e as Error).message}` };
+    }
+  }
+  if (c.stopped) return { ...base, outcome: 'stopped', detail: settling(c) ? 'still starting' : `status ${c.status}${o.wake ? '' : ' (--wake starts it)'}` };
   let api: ComputerApi;
   try { api = new ComputerApi(c); } catch (e) { return { ...base, outcome: 'failed', detail: (e as Error).message }; }
   const deadline = Date.now() + o.timeoutMs;
@@ -323,7 +351,7 @@ async function update(deps: AdminDeps, args: string[]): Promise<number> {
     args, strict: true,
     options: {
       id: { type: 'string', multiple: true }, user: { type: 'string' }, all: { type: 'boolean' },
-      parallel: { type: 'string' }, timeout: { type: 'string' }, force: { type: 'boolean' }, json: { type: 'boolean' },
+      parallel: { type: 'string' }, timeout: { type: 'string' }, force: { type: 'boolean' }, wake: { type: 'boolean' }, json: { type: 'boolean' },
     },
   });
   const sel = selection(values);
@@ -341,7 +369,7 @@ async function update(deps: AdminDeps, args: string[]): Promise<number> {
     if (r.log) deps.out(tail(r.log));
   };
   const results = await pool(targets, parallel, async (c) => {
-    const r = await updateOne(deps, c, { force: !!values.force, timeoutMs });
+    const r = await updateOne(deps, c, { force: !!values.force, wake: !!values.wake, timeoutMs });
     report(r); // as each finishes: updates take minutes
     return r;
   });

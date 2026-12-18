@@ -21,7 +21,7 @@ const matches = (expected: string, given: unknown) => tokenOk(expected, typeof g
  * interaction wakes it: an idle tab's stream reconnecting must not (the guest doesn't count
  * an open stream as keeping it awake either), so it gets 503 while the computer sleeps.
  */
-const PASSIVE = new Set(['/health', '/api/v1/metrics', '/api/v1/lifecycle', '/api/v1/logs/entries', '/api/v1/traces', '/api/v1/events', '/mcp']);
+const PASSIVE = new Set(['/health', '/api/v1/metrics', '/api/v1/lifecycle', '/api/v1/update', '/api/v1/logs/entries', '/api/v1/traces', '/api/v1/events', '/mcp']);
 const passive = (method: string, path: string) => (['GET', 'HEAD'].includes(method) &&
   (PASSIVE.has(path) || /^\/api\/v1\/exec\/jobs\/[^/]+\/stream$/.test(path))) || (method === 'DELETE' && path === '/mcp');
 const PAGE = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; form-action 'self'; base-uri 'none'" };

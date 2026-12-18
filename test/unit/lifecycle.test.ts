@@ -216,6 +216,9 @@ describe('guest lifecycle HTTP API', () => {
       expect((await request('GET', '/api/v1/logs/entries?follow=1')).statusCode).toBe(501);
       expect((await app.inject('/files/tmp/lifecycle.txt?sig=invalid')).statusCode).toBe(403);
       await app.inject('/api/v1/capabilities'); // denied attempts do not keep it awake
+      // The orchestrator asks about updates before saving an idle computer: passive too.
+      const updateRead = await request('GET', '/api/v1/update');
+      const updateCheck = await request('POST', '/api/v1/update/check');
       const after = (await request('GET', '/api/v1/lifecycle')).json();
       expect(after.last_activity_at).toBe(before.last_activity_at);
       expect(after).toMatchObject({ active_requests: 0, connections: 0, running_jobs: 0, busy: false, leases: 0, prepared: false });
@@ -233,6 +236,10 @@ describe('guest lifecycle HTTP API', () => {
       expect(blocked.headers['retry-after']).toBe('1');
       expect((await app.inject(signed.json().url)).statusCode).toBe(503);
       expect(blocked.json().error.reason).toBe('hibernating');
+      // ...and allowed while prepared (whatever they answer without an updater here).
+      expect((await request('GET', '/api/v1/update')).statusCode).toBe(updateRead.statusCode);
+      expect((await request('POST', '/api/v1/update/check')).statusCode).toBe(updateCheck.statusCode);
+      expect(updateRead.statusCode).not.toBe(503);
       expect((await request('POST', '/api/v1/lifecycle/resume', {})).json().prepared).toBe(false);
       expect((await request('GET', '/api/v1/capabilities')).statusCode).toBe(200);
     } finally { await app.close(); }

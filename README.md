@@ -413,8 +413,9 @@ A connected viewer or terminal (WebSocket) keeps the desktop awake. Opening an e
 stream counts as activity, but an open one doesn't keep it awake: a client that vanished
 can't close it. A successful prepare ends open event streams, `GET /mcp` included. A disconnected client's command or MCP call stays active until the work
 finishes. Health checks,
-metrics scrapes, journal and trace pulls, MCP session cleanup, and lifecycle status
-reads leave the idle timer alone. Desktop applications can stay open while the computer hibernates.
+metrics scrapes, journal and trace pulls, MCP session cleanup, lifecycle status reads,
+and update status reads and checks leave the idle timer alone (update reads and checks
+also work while prepared). Desktop applications can stay open while the computer hibernates.
 
 After a successful prepare, the controller saves the computer using its host runtime
 (for example, libvirt managed save). New work receives `503 hibernating` with a
@@ -448,12 +449,10 @@ try `description_contains`. `get_ui_tree` includes nonempty descriptions and omi
 empty ones to keep the response compact. These search options also apply to
 `POST /api/v1/a11y/find`.
 
-**Updates:** while the last update check found a newer version that isn't being
-installed yet, every tool result ends with a text item saying so and asking the agent
-to call `update_computer` before its next turn that uses the computer (it may finish the
-current task first). The tool doesn't run a check itself. `update_computer` requests the
-upgrade (like `POST /api/v1/update/apply`) and returns at once; the server restarts once
-the update is installed, so tool calls fail briefly and should be retried.
+**Updates:** tool results don't announce updates; an orchestrator updates idle
+computers itself. `update_computer` requests the upgrade on demand (like `POST
+/api/v1/update/apply`) and returns at once, without running a check itself; the server
+restarts once the update is installed, so tool calls fail briefly and should be retried.
 
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
 /api/v1/browser/cookies`) read and change the cookies of the desktop's Firefox, so an agent
