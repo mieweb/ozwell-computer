@@ -13,10 +13,9 @@ continues the work: each one shows what a single request changed and why.
 - When you push to a branch with an open PR, update the PR description in the same step
   so it matches what the branch now does (paths, behaviour, testing).
 - When addressing PR review comments that request changes, fix each comment in its own
-  commit, even when one prompt asks for several, so a reviewer can match each fix to its
-  comment. Combine fixes in one commit only when they touch the same code, or when
-  fixing one without the other would leave the code broken; say in the message which
-  comments it covers.
+  commit, so a reviewer can match each fix to its comment. Combine fixes in one commit
+  only when they touch the same code, or when fixing one without the other would leave
+  the code broken; say in the message which comments it covers.
 
 ## Testing changes locally
 
