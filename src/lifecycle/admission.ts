@@ -14,6 +14,7 @@ function excluded(req: FastifyRequest) {
 
 interface RequestWork {
   begin(): () => void;
+  established(): void;
   terminal(): void;
   transportEnded(): void;
   replying(): void;
@@ -25,6 +26,18 @@ const requestWork = new AsyncLocalStorage<RequestWork>();
 export async function retainRequestWork<T>(fn: () => Promise<T>): Promise<T> {
   const finish = requestWork.getStore()?.begin();
   try { return await fn(); } finally { finish?.(); }
+}
+
+/**
+ * A server-sent event stream has started: from here the request stops holding the computer
+ * awake. SSE has no channel back, so a client that vanished (a sleeping laptop, a dropped
+ * network) can't be detected, and the keepalives make every hop look busy. Setting up the
+ * stream (opening it counts as activity) is held like any request, so a prepare can't slip
+ * in before it starts. Called by openSse() and before the MCP SDK takes over GET /mcp,
+ * whose handler stays pending for the stream's whole life.
+ */
+export function streamEstablished(): void {
+  requestWork.getStore()?.established();
 }
 
 type Work = (this: FastifyInstance, ...args: any[]) => any;
@@ -111,23 +124,17 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
     // The orchestrator reaps unused MCP sessions. Let teardown finish before
     // preparing, without restarting the idle grace period for an absent user.
     const countActivity = !(path === '/mcp' && req.method === 'DELETE');
-    // Server-sent event streams count as activity when they open, but an open one doesn't keep
-    // the computer awake: SSE has no channel back, so a client that vanished (a sleeping laptop,
-    // a dropped network) can't be detected, and the keepalives make every hop look busy. Work
-    // they report is held by its own request or job. Not tracked further: GET /mcp's handler
-    // stays pending for the stream's whole life.
-    if (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream')) {
-      lifecycle.enter(false, countActivity)();
-      return;
-    }
+    // Only WebSockets count as connections; event streams are released once they start
+    // (streamEstablished).
     let leave = lifecycle.enter(upgrade, countActivity);
     let released = false;
     let executions = 0;
     let terminal = false;
     let transportEnded = false;
+    let streaming = false;
     const replyObservers = new Set<() => void>();
     const release = () => {
-      if (!released && terminal && transportEnded && executions === 0) {
+      if (!released && (streaming || (terminal && transportEnded && executions === 0))) {
         released = true;
         leave();
       }
@@ -136,7 +143,7 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
       begin() {
         // A delayed SDK callback must acquire admission again if its adapter has
         // already finished, and must fail before starting if prepare won the race.
-        if (released) {
+        if (released && !streaming) {
           leave = lifecycle.enter(false, countActivity);
           released = false;
         }
@@ -150,6 +157,7 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
         };
       },
       terminal() { terminal = true; release(); },
+      established() { streaming = true; release(); },
       transportEnded() { transportEnded = true; release(); },
       replying() { for (const fn of [...replyObservers]) fn(); },
       observeReply(fn) { replyObservers.add(fn); return () => { replyObservers.delete(fn); }; },

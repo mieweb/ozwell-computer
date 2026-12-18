@@ -238,18 +238,51 @@ describe('guest lifecycle HTTP API', () => {
     } finally { await app.close(); }
   });
 
-  it('ends open event streams when it prepares', async () => {
+  it('ends open event streams, GET /mcp included, when it prepares', async () => {
     const { app } = await make();
     await app.listen({ host: '127.0.0.1', port: 0 });
+    const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
     try {
-      const response = await fetch(`http://127.0.0.1:${(app.server.address() as { port: number }).port}/api/v1/events`, { headers: auth });
-      const reader = response.body!.getReader();
-      await reader.read(); // hello
+      const init = await fetch(base + '/mcp', { method: 'POST', headers: { ...auth, accept: 'application/json, text/event-stream', 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } }) });
+      await init.text();
+      const session = { 'mcp-session-id': init.headers.get('mcp-session-id')!, 'mcp-protocol-version': '2025-06-18' };
+      await (await fetch(base + '/mcp', { method: 'POST', headers: { ...auth, ...session, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })).text();
+      const events = await fetch(base + '/api/v1/events', { headers: auth });
+      const mcp = await fetch(base + '/mcp', { headers: { ...auth, ...session, accept: 'text/event-stream' } });
+      expect(mcp.status).toBe(200);
+      const readers = [events.body!.getReader(), mcp.body!.getReader()];
+      await readers[0].read(); // hello
+      await vi.waitFor(async () => expect((await app.inject({ url: '/api/v1/lifecycle', headers: auth })).json()).toMatchObject({ active_requests: 0, connections: 0 }));
       expect((await app.inject({ method: 'POST', url: '/api/v1/lifecycle/prepare', headers: auth, payload: { idle_ms: 0 } })).statusCode).toBe(200);
-      let done = false;
-      while (!done) ({ done } = await reader.read());
-      expect(done).toBe(true);
+      for (const reader of readers) {
+        let done = false;
+        while (!done) ({ done } = await reader.read());
+      }
     } finally { await app.close(); }
+  });
+
+  it('holds an event stream until it has started, then lets go', async () => {
+    const app = Fastify();
+    registerAuth(app, { token: 'secret-token' });
+    const lifecycle = new Lifecycle(idle);
+    registerLifecycle(app, lifecycle, false);
+    let setUp!: () => void;
+    const ready = new Promise<void>((resolve) => { setUp = resolve; });
+    // Like the job stream, which reads the job before opening the stream.
+    app.get('/stream', async (_req, reply) => { await ready; openSse(reply, '/stream').send('hello', {}); });
+    await app.listen({ host: '127.0.0.1', port: 0 });
+    const abort = new AbortController();
+    try {
+      const response = fetch(`http://127.0.0.1:${(app.server.address() as { port: number }).port}/stream`, { headers: auth, signal: abort.signal });
+      await vi.waitFor(async () => expect((await lifecycle.status()).active_requests).toBe(1));
+      await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+      setUp();
+      await (await response).body!.getReader().read();
+      expect(await lifecycle.status()).toMatchObject({ active_requests: 0, connections: 0 });
+      await expect(lifecycle.prepare(0)).resolves.toMatchObject({ prepared: true });
+    } finally { setUp(); abort.abort(); await app.close(); }
   });
 
   it('finishes MCP session cleanup without extending the idle grace', async () => {

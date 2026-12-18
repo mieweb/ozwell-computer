@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { type Lifecycle, MAX_LEASE_MS } from '../lifecycle/state.js';
 import { errors, prop, record } from './schemas.js';
 import { eventStreams } from './sse.js';
+import { closeMcpStreams } from '../mcp/server.js';
 
 const status = record('Guest work and hibernation admission state', {
   last_activity_at: prop('integer', 'Last authenticated activity, in milliseconds since the Unix epoch'),
@@ -30,6 +31,7 @@ export default async function lifecycleRoutes(app: FastifyInstance, lifecycle: L
     // Idle clients' event streams end now, rather than hanging across the save: a browser
     // reconnects and gets 503, so an idle tab stops; an active viewer reopens it after waking.
     for (const sse of eventStreams.values()) sse.end();
+    closeMcpStreams();
     return status;
   });
   app.post('/api/v1/lifecycle/resume', {
