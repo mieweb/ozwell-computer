@@ -90,6 +90,7 @@ operations?.start();
 const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
 const app = await buildServer({
   provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger, lifecycle,
+  lifecycleOwned: true,
 });
 app.log.info({ provider: provider.scheme, tools: catalog.length, idleMs: lifecycle?.idleMs, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
@@ -114,5 +115,9 @@ logPuller?.start();
 if (env.ORCHESTRATOR_LOG_SHIP_URL) app.log.info({ shipUrl: env.ORCHESTRATOR_LOG_SHIP_URL }, 'pulling instance logs');
 if (traceShipUrl) app.log.info({ traceShipUrl }, 'pulling instance traces');
 
-const stop = () => Promise.all([app.close(), internal?.close(), logPuller?.stop()]).then(shutdownTelemetry).then(() => process.exit(0));
+// Stop saving first; waking stays possible until both listeners have drained their
+// accepted requests (MCP calls, and Caddy's /wake checks), which share the controller.
+const stop = () => Promise.resolve(lifecycle?.stop())
+  .then(() => Promise.all([app.close(), internal?.close(), logPuller?.stop()]))
+  .then(() => lifecycle?.close()).then(shutdownTelemetry).then(() => process.exit(0));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { void stop(); });

@@ -322,6 +322,15 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     expect(f.provider.start).toHaveBeenCalledTimes(1); // only the other replica's start
   });
 
+  it('leaves a shared controller to its owner when the MCP server closes first', async () => {
+    const f = await setup();
+    await f.controller.hibernate('ozc-test');
+    const mcp = await buildServer({ provider: f.provider, lifecycle: f.controller, lifecycleOwned: true, client: new InstanceClient(), psk: 'x', version: 'test', catalog: [] });
+    await mcp.close(); // the public listener drained first
+    const viewer = await f.ask('ozc-test.computers.test', '/', { cookie: 'ozwell_computer_token=guest-secret' });
+    expect([viewer.statusCode, viewer.headers['x-ozwell-upstream']]).toEqual([200, f.upstream]); // /wake still restores it
+  });
+
   it('asks a page load to retry while the computer is still starting', async () => {
     const f = await setup();
     await f.controller.hibernate('ozc-test');

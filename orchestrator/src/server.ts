@@ -33,6 +33,8 @@ export interface ServerOptions extends OrchestratorDeps {
   /** Pre-shared key Ozwell sends as `Authorization: Bearer <psk>`; null disables auth (dev only). */
   psk: string | null;
   logger?: boolean | object;
+  /** The caller closes the lifecycle controller (it is shared with another server). */
+  lifecycleOwned?: boolean;
 }
 
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
@@ -89,6 +91,8 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
   app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
 
-  app.addHook('onClose', async () => { await opts.lifecycle?.close(); opts.client.close(); opts.operations?.stop(); });
+  // The controller may be shared with the internal listener's /wake: its owner closes it once
+  // every server has drained (cli.ts). Without an owner, close it here.
+  app.addHook('onClose', async () => { if (!opts.lifecycleOwned) await opts.lifecycle?.close(); opts.client.close(); opts.operations?.stop(); });
   return app;
 }
