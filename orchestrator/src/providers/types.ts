@@ -24,6 +24,8 @@ export interface Computer {
   status: string;
   /** Stopped (e.g. by the platform when idle) and needs start() before use. */
   stopped: boolean;
+  /** Put to sleep by the idle controller: a viewer or desktop tool wakes it (restoring saved state, where the provider keeps it). */
+  hibernated?: boolean;
   createdAt?: string;
   /** Base URL the orchestrator uses to reach the instance (API + MCP). */
   internalUrl?: string;
@@ -64,6 +66,15 @@ export interface Provider {
   create(opts: CreateOptions): Promise<Computer>;
   /** Start a stopped computer. May return before it is ready to serve. */
   start(id: string): Promise<Computer>;
+  /** Viewer origin with {id} as a DNS label, routed through Caddy's /wake check (wake.ts). */
+  readonly publicUrl?: string;
+  /** Save execution state if the platform can, stop the computer, and release its resources. */
+  hibernate?(id: string): Promise<Computer>;
+  /** hibernate() saves memory, so open applications and unsaved work survive it. */
+  readonly preservesMemory?: boolean;
+  /** Serialize lifecycle changes per id across every orchestrator replica sharing the
+   * provider, independently of other ids. Not reentrant. */
+  withLock?<T>(id: string, fn: () => Promise<T>, purpose?: 'destroy'): Promise<T>;
   /** Destroy a computer and its storage. */
   destroy(id: string): Promise<void>;
 }

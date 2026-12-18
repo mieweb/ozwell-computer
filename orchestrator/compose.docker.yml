@@ -3,10 +3,15 @@
 services:
   orchestrator:
     environment:
-      PROVIDER_URI: docker:///var/run/docker.sock?network=ozwell-computers
+      # Add &public_url=http://{id}.computers.localhost:8092 to reach viewers through the
+      # proxy and let idle computers sleep (README.md, "Idle hibernation").
+      PROVIDER_URI: ${DOCKER_PROVIDER_URI:-docker:///var/run/docker.sock?network=ozwell-computers}
     group_add: ["${DOCKER_GID:?set DOCKER_GID in .env}"]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+    networks: [default, computers]
+  # Viewers behind the proxy (public_url) are proxied straight to the computers.
+  proxy:
     networks: [default, computers]
 
 networks:

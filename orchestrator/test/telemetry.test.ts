@@ -23,6 +23,21 @@ const fake: Provider = {
 };
 
 describe('instrumentProvider', () => {
+  it('preserves the optional save and lock capabilities of the original provider', async () => {
+    expect(instrumentProvider(fake).hibernate).toBeUndefined();
+    expect(instrumentProvider(fake).withLock).toBeUndefined();
+    const provider: Provider = {
+      ...fake,
+      publicUrl: 'https://{id}.example.test',
+      async withLock(id, fn) { expect(this).toBe(provider); expect(id).toBe(comp.id); return fn(); },
+      async hibernate(id) { expect(this).toBe(provider); return { ...comp, id, hibernated: true }; },
+    };
+    const wrapped = instrumentProvider(provider);
+    expect(wrapped.publicUrl).toBe(provider.publicUrl);
+    expect(await wrapped.withLock!(comp.id, () => wrapped.hibernate!(comp.id))).toMatchObject({ hibernated: true });
+    expect(exporter.getFinishedSpans().map(s => s.name)).toEqual(['provider.hibernate']);
+  });
+
   it('wraps every method in a provider.<method> span and reports timings', async () => {
     const calls: any[] = [];
     const p = instrumentProvider(fake, (c) => calls.push(c));

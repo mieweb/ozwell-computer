@@ -5,12 +5,14 @@
 //   GET /metrics                 the orchestrator's own metrics
 //   GET /sd                      Prometheus http_sd targets, one per running computer
 //   GET /instances/:id/metrics   scrape proxy: the computer's /api/v1/metrics with its token
+//   GET /wake                    Caddy's viewer check (wake.ts), token in X-Ozwell-Gateway-Token
 import { Readable } from 'node:stream';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { tokenOk } from './server.ts';
 import { untraced } from './untraced.ts';
 import type { Metrics } from './metrics.ts';
 import type { Computer, Provider } from './providers/types.ts';
+import { wakeRoutes, type WakeOptions } from './wake.ts';
 
 export interface InternalServerOptions {
   metrics: Metrics;
@@ -26,6 +28,8 @@ export interface InternalServerOptions {
   scrapeTimeoutMs?: number;
   /** Bearer token required on every route but /health; undefined means none. */
   token?: string;
+  /** Serve GET /wake for viewers behind Caddy (needs idle hibernation). */
+  wake?: WakeOptions;
   logger?: boolean | object;
 }
 
@@ -52,8 +56,9 @@ export async function buildInternalServer(opts: InternalServerOptions): Promise<
     const token = opts.token;
     app.addHook('onRequest', async (req, reply) => {
       if (req.url === '/health') return;
-      const m = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '');
-      if (!tokenOk(token, m?.[1])) {
+      const given = req.url.split('?')[0] === '/wake'
+        ? req.headers['x-ozwell-gateway-token'] : /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1];
+      if (!tokenOk(token, typeof given === 'string' ? given : undefined)) {
         return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
       }
     });
@@ -93,6 +98,7 @@ export async function buildInternalServer(opts: InternalServerOptions): Promise<
     return reply.type(opts.metrics.registry.contentType).send(await opts.metrics.registry.metrics());
   }));
 
+  if (opts.wake) wakeRoutes(app, opts.wake);
   if (!provider) return app;
 
   const address = opts.sdAddress ?? '127.0.0.1:8091';

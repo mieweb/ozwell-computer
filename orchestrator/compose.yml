@@ -43,8 +43,13 @@ services:
     # --watch reloads on changes; a reload, unlike a restart, keeps calls in progress.
     command: [caddy, run, --config, /etc/caddy/Caddyfile, --adapter, caddyfile, --watch]
     volumes: [./deploy/caddy:/etc/caddy:ro]
+    # For computer viewers (:8092), which ask the internal listener's /wake first.
+    environment:
+      ORCHESTRATOR_INTERNAL_TOKEN: ${ORCHESTRATOR_INTERNAL_TOKEN:?set ORCHESTRATOR_INTERNAL_TOKEN in .env}
+      CADDY_TRUSTED_PROXIES: ${CADDY_TRUSTED_PROXIES:-}
     ports:
       - "${ORCHESTRATOR_BIND:-127.0.0.1}:${ORCHESTRATOR_PUBLISH_PORT:-8090}:8090"
+      - "${ORCHESTRATOR_BIND:-127.0.0.1}:${COMPUTERS_PUBLISH_PORT:-8092}:8092"
 
   victoriametrics:
     image: victoriametrics/victoria-metrics:v1.156.0

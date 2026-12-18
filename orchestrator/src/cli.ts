@@ -33,6 +33,7 @@ import { isReady, loadCatalog } from './mcp.ts';
 import { buildServer } from './server.ts';
 import { instrumentProvider } from './instrument-provider.ts';
 import { shutdownTelemetry } from './telemetry.ts';
+import { IdleController } from './lifecycle.ts';
 import { Metrics } from './metrics.ts';
 import { buildInternalServer } from './internal-server.ts';
 import { OperationTracker } from './operations.ts';
@@ -64,6 +65,18 @@ const logger = { level: env.LOG_LEVEL || 'info', redact: ['req.headers.authoriza
 const metrics = new Metrics();
 
 const provider = instrumentProvider(await providerFromUri(uri as string, env), metrics.onProviderCall);
+if (!provider.hibernate && env.ORCHESTRATOR_IDLE_MS !== undefined && env.ORCHESTRATOR_IDLE_MS !== '0') {
+  die('ORCHESTRATOR_IDLE_MS requires a hibernation-capable provider');
+}
+const readMs = (key: string, fallback: number, min: number) => {
+  const raw = env[key];
+  const n = raw === undefined ? fallback : Number(raw);
+  if ((raw !== undefined && !/^\d+$/.test(raw)) || !Number.isSafeInteger(n) || n < min || n > 86_400_000) die(`${key} must be an integer from ${min} to 86400000`);
+  return n;
+};
+const lifecycle = provider.hibernate ? new IdleController(provider, {
+  idleMs: readMs('ORCHESTRATOR_IDLE_MS', 300_000, 0), pollMs: readMs('ORCHESTRATOR_IDLE_POLL_MS', 15_000, 1),
+}) : undefined;
 // Operation timing only when something can see it (metrics on the internal listener, or
 // traces): otherwise its readiness watcher would add provider lookups and /health probes.
 const observed = Boolean(rawInternal || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
@@ -76,14 +89,18 @@ const operations = observed
 operations?.start();
 const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
 const app = await buildServer({
-  provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger,
+  provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger, lifecycle,
+  lifecycleOwned: true,
 });
-app.log.info({ provider: provider.scheme, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
+app.log.info({ provider: provider.scheme, tools: catalog.length, idleMs: lifecycle?.idleMs, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
 await app.listen({ host: env.ORCHESTRATOR_HOST || '127.0.0.1', port: Number(env.ORCHESTRATOR_PORT || 8090) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
 const sdAddress = env.ORCHESTRATOR_SD_ADDRESS || `${sdHost.includes(':') ? `[${sdHost}]` : sdHost}:${rawInternal}`;
-const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
+// Viewers reach computers through Caddy, which asks /wake on this listener first.
+const wake = lifecycle && provider.publicUrl ? { lifecycle, publicUrl: provider.publicUrl } : undefined;
+if (wake && !rawInternal) die('waking computers for viewers needs the internal listener (ORCHESTRATOR_INTERNAL_PORT)');
+const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, wake, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
 await internal?.listen({ host: internalHost, port: Number(rawInternal) });
 
 const traceShipUrl = env.ORCHESTRATOR_TRACE_SHIP_URL === 'off' ? undefined
@@ -98,5 +115,9 @@ logPuller?.start();
 if (env.ORCHESTRATOR_LOG_SHIP_URL) app.log.info({ shipUrl: env.ORCHESTRATOR_LOG_SHIP_URL }, 'pulling instance logs');
 if (traceShipUrl) app.log.info({ traceShipUrl }, 'pulling instance traces');
 
-const stop = () => Promise.all([app.close(), internal?.close(), logPuller?.stop()]).then(shutdownTelemetry).then(() => process.exit(0));
+// Stop saving first; waking stays possible until both listeners have drained their
+// accepted requests (MCP calls, and Caddy's /wake checks), which share the controller.
+const stop = () => Promise.resolve(lifecycle?.stop())
+  .then(() => Promise.all([app.close(), internal?.close(), logPuller?.stop()]))
+  .then(() => lifecycle?.close()).then(shutdownTelemetry).then(() => process.exit(0));
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { void stop(); });

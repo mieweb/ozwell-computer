@@ -73,6 +73,34 @@ sequenceDiagram
     end
 ```
 
+### Idle hibernation
+
+Providers with saved-state support can release each idle computer’s CPU and memory.
+The orchestrator polls every 15 seconds and saves after five minutes without guest
+activity. Set `ORCHESTRATOR_IDLE_MS` to change the idle period or to `0` to allow
+only explicit saves. `ORCHESTRATOR_IDLE_POLL_MS` controls the polling interval.
+The orchestrator and its proxy must run outside the computers they manage.
+
+A viewer or desktop tool with valid credentials restores a saved computer and
+resumes its applications. Looking up its status or polling health, metrics, logs,
+or traces leaves it asleep. An ordinary shutdown still requires `start_computer`.
+
+Viewers reach computers through the compose `proxy` (Caddy, :8092) at the provider's public
+URL, `{id}` being a DNS label (`https://{id}.computers.<domain>` behind TLS). Caddy asks the
+internal listener first (`GET /wake`), which checks the token for the computer in `Host`,
+restores it if needed and names its address; Caddy then proxies straight to the computer, so
+orchestrator rollouts don't drop viewers. Only interaction wakes a computer: probes, log pulls
+and event streams (`/api/v1/events`, `GET /mcp`) get 503 while it sleeps. Only the load balancer may reach :8092, and only
+Caddy the computers. Set `CADDY_TRUSTED_PROXIES` to the load balancer's addresses (e.g. an
+ALB's subnets) so its `X-Forwarded-Proto: https` reaches the computers (Secure cookies).
+
+`hibernate_computer` saves now (the guest refuses while work is active); `keep_computer_awake`
+and `allow_computer_hibernation` hold and release a lease for untracked work such as a download.
+They appear only for providers that implement hibernation.
+
+To try it, add `&public_url=http://{id}.computers.localhost:8092` to `DOCKER_PROVIDER_URI`
+(compose.docker.yml): idle docker computers are stopped (losing open apps) and started on access.
+
 ### create_computer and get_computer
 
 ```mermaid

@@ -33,10 +33,20 @@ export interface ServerOptions extends OrchestratorDeps {
   /** Pre-shared key Ozwell sends as `Authorization: Bearer <psk>`; null disables auth (dev only). */
   psk: string | null;
   logger?: boolean | object;
+  /** The caller closes the lifecycle controller (it is shared with another server). */
+  lifecycleOwned?: boolean;
 }
 
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
+  // Inject and then bind logging so library users get the same lifecycle events
+  // as CLI deployments, without logging instance credentials or request URLs.
+  opts.lifecycle?.setLogger(app.log);
+  app.addHook('onReady', async () => {
+    void opts.lifecycle?.start().catch(err => app.log.warn({ err }, 'initial guest recovery deferred'));
+  });
+  // Stop saving before draining, but let accepted requests (which may wake a computer) finish first.
+  app.addHook('preClose', async () => { await opts.lifecycle?.stop(); });
   // Tool-call logging goes to the app's logger unless the caller supplied one.
   const deps: OrchestratorDeps = {
     ...opts,
@@ -81,6 +91,8 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
   app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
 
-  app.addHook('onClose', async () => { opts.client.close(); opts.operations?.stop(); });
+  // The controller may be shared with the internal listener's /wake: its owner closes it once
+  // every server has drained (cli.ts). Without an owner, close it here.
+  app.addHook('onClose', async () => { if (!opts.lifecycleOwned) await opts.lifecycle?.close(); opts.client.close(); opts.operations?.stop(); });
   return app;
 }

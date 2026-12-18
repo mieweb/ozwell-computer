@@ -10,6 +10,10 @@
 //                                                http://<publish_host>:<port> as both URLs
 //                                                (for an orchestrator outside the Docker network)
 //   publish_host=localhost                       host name for published ports
+//   public_url=http://{id}.computers.localhost:8092
+//                                                viewers through the compose Caddy (src/wake.ts);
+//                                                idle computers are stopped (losing open apps)
+//                                                and started on access. Development, one replica.
 //
 // All state is on the containers: labels (owner, metadata) and the token in the env.
 import { request } from 'node:http';
@@ -68,6 +72,9 @@ export class DockerProvider implements Provider {
   readonly publish: boolean;
   readonly publishHost: string;
   readonly env: Record<string, string>;
+  readonly publicUrl?: string;
+  readonly hibernate?: (id: string) => Promise<Computer>;
+  readonly withLock?: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
 
   constructor(uri: URL, env: NodeJS.ProcessEnv = {}) {
     const q = uri.searchParams;
@@ -79,6 +86,25 @@ export class DockerProvider implements Provider {
     this.publish = ['1', 'true', 'yes'].includes((q.get('publish') ?? '').toLowerCase());
     this.publishHost = q.get('publish_host') ?? (uri.hostname || 'localhost');
     this.env = computerEnv(env);
+    this.publicUrl = q.get('public_url') ?? undefined;
+    if (this.publicUrl) {
+      const locks = new Map<string, Promise<unknown>>();
+      this.withLock = (id, fn) => {
+        const run = (locks.get(id) ?? Promise.resolve()).then(fn, fn);
+        const tail = run.catch(() => {});
+        locks.set(id, tail);
+        void tail.then(() => { if (locks.get(id) === tail) locks.delete(id); });
+        return run;
+      };
+      this.hibernate = async (id) => {
+        // Graceful: systemd gets the stop signal, then up to 2 minutes.
+        const r = await this.api.call('POST', `/containers/${encodeURIComponent(id)}/stop?t=120`);
+        if (r.status >= 300 && r.status !== 304) throw new Error(`docker stop ${id}: HTTP ${r.status}: ${r.data?.message ?? r.data}`);
+        const c = await this.get(id);
+        if (!c) throw new Error(`container ${id} vanished while stopping`);
+        return c;
+      };
+    }
   }
 
   private toComputer(c: any): Computer {
@@ -106,8 +132,10 @@ export class DockerProvider implements Provider {
       status,
       stopped: status === 'exited' || status === 'created',
       createdAt: labels[LABEL.created],
+      // With a public URL every stopped computer wakes on access, however it was stopped.
+      ...(this.publicUrl ? { hibernated: status === 'exited' || status === 'created' } : {}),
       internalUrl: url,
-      externalUrl: url,
+      externalUrl: this.publicUrl ? this.publicUrl.replace('{id}', name) : url,
       token,
     };
   }
