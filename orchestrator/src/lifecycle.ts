@@ -116,6 +116,9 @@ export class IdleController {
     throw new InstanceError('computer_starting', `computer ${id} did not become ready within the wait budget; retry the request`);
   }
 
+  /** Drop the recent wake, e.g. after a call to it failed to arrive: the next wake checks again. */
+  forget(id: string) { this.awake.delete(id); }
+
   /** The recently woken computer, if its wake lease still has at least half its time left. */
   awakeComputer(id: string, expected?: Identity): Computer | undefined {
     const hit = this.awake.get(id);

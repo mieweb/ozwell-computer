@@ -414,18 +414,27 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
                 .finally(() => span.end()));
           };
           // With idle hibernation, restore the computer first; it tracks the call once it arrives.
-          const attempt = async (c: Computer) => call(deps.lifecycle ? await deps.lifecycle.wake(c.id, false, c) : c);
+          // A wake() that refuses the cached identity (target_unavailable) sent nothing yet.
+          let refused = false;
+          const attempt = async (c: Computer) => {
+            refused = false;
+            if (!deps.lifecycle) return call(c);
+            const woken = await deps.lifecycle.wake(c.id, false, c).catch((e) => {
+              refused = e instanceof InstanceError && e.reason === 'target_unavailable';
+              throw e;
+            });
+            return call(woken);
+          };
           // Failures where the request certainly didn't reach (or wasn't accepted by) the
-          // computer: it may have stopped, moved, or been replaced. Safe to retry once. With
-          // hibernation, wake() also refuses a cached identity that no longer matches.
-          const notDelivered = (e: unknown) => e instanceof InstanceError &&
-            (e.unreachable || e.reason === 'unauthenticated' || (!!deps.lifecycle && e.reason === 'target_unavailable'));
+          // computer: it may have stopped, moved, or been replaced. Safe to retry once.
+          const notDelivered = (e: unknown) => refused || (e instanceof InstanceError && (e.unreachable || e.reason === 'unauthenticated'));
           try {
             return await attempt(c);
           } catch (e) {
             if (deps.lifecycle) deps.cache?.delete(c.id);
             if (!notDelivered(e)) throw e;
             deps.cache?.delete(c.id);
+            deps.lifecycle?.forget(c.id); // its address may have changed since the last wake
             if (hit) {
               // The cached entry may be stale: look it up again and retry once.
               cacheResult('revalidated');

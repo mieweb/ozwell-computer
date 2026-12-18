@@ -85,6 +85,8 @@ async function fixture() {
     saveWait: (p: Promise<void>) => { saveWait = p; },
     stopped: () => { computer = { ...computer, stopped: true, status: 'shut-off', hibernated: false }; },
     recreate: (token: string) => { computer = { ...computer, token }; },
+    /** Same guest, new address (as after a restart elsewhere). */
+    moved: () => { computer = { ...computer, internalUrl: computer.internalUrl!.replace('127.0.0.1', 'localhost') }; },
     /** Let the wake lease (and the controller's memory of the wake) run out. */
     leaseExpired: async () => { await new Promise((r) => setTimeout(r, LEASE_MS + 20)); lastActivity = Date.now() - 10_000; },
   };
@@ -372,6 +374,22 @@ describe('hibernation through orchestrator MCP', () => {
     await f.leaseExpired(); // past the recent-wake shortcut, so wake() checks the cached identity
     expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' });
     expect(f.client.callTool).toHaveBeenLastCalledWith(expect.any(String), f.computer().internalUrl, 'new-secret', 'agent', 'screenshot', {});
+  });
+
+  it('never retries a call the computer may have run, and retries an undelivered one at the new address', async () => {
+    const f = await setup();
+    const { InstanceError } = await import('../src/instance-client.ts');
+    expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' }); // cached, recently woken
+    vi.mocked(f.client.callTool).mockRejectedValueOnce(new InstanceError('target_unavailable', 'tool call failed (HTTP 500)'));
+    const calls = vi.mocked(f.client.callTool).mock.calls.length;
+    expect(await f.tool('alice', 'screenshot')).toMatchObject({ error: true, data: { error: { reason: 'target_unavailable' } } });
+    expect(vi.mocked(f.client.callTool).mock.calls.length).toBe(calls + 1); // sent once, not replayed
+
+    expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' }); // cached again
+    f.moved();
+    vi.mocked(f.client.callTool).mockRejectedValueOnce(new InstanceError('target_unavailable', 'cannot reach the computer', true));
+    expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' });
+    expect(f.client.callTool).toHaveBeenLastCalledWith(expect.any(String), f.computer().internalUrl, 'guest-secret', 'agent', 'screenshot', {});
   });
 
   it('waits for a new computer as without hibernation, and reports a failed resume on start', async () => {
