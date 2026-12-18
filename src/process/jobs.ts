@@ -89,6 +89,8 @@ export function jobsFor(config: { tokenFile: string }, desktop: { x: { displayNa
 
 export class Jobs {
   private running = new Set<string>();
+  /** When the watcher last saw a job stop (ms since the epoch), for the idle lifecycle. */
+  private completedAt = 0;
   /**
    * The `exec` span of each job started in a traced request (tracing.ts). It is a child of
    * that request (the run_command tool call, or POST /api/v1/exec) but covers the command's
@@ -108,6 +110,11 @@ export class Jobs {
     private onRemove: (id: string) => void = () => {},
   ) {}
 
+  /** Jobs known to be running: started by this process or seen running by list(). */
+  get runningCount() { return this.running.size; }
+  /** When a running job was last seen to stop; up to WATCH_MS late. */
+  get lastCompletedAt() { return this.completedAt; }
+
   /** Check running jobs every WATCH_MS until none are left. */
   private watch(id: string) {
     this.running.add(id);
@@ -121,6 +128,7 @@ export class Jobs {
       // A failed read is retried on the next check unless the job is gone.
       if (!s && await stat(join(this.root, id)).then(() => true, (e) => e.code !== 'ENOENT')) continue;
       this.running.delete(id);
+      this.completedAt = Date.now();
       this.endSpan(id, s);
       if (s) this.onChange(s);
       else this.onRemove(id);
@@ -219,7 +227,7 @@ export class Jobs {
       throw e.code === 'ENOENT' ? new ApiError('target_unavailable', `no job ${id}`) : e;
     }));
     const exitText = await readFile(join(dir, 'exit'), 'utf8').catch(() => null);
-    const cancelled = await stat(join(dir, 'cancelled')).catch(() => null);
+    const cancelled = await stat(join(dir, 'cancelled')).then(() => true, () => false);
     let state: JobState;
     let exit: number | null = null;
     if (exitText !== null) {
@@ -229,16 +237,7 @@ export class Jobs {
       state = alive(meta.pid) ? 'running' : cancelled ? 'cancelled' : 'lost';
     }
     const [o, e] = await Promise.all([this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0), this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0)]);
-    // Terminal durations also identify when the desktop last did work. A lost
-    // process has no exit record, so keep the first observed loss across reads.
-    let end = Date.now();
-    if (exitText !== null) end = (await stat(join(dir, 'exit'))).mtimeMs;
-    else if (state === 'cancelled' && cancelled) end = cancelled.mtimeMs;
-    else if (state === 'lost') {
-      const path = join(dir, 'lost');
-      await writeFile(path, '', { flag: 'wx' }).catch(e => { if (e.code !== 'EEXIST') throw e; });
-      end = (await stat(path)).mtimeMs;
-    }
+    const end = exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now();
     return {
       job_id: id, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
       started_at: new Date(meta.started).toISOString(), duration_ms: Math.round(end - meta.started),
@@ -303,7 +302,7 @@ export class Jobs {
     }
     const done = await this.wait(id, 2000);
     if (v.state !== 'running' || done.state === 'running') return done;
-    this.running.delete(id);
+    if (this.running.delete(id)) this.completedAt = Date.now();
     this.endSpan(id, summarize(done));
     this.onChange(summarize(done));
     return done;

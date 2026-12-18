@@ -115,6 +115,7 @@ export class Updater {
   private watching: NodeJS.Timeout | null = null;
   protected upgradePollMs = 5_000;
   private completedAt = 0;
+  /** When a status read last saw an upgrade end (ms since the epoch); up to upgradePollMs late. */
   get lastCompletedAt() { return this.completedAt; }
 
   constructor(
@@ -132,11 +133,16 @@ export class Updater {
     try { await run('dpkg', ['--compare-versions', a, 'lt', b]); return true; } catch { return false; }
   };
 
+  /**
+   * Detect the installation and read the local upgrade state (so cached() is set, on every
+   * path, before the network check), then check for updates periodically.
+   */
   async start() {
-    if (!this.source) { this.limitation = 'update checks are disabled (OZWELL_COMPUTER_UPDATE_URL=off)'; return; }
-    this.limitation = this.source.kind === 'git' ? await this.detectBuild() : await this.detectPackage();
-    if (this.limitation) return;
-    if (!existsSync(this.pathUnit)) this.limitation = 'the ozwell-computer-upgrade.path unit is not installed';
+    if (!this.source) { this.limitation = 'update checks are disabled (OZWELL_COMPUTER_UPDATE_URL=off)'; await this.status(); return; }
+    const undetected = this.source.kind === 'git' ? await this.detectBuild() : await this.detectPackage();
+    this.limitation = undetected ?? (existsSync(this.pathUnit) ? null : 'the ozwell-computer-upgrade.path unit is not installed');
+    await this.status();
+    if (undetected) return;
     await this.check().catch(() => undefined);
     const every = this.source.kind === 'git' ? GIT_CHECK_INTERVAL_MS : APT_CHECK_INTERVAL_MS;
     this.timer = setInterval(() => void this.check().catch(() => undefined), every);
@@ -227,31 +233,22 @@ export class Updater {
   }
 
   private async upgradeState(): Promise<UpdateStatus['upgrade']> {
-    const statusFile = join(this.stateDir, 'upgrade.status');
     const [statusText, logText, requested] = await Promise.all([
-      readFile(statusFile, 'utf8').catch(() => ''),
+      readFile(join(this.stateDir, 'upgrade.status'), 'utf8').catch(() => ''),
       readFile(join(this.stateDir, 'upgrade.log'), 'utf8').catch(() => ''),
       stat(join(this.stateDir, 'upgrade-request')).then(() => true, () => false),
     ]);
     let [state, at] = statusText.trim().split(/\s+/);
-    const statusAt = at ? new Date(Number(at) * 1000).toISOString() : null;
     let log = logText;
     // "running" with no upgrade service running means the run was interrupted
     // (container stopped, service killed); the next run repairs dpkg first.
     if (state === 'running' && !requested && !(await this.upgradeUnitActive())) {
-      if (this.last?.upgrade.state !== 'failed' || this.last.upgrade.at !== statusAt) {
-        this.completedAt = Date.now();
-      }
       state = 'failed';
       log += '\n(interrupted: the upgrade stopped before finishing; retry to complete it)\n';
-    } else if (!requested && ['succeeded', 'unchanged', 'failed'].includes(state)) {
-      // The upgrade unit atomically renames this file at completion, even when
-      // the controller is offline. Its mtime has sub-second precision.
-      this.completedAt = Math.max(this.completedAt, Math.round((await stat(statusFile)).mtimeMs));
     }
     return {
       state: requested ? 'requested' : (['running', 'succeeded', 'unchanged', 'failed'].includes(state) ? state as UpgradeState : 'idle'),
-      at: statusAt,
+      at: at ? new Date(Number(at) * 1000).toISOString() : null,
       log: log.slice(-4000),
     };
   }
@@ -272,7 +269,7 @@ export class Updater {
     const available = this.currentRev
       ? this.latestRev !== null && this.latestRev !== this.currentRev
       : this.current !== null && this.latest !== null && await this.lt(this.current, this.latest);
-    this.last = {
+    const next: UpdateStatus = {
       supported,
       ...(this.limitation ? { limitation: this.limitation } : {}),
       url: this.url,
@@ -284,8 +281,11 @@ export class Updater {
       ...(this.currentRev ? { revision: { current: this.currentRev, latest: this.latestRev } } : {}),
       upgrade: supported ? await this.upgradeState() : { state: 'idle', at: null, log: '' },
     };
-    if (upgrading(this.last)) this.watchUpgrade();
-    return this.last;
+    // Whichever read first sees an upgrade end records it, together with the new status.
+    if (this.last && upgrading(this.last) && !upgrading(next)) this.completedAt = Date.now();
+    this.last = next;
+    if (upgrading(next)) this.watchUpgrade();
+    return next;
   }
 
   /** The status last computed (by a check, an upgrade request or a read), without doing any work. */

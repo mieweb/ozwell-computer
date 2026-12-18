@@ -42,7 +42,7 @@ The "Later" items are not.
 | Instance tracing | `traceparent` is propagated and `trace_id` added to instance logs. Computers also record spans that continue it into a bounded buffer served at `GET /api/v1/traces` (OTLP JSON); the log puller forwards them to VictoriaTraces tagged `ozwell.instance_id` (workstream 4, #64). No relay: computers never push. |
 | Propagation | `traceparent` HTTP header plus `params._meta.traceparent`. |
 | Sampling | 100%, configurable. |
-| Tool argument capture | Full arguments, including secrets such as `set_cookie`'s value. PHI and secret handling (anonymization, redaction) are a later layer. |
+| Tool argument capture | Full arguments, except credentials: `set_cookie`'s `value` is replaced with `[REDACTED]` (`observedArgs` in `orchestrator/src/mcp.ts`). Tool results, including `get_cookies` and `delete_cookie` cookie values, are never logged or traced. PHI handling (anonymization) is a later layer. |
 | Computer metadata | An info metric (`ozwell_orchestrator_computer_info`), not labels on scraped series, so metadata changes never split a computer's series. Dashboards aggregate per `instance_id`, which also merges series split before this change. |
 | User identity | Email (`X-Ozwell-User-Email`, or the computer's stored owner email); the user id only when there is no email. Access is still enforced by user id. |
 | `/internal/*` security | A separate port and listener (`ORCHESTRATOR_INTERNAL_PORT`), not exposed publicly. Off loopback it requires a bearer token (`ORCHESTRATOR_INTERNAL_TOKEN`), which vmagent sends. |
@@ -191,7 +191,7 @@ All scrape routes are served **only on the internal listener**.
 ### Orchestrator
 
 - Wire `deps.log` in `cli.ts` (`app.log.child({component:'mcp'})`).
-- Tool-call log lines include the tool name and the **full arguments**, by decision.
+- Tool-call log lines include the tool name and the **full arguments**, by decision, with credentials (`set_cookie`'s `value`) redacted.
   - Exception: screenshot and image payloads in *results* are replaced by their size,
     to keep log volume sane.
   - Tokens are still redacted: auth headers, the instance token, and the viewer
@@ -302,7 +302,7 @@ All scrape routes are served **only on the internal listener**.
    - `mcp.method.name`, `gen_ai.tool.name`, `mcp.session.id`
    - `ozwell.instance_id`, `ozwell.provider`, `enduser.id` (the user's email)
    - `ozwell.ready`, `error.type`
-   - the full tool arguments as `ozwell.tool.arguments`, with large binary result
+   - the full tool arguments as `ozwell.tool.arguments`, credentials redacted, with large binary result
      payloads summarised by size
 3. **Tool-call metrics:** `ozwell_orchestrator_tool_call_duration_seconds{tool,outcome}`
    (with exemplars) and `ozwell_orchestrator_tool_calls_total{tool,outcome,reason}`.
@@ -506,8 +506,9 @@ The instance gets no new runtime dependencies; it uses the existing `journalctl`
 - Restarting the orchestrator loses in-flight operation timings, and instance logs
   emitted while it was down are not backfilled.
 - Full arguments and user emails in logs and traces mean the observability stack holds
-  PHI, and secrets agents pass as arguments (session cookies set with `set_cookie`). Access is limited to the Grafana admin on the same host, and to grafana-mcp's
-  callers (and so their LLM provider), until the anonymization layer lands.
+  PHI. Access is limited to the Grafana admin on the same host, and to grafana-mcp's
+  callers (and so their LLM provider), until the anonymization layer lands. Cookie values
+  are redacted, but other secrets an agent types as arguments (e.g. in `type_text`) are not.
 - Admin CLI creates, deletes and updates are in the audit log and traces only, not on the
   operation dashboards (separate process, no metrics endpoint).
 - Having no cardinality limit means a large fleet can grow VictoriaMetrics series

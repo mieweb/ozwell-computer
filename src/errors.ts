@@ -13,6 +13,7 @@ export type Reason =
   | 'limit_exceeded'
   | 'rate_limited'
   | 'not_idle'
+  | 'already_prepared'
   | 'hibernating'
   | 'internal';
 
@@ -31,6 +32,7 @@ export const REASON_STATUS: Record<Reason, number> = {
   limit_exceeded: 413,
   rate_limited: 429,
   not_idle: 409,
+  already_prepared: 409,
   hibernating: 503,
   internal: 500,
 };

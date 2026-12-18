@@ -405,7 +405,7 @@ guest. Use the normal computer token for these calls.
 | Request | Effect |
 | --- | --- |
 | `GET /api/v1/lifecycle` | Reports the last activity time (Unix milliseconds), active requests, open connections, running command jobs, upgrade activity, keep-awake leases, and preparation state. |
-| `POST /api/v1/lifecycle/prepare` with `{"idle_ms":300000}` | After five idle minutes, closes admission and returns a preparation ID in `lease_id`. Active work or a shorter idle period returns `409 not_idle`. |
+| `POST /api/v1/lifecycle/prepare` with `{"idle_ms":300000}` | After five idle minutes, closes admission and returns a preparation ID in `lease_id`. Active work or a shorter idle period returns `409 not_idle`; a computer that is already prepared returns `409 already_prepared` until resume. |
 | `POST /api/v1/lifecycle/resume` with `{}` | Reopens admission and restarts the idle grace period. Repeat safely during recovery. |
 | `PUT /api/v1/lifecycle/leases/:id` with `{"ttl_ms":60000}` | Keeps the computer awake for background work such as a download. Renew using the same ID and release with `DELETE` on the same path. A lease can last up to 24 hours. |
 
@@ -418,6 +418,11 @@ After a successful prepare, the controller saves the computer using its host run
 (for example, libvirt managed save). New work receives `503 hibernating` with a
 `Retry-After` header. The controller calls resume after restoring the saved state
 or when a save fails. A prepared guest stays closed until that call.
+
+Keep-awake leases are kept in `/var/lib/ozwell-computer/lifecycle`, so they survive a
+server restart (an upgrade or a crash). So does a preparation, but only until the
+system restarts: a computer shut down and started again (rather than restored from a
+save) comes back open for work.
 
 ## MCP
 

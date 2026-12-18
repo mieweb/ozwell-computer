@@ -1,5 +1,4 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createRequire } from 'node:module';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Lifecycle } from './state.js';
 
@@ -30,13 +29,17 @@ export async function retainRequestWork<T>(fn: () => Promise<T>): Promise<T> {
 
 type Work = (this: FastifyInstance, ...args: any[]) => any;
 const hookNames = ['onRequest', 'preParsing', 'preValidation', 'preHandler', 'preSerialization', 'onSend', 'onError'] as const;
-type HookChain = Record<typeof hookNames[number], Work[] | null>;
-// Fastify assembles inherited and route-local hooks after onRoute. Its public
-// request.routeOptions omits these callbacks. Use its own context key to wrap
-// the final, bound chains, including hooks installed by encapsulated plugins.
-const contextKey: unique symbol = createRequire(import.meta.url)('fastify/lib/symbols.js').kRouteContext;
 
-/** Register after auth and before routes. Transport closure does not cancel work. */
+/**
+ * Register after auth and before routes. Transport closure does not cancel work.
+ *
+ * Each route's handler and its own hooks are tracked until they settle, even after an
+ * early reply or a disconnect. Hooks added with `app.addHook` are not wrapped (Fastify
+ * offers no public way to), so they are tracked only until the response is sent: an
+ * app-level hook must not keep working after it replies; put such work in a route's own
+ * hooks or handler. (retainRequestWork() doesn't help there: an app-level hook has no
+ * tracking context unless a wrapped hook ran before it.)
+ */
 export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, authDisabled: boolean) {
   const reservations = new WeakMap<FastifyRequest, RequestWork>();
   const wrap = (fn: Work, handler = false): Work => function (...args) {
@@ -70,18 +73,16 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
       return result;
     } catch (error) { settle(); throw error; }
   };
-  const wrapped = new WeakSet<HookChain>();
-  function wrapHooks(req: FastifyRequest) {
-    const chain = (req as FastifyRequest & { [contextKey]: HookChain })[contextKey];
-    if (wrapped.has(chain)) return;
-    wrapped.add(chain);
+  // onRoute is public Fastify API. Keep each function's receiver, return value, promise
+  // and callback convention: forcing them into async functions would change callback
+  // hooks and hijacked WebSocket/SSE responses.
+  app.addHook('onRoute', (route) => {
+    route.handler = wrap(route.handler, true);
     for (const name of hookNames) {
-      const hooks = chain[name];
-      // The onRequest runner may already be traversing this array.
-      if (hooks) for (let i = 0; i < hooks.length; i++) hooks[i] = wrap(hooks[i]);
+      const hooks = route[name] as Work | Work[] | undefined;
+      if (hooks) (route as unknown as Record<string, unknown>)[name] = Array.isArray(hooks) ? hooks.map((hook) => wrap(hook)) : wrap(hooks);
     }
-  }
-  app.addHook('onRoute', (route) => { route.handler = wrap(route.handler, true); });
+  });
   app.addHook('onSend', (req, reply, payload, done) => {
     // Also covers validation failures and prehandlers that reply without calling
     // the handler. A still-running wrapped hook/handler keeps its execution pin.
@@ -105,7 +106,6 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
   return admit;
 
   function admit(req: FastifyRequest, reply: FastifyReply) {
-    wrapHooks(req);
     const path = req.routeOptions.url;
     const upgrade = req.headers.upgrade?.toLowerCase() === 'websocket';
     const persistent = upgrade || (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream'));

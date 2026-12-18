@@ -32,7 +32,7 @@ const errorBody = (description: string) => record(description, {
 
 /** Every route can fail with the shared error envelope. */
 export const errors = {
-  '4xx': errorBody('Request error: invalid_request (400), unauthenticated (401), permission_denied (403), target_unavailable or path_not_found (404), stale_* or not_idle (409), limit_exceeded (413), would_require_activation or checksum_mismatch (422), rate_limited (429)'),
+  '4xx': errorBody('Request error: invalid_request (400), unauthenticated (401), permission_denied (403), target_unavailable or path_not_found (404), stale_*, not_idle or already_prepared (409), limit_exceeded (413), would_require_activation or checksum_mismatch (422), rate_limited (429)'),
   '5xx': errorBody('Server error: internal (500), feature_unsupported (501), or hibernating (503)'),
 };
 

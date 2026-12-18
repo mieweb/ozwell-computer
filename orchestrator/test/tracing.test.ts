@@ -26,9 +26,15 @@ const cm = new AsyncLocalStorageContextManager().enable();
 const undici = new UndiciInstrumentation({ ignoreRequestHook: (req) => req.origin === base });
 
 const PSK = 'psk';
-const catalog: ToolDef[] = [{ name: 'click', inputSchema: { type: 'object', properties: { x: { type: 'number' } } } }];
+const COOKIE = 'synthetic-session-value-7f3a';
+const cookieTool = (name: string): ToolDef => ({ name, inputSchema: { type: 'object' } });
+const catalog: ToolDef[] = [
+  { name: 'click', inputSchema: { type: 'object', properties: { x: { type: 'number' } } } },
+  cookieTool('set_cookie'), cookieTool('get_cookies'), cookieTool('delete_cookie'),
+];
+const logLines: string[] = [];
 
-let seen: Array<{ method: string; traceparent?: string; meta?: any }> = [];
+let seen: Array<{ method: string; traceparent?: string; meta?: any; args?: any }> = [];
 let inst: FastifyInstance, app: FastifyInstance, base: string, instUrl: string;
 const metrics = new Metrics({ defaultMetrics: false });
 
@@ -72,7 +78,7 @@ beforeAll(async () => {
   inst = Fastify();
   inst.post('/mcp', async (req, reply) => {
     const m = req.body as any;
-    seen.push({ method: m.method, traceparent: req.headers.traceparent as string | undefined, meta: m.params?._meta });
+    seen.push({ method: m.method, traceparent: req.headers.traceparent as string | undefined, meta: m.params?._meta, args: m.params?.arguments });
     if (m.method === 'initialize') return reply.header('mcp-session-id', 's1').send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18' } });
     if (!m.id) return reply.code(202).send();
     // Errors as computers report them, chosen by x (tool-call error reasons).
@@ -86,6 +92,9 @@ beforeAll(async () => {
       case -5: return err('something unexpected');
       case -6: return err('{"error":{"reason":"brand_new_reason","message":"?"}}');
     }
+    const cookie = { name: 'db_session_id', value: COOKIE, domain: 'wc.example.com', path: '/' };
+    if (m.params?.name === 'get_cookies') return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ cookies: [cookie] }) }] } });
+    if (m.params?.name === 'delete_cookie') return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: JSON.stringify({ deleted: [cookie] }) }] } });
     return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: '{"ok":true}' }] } });
   });
   inst.get('/health', async (_r, reply) => reply.code(204).send());
@@ -93,7 +102,10 @@ beforeAll(async () => {
   instUrl = `http://127.0.0.1:${(inst.server.address() as any).port}`;
 
   const provider = instrumentProvider(memoryProvider(instUrl), metrics.onProviderCall);
-  app = await buildServer({ provider, catalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, metrics });
+  app = await buildServer({
+    provider, catalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, metrics,
+    logger: { level: 'info', stream: { write: (s: string) => { logLines.push(s); } } },
+  });
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.server.address() as any).port}`;
 });
@@ -146,6 +158,33 @@ describe('tool-call tracing', () => {
     expect(s.spanContext().traceId).toBe('0af7651916cd43dd8448eb211c80319c');
     expect(s.status.code).toBe(2);
     expect(s.attributes['error.type']).toBe('target_unavailable');
+  });
+
+  it('keeps cookie values out of logs and spans', async () => {
+    const id = (await tool('create_computer', {})).data.instance_id;
+    logLines.length = 0;
+    exporter.reset();
+    await tool('set_cookie', { instance_id: id, name: 'db_session_id', value: COOKIE, domain: 'wc.example.com' });
+    expect((await tool('get_cookies', { instance_id: id })).data.cookies[0].value).toBe(COOKIE);
+    await tool('delete_cookie', { instance_id: id, name: 'db_session_id', domain: 'wc.example.com' });
+
+    // The computer still gets the real value.
+    expect(seen.find((r) => r.method === 'tools/call')?.args).toMatchObject({ value: COOKIE });
+    const [set] = byName('mcp.tools/call set_cookie');
+    expect(JSON.parse(set.attributes['ozwell.tool.arguments'] as string)).toMatchObject({ name: 'db_session_id', value: '[REDACTED]' });
+    const logged = logLines.join('\n');
+    expect(logged).toContain('"tool":"set_cookie"');
+    expect(logged).not.toContain(COOKIE);
+    const spans = JSON.stringify(exporter.getFinishedSpans().map((sp) => ({ name: sp.name, attributes: sp.attributes, events: sp.events, status: sp.status })));
+    expect(spans).not.toContain(COOKIE);
+  });
+
+  it('answers unknown tool names that match Object.prototype keys', async () => {
+    for (const name of ['constructor', 'toString', '__proto__']) {
+      const r = await tool(name, {});
+      expect(r.isError).toBe(true);
+      expect(r.data.error.reason).toBe('invalid_request');
+    }
   });
 });
 

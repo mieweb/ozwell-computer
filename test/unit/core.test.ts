@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { resolveKeysym, charToKeysym, keysymToChar, normalizeModifier, XK } from '../../src/x11/keymap.js';
 import { ScreenshotRegistry, resolvePoint, fitSize } from '../../src/coords.js';
 import { loadConfig, parseArgs, sessionEnv } from '../../src/config.js';
@@ -300,7 +300,7 @@ Architecture: arm64
   });
 });
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
@@ -343,14 +343,47 @@ describe('git update channel', () => {
     writeFileSync(join(state, 'upgrade-request'), '');
     expect((await u.status()).upgrade.state).toBe('requested');
     // the root unit takes the request, then fails without restarting the server
+    expect(u.lastCompletedAt).toBe(0);
+    const ended = Date.now();
     rmSync(join(state, 'upgrade-request'));
     writeFileSync(join(state, 'upgrade.status'), `failed ${Math.floor(Date.now() / 1000)}\n`);
     for (let i = 0; i < 50 && u.cached()?.upgrade.state !== 'failed'; i++) await new Promise((r) => setTimeout(r, 20));
     u.stop();
-    expect(u.lastCompletedAt).toBe(Math.round(statSync(join(state, 'upgrade.status')).mtimeMs));
+    // The watcher records when it saw the upgrade end, for the idle lifecycle.
+    expect(u.lastCompletedAt).toBeGreaterThanOrEqual(ended);
     rmSync(state, { recursive: true, force: true });
     expect(u.cached()?.upgrade.state).toBe('failed');
     expect(changes.at(-1)).toBe('failed');
+  });
+
+  it('records an upgrade ending when any status read sees it, not only the watcher', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'oz-update-state-'));
+    writeFileSync(join(dir, 'upgrade.path'), '');
+    class Unwatched extends FakeRemote { protected override upgradePollMs = 3_600_000; }
+    const u = new Unwatched('git+https://github.com/mieweb/ozwell-computer.git#main', pino({ level: 'silent' }), undefined, state, dir, join(dir, 'upgrade.path'));
+    try {
+      await u.start();
+      writeFileSync(join(state, 'upgrade-request'), '');
+      expect((await u.status()).upgrade.state).toBe('requested');
+      expect(u.lastCompletedAt).toBe(0);
+      const ended = Date.now();
+      rmSync(join(state, 'upgrade-request'));
+      writeFileSync(join(state, 'upgrade.status'), `succeeded ${Math.floor(Date.now() / 1000)}\n`);
+      expect((await u.check()).upgrade.state).toBe('succeeded'); // the periodic check, not the watcher
+      expect(u.lastCompletedAt).toBeGreaterThanOrEqual(ended);
+    } finally { u.stop(); rmSync(state, { recursive: true, force: true }); }
+  });
+
+  it('reads the local status during start, before and without the network check', async () => {
+    const off = new Updater(null, pino({ level: 'silent' }));
+    expect(off.cached()).toBeNull();
+    await off.start();
+    expect(off.cached()).toMatchObject({ supported: false, upgrade: { state: 'idle' } });
+    class Slow extends FakeRemote { protected override async lsRemote(): Promise<string> { return new Promise(() => {}); } }
+    const slow = new Slow('git+https://github.com/mieweb/ozwell-computer.git#main', pino({ level: 'silent' }), undefined, dir, dir);
+    void slow.start();
+    await vi.waitFor(() => expect(slow.cached()).toMatchObject({ current: '1.2.3+4.gccccccc', checked_at: null }));
+    slow.stop();
   });
 });
 
