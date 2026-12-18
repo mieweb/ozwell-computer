@@ -18,7 +18,7 @@ export interface LifecycleOptions {
   log?: { info(o: object, message: string): void; warn(o: object, message: string): void };
 }
 
-/** Lookups of unknown ids (unauthenticated viewers) share one listing at most this often. */
+/** Lookups of unknown ids, and of known ids whose cached token didn't match, share one listing at most this often. */
 const INDEX_MS = 2_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const same = (a: Identity, b?: Identity) => !b || (a.owner === b.owner && a.token === b.token);
@@ -129,10 +129,11 @@ export class IdleController {
    */
   async wake(id: string, startStopped = false, expected?: Identity): Promise<Computer> {
     if (this.closed) throw new InstanceError('target_unavailable', 'the hibernation controller is closing');
-    const hit = this.awakeComputer(id, expected);
+    // An explicit start (start_computer) always checks the computer's current state.
+    const hit = startStopped ? undefined : this.awakeComputer(id, expected);
     if (hit) return hit;
     return this.lock(id, async () => {
-      const again = this.awakeComputer(id, expected); // woken by a request queued ahead of this one
+      const again = startStopped ? undefined : this.awakeComputer(id, expected); // woken by a request queued ahead of this one
       if (again) return again;
       const c = await this.running(id, startStopped, expected);
       const at = Date.now();
@@ -202,11 +203,13 @@ export class IdleController {
 
   /**
    * A computer by id, for authenticating viewer requests. Read from a listing shared by all
-   * requests and refreshed at most every INDEX_MS (and by every sweep), so unauthenticated
-   * requests with made-up ids can't make the orchestrator call the provider per request.
+   * requests and refreshed by every sweep, for an unknown id, or (stale) when the cached
+   * entry rejected the caller's credentials, in case the id was recreated with a new token.
+   * Either way at most every INDEX_MS, so requests with made-up ids or tokens can't make the
+   * orchestrator call the provider per request.
    */
-  async known(id: string): Promise<Computer | undefined> {
-    if (!this.index.has(id) && Date.now() - this.indexedAt > INDEX_MS) await this.reindex();
+  async known(id: string, stale = false): Promise<Computer | undefined> {
+    if ((stale || !this.index.has(id)) && Date.now() - this.indexedAt > INDEX_MS) await this.reindex();
     return this.index.get(id);
   }
 

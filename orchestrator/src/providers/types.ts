@@ -70,6 +70,8 @@ export interface Provider {
   readonly publicUrl?: string;
   /** Save execution state if the platform can, stop the computer, and release its resources. */
   hibernate?(id: string): Promise<Computer>;
+  /** hibernate() saves memory, so open applications and unsaved work survive it. */
+  readonly preservesMemory?: boolean;
   /** Serialize lifecycle changes per id across every orchestrator replica sharing the
    * provider, independently of other ids. Not reentrant. */
   withLock?<T>(id: string, fn: () => Promise<T>, purpose?: 'destroy'): Promise<T>;

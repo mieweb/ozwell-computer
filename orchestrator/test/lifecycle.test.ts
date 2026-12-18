@@ -30,7 +30,7 @@ async function fixture() {
   const state = () => ({ last_activity_at: lastActivity, active_requests: 0, connections: 0, running_jobs: busy ? 1 : 0, busy, leases: leases.size, prepared, lease_id: prepared ? 'saved-reservation' : null });
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/health') return;
-    expect(req.headers.authorization).toBe('Bearer guest-secret');
+    expect(req.headers.authorization).toBe(`Bearer ${computer.token}`);
     calls.push(`${req.method} ${req.url}`);
     if (prepared && !req.url.startsWith('/api/v1/lifecycle')) return reply.code(503).send();
   });
@@ -84,6 +84,7 @@ async function fixture() {
     failedResume: (v: boolean) => { failResume = v; }, missing: () => { restoreMissing = true; },
     saveWait: (p: Promise<void>) => { saveWait = p; },
     stopped: () => { computer = { ...computer, stopped: true, status: 'shut-off', hibernated: false }; },
+    recreate: (token: string) => { computer = { ...computer, token }; },
     /** Let the wake lease (and the controller's memory of the wake) run out. */
     leaseExpired: async () => { await new Promise((r) => setTimeout(r, LEASE_MS + 20)); lastActivity = Date.now() - 10_000; },
   };
@@ -216,6 +217,11 @@ describe('idle hibernation controller', () => {
     expect(f.provider.start).not.toHaveBeenCalled();
     await f.controller.wake('ozc-test', true);
     expect(f.provider.start).toHaveBeenCalledTimes(1);
+    // A computer that stops right after a wake: an explicit start checks again and starts it.
+    f.stopped();
+    expect(f.controller.awakeComputer('ozc-test')).toBeDefined();
+    expect((await f.controller.wake('ozc-test', true)).stopped).toBe(false);
+    expect(f.provider.start).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -246,6 +252,24 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     expect(vi.mocked(f.provider.listAll).mock.calls.length).toBeLessThanOrEqual(2); // a shared, rate-limited listing
     expect((await f.ask('ozc-test.other.test', '/', { authorization: 'Bearer guest-secret' })).statusCode).toBe(401);
     expect(f.calls).toEqual([]);
+  });
+
+  it('looks again (rate-limited) when a cached computer rejects a token, finding a recreated id', async () => {
+    const f = await setup();
+    const host = 'ozc-test.computers.test';
+    expect((await f.ask(host, '/api/v1/windows', { authorization: 'Bearer guest-secret' })).statusCode).toBe(200);
+    const listings = () => vi.mocked(f.provider.listAll).mock.calls.length;
+    const before = listings();
+    f.recreate('new-secret');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 2500);
+      expect((await f.ask(host, '/api/v1/windows', { authorization: 'Bearer new-secret' })).statusCode).toBe(200);
+      expect(listings()).toBe(before + 1);
+      for (let i = 0; i < 20; i++) expect((await f.ask(host, '/', { authorization: `Bearer wrong-${i}` })).statusCode).toBe(401);
+      expect(listings()).toBe(before + 1); // bad tokens within 2 s share no further listing
+      expect((await f.ask(host, '/', { authorization: 'Bearer guest-secret' })).statusCode).toBe(401); // the old token is gone
+    } finally { vi.useRealTimers(); }
   });
 
   it('restores a hibernated computer for a viewer, but not for passive reads or lifecycle controls', async () => {
@@ -315,7 +339,10 @@ describe('hibernation through orchestrator MCP', () => {
 
   it('enforces ownership before lifecycle operations and automatically wakes a desktop tool', async () => {
     const f = await setup();
-    expect((await f.rpc('alice', 'tools/list', {})).tools.map((t: any) => t.name)).toContain('hibernate_computer');
+    const hibernate = (await f.rpc('alice', 'tools/list', {})).tools.find((t: any) => t.name === 'hibernate_computer');
+    expect(hibernate.description).toMatch(/open applications and unsaved work are lost/);
+    (f.provider as { preservesMemory?: boolean }).preservesMemory = true;
+    expect((await f.rpc('alice', 'tools/list', {})).tools.find((t: any) => t.name === 'hibernate_computer').description).toMatch(/preserving applications and unsaved work/);
     for (const name of ['hibernate_computer', 'keep_computer_awake', 'allow_computer_hibernation', 'screenshot']) {
       expect(await f.tool('bob', name)).toMatchObject({ error: true, data: { error: { reason: 'target_unavailable' } } });
     }

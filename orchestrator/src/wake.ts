@@ -85,7 +85,9 @@ export function wakeRoutes(app: FastifyInstance, opts: WakeOptions) {
     try { url = new URL(uri, 'http://viewer'); } catch { return text(reply, 400, 'Bad request'); }
     // Host, not X-Forwarded-Host, which a client sets if Caddy ever gets trusted_proxies.
     const id = idFor(req.headers.host ?? '');
-    const c = id ? await lifecycle.known(id).catch(() => undefined) : undefined;
+    let c = id ? await lifecycle.known(id).catch(() => undefined) : undefined;
+    // A rejected token may be for a recreated id: look again (rate-limited) before refusing.
+    if (c && !authorized(c, req, method, url)) c = await lifecycle.known(c.id, true).catch(() => undefined);
     // Unknown and unauthorized ids get the same answer: no way to probe which ids exist.
     if (!c || !authorized(c, req, method, url)) {
       if (method === 'GET' && ['/', '/index.html'].includes(url.pathname) && req.headers.accept?.includes('text/html')) {

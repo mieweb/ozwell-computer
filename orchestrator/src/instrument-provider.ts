@@ -39,6 +39,7 @@ export function instrumentProvider(inner: Provider, onCall?: ProviderCallObserve
   return {
     scheme,
     publicUrl: inner.publicUrl,
+    preservesMemory: inner.preservesMemory,
     ...(inner.withLock && { withLock: inner.withLock.bind(inner) }),
     ...(inner.hibernate && { hibernate: (id: string) => run('hibernate', { 'ozwell.instance_id': id }, () => inner.hibernate!(id), describe) }),
     // Only the owner id is passed here; the tool-call span above carries the user.

@@ -81,10 +81,13 @@ const managementTools = (maxInstances: number | undefined, autoRestore = false):
   },
 ];
 
-const hibernationTools: ToolDef[] = [
+const hibernationTools = (preservesMemory: boolean): ToolDef[] => [
   {
     name: 'hibernate_computer',
-    description: 'Save a quiescent computer to disk and release its guest CPU and RAM, preserving applications and unsaved work. Refuses while viewers, requests, command jobs, upgrades or keep-awake leases are active. The next authorized viewer or desktop tool restores it automatically.',
+    description: (preservesMemory
+      ? 'Save a quiescent computer to disk and release its guest CPU and RAM, preserving applications and unsaved work. '
+      : 'Stop a quiescent computer to release its CPU and RAM. Files on disk are kept, but open applications and unsaved work are lost: this provider does not save memory. ') +
+      'Refuses while viewers, requests, command jobs, upgrades or keep-awake leases are active. The next authorized viewer or desktop tool starts it again automatically.',
     inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
   },
   {
@@ -304,7 +307,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     }
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!deps.lifecycle), ...(deps.lifecycle ? hibernationTools : []), ...proxied] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!deps.lifecycle), ...(deps.lifecycle ? hibernationTools(!!provider.preservesMemory) : []), ...proxied] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
