@@ -445,7 +445,7 @@ without duplicates. A new Ozwell user can allocate in tag mode without a manager
 account. Provider outage does not disable unrelated enrolled devices. Using only
 the allocation API succeeds without changing provider-side nginx or identity
 settings. When using the generated nginx proxy, a real test deployment redirects
-a signed-out browser to login, returns protocol errors to an unsigned agent/device, accepts valid
+a signed-out visitor to the public page with a login button, returns protocol errors to an unsigned agent/device, accepts valid
 credentials on the intended route only, and keeps an active reverse channel
 healthy past the proxy's idle interval. Changes to generated nginx configuration
 are reproducible and covered by upstream template tests.
@@ -674,8 +674,9 @@ Verify public discovery for the new issuer, then configure native OIDC on
 Orchestrator. For returning owners, confirm the old owner ID and the subject
 issued specifically to the new client and link them locally. After removing
 the edge's interactive challenge on the Orchestrator hostname, verify that an
-anonymous dashboard or bundled-download request redirects to `/auth/login`,
-that an actual login reaches the requested destination, and that **Sign out**
+anonymous request to `/` shows the public page, **Log in** reaches the provider,
+and a signed-in user can pair Neb with a single-use key from the dashboard.
+Confirm direct downloads require a session and that **Sign out**
 ends the local session. Check for HTTP 401 on an unsigned MCP request and test
 a Neb enrollment and connection through the same ingress. If a deployment
 needs to return to legacy login, restore its oauth2-proxy route and cookie

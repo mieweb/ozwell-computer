@@ -185,7 +185,9 @@ describe('browser OIDC authorization code flow', () => {
       const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
       store.enroll(store.issueEnrollment(id).token, key, name);
     }
-    expect((await app.inject('/')).headers.location).toBe('/auth/login');
+    const landing = await app.inject('/');
+    expect(landing.statusCode).toBe(200);
+    expect(landing.body).toContain('href="/auth/login"');
     const { callback } = await login('/', app);
     const grant = await callback();
     expect(grant.statusCode).toBe(303);
@@ -196,10 +198,18 @@ describe('browser OIDC authorization code flow', () => {
     expect(home.body).toContain('My desktop');
     expect(home.body).not.toContain('Private desktop');
     expect(home.body).toContain('/auth/logout');
+    const paired = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: publicOrigin, 'x-ozwell-user-id': 'another owner' } });
+    expect(paired.statusCode).toBe(200);
+    const token = /<code id="pairing-key">([A-Za-z0-9_-]+)<\/code>/.exec(paired.body)?.[1];
+    const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const enrollment = await app.inject({ method: 'POST', url: '/device/v1/enroll', payload: { name: 'Paired laptop', token, public_key: key } });
+    expect(enrollment.statusCode).toBe(200);
+    expect(store.get(enrollment.json().device_id)?.owner).toBe(owner);
     expect((await app.inject({ url: '/api/v1/devices', headers: { cookie } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/mcp', headers: { cookie } })).statusCode).toBe(401);
     expect((await app.inject({ method: 'POST', url: '/auth/logout', headers: { cookie, origin: publicOrigin } })).statusCode).toBe(200);
-    expect((await app.inject({ url: '/', headers: { cookie } })).headers.location).toBe('/auth/login');
+    expect((await app.inject({ url: '/', headers: { cookie } })).body).toBe(landing.body);
+    expect((await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: publicOrigin } })).statusCode).toBe(401);
     await app.close();
     await providerHarness.close();
   });

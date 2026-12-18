@@ -80,7 +80,7 @@ jobs:
           npx --yes ./neb.tgz --help 2>&1 | tee install.log
           grep -F 'Usage: neb ' install.log
           if grep -iF 'npm warn deprecated' install.log; then exit 1; fi
-          npx --yes --package=./neb.tgz ozwell --help | grep -F 'Usage: neb '
+          npx --yes --package=./neb.tgz ozwell neb --help | grep -F 'npx ozwell neb --orchestrator <url>'
           npx --yes ./neb.tgz configure --share none --sharing-file "$PWD/sharing.json"
           test -s sharing.json
       - name: Upgrade Neb in an existing npx cache

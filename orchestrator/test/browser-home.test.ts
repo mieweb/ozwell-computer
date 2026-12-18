@@ -22,8 +22,11 @@ async function server(overrides: Partial<DeviceServerOptions> = {}) {
 }
 
 function expectOnboarding(html: string) {
-  expect(html).toContain("--orchestrator 'https://orch.example'");
-  expect(html).toContain('--enrollment-token-file');
+  expect(html).toContain("<pre><code>npx ozwell neb --orchestrator 'https://orch.example'</code></pre>");
+  expect(html).toMatch(/<form method="post" action="\/devices\/pair"[^>]*>/);
+  expect(html).toContain('Generate one-time key');
+  expect(html).not.toMatch(/neb\.tgz|--enrollment-token-file/);
+  expect(html).not.toContain('id="pairing-key"');
   const links = Array.from(html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]);
   const guides = [
     'docs/neb.md#macos',
@@ -70,11 +73,9 @@ describe('Orchestrator browser home', () => {
     expect(response.body).not.toContain('Private Owner');
     expect(response.body).not.toContain('subject-b');
     expect(response.body).not.toContain('session-ticket');
-    expect(response.body).toContain('Download the source');
-    expect(response.body).not.toContain('href="/downloads/neb.tgz"');
   });
 
-  it('offers the bundled npx package to signed-in users and serves its bytes and metadata', async () => {
+  it('shows npm onboarding and continues serving the existing authenticated package download', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ozwell-neb-download-'));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const nebPackagePath = join(dir, 'neb.tgz');
@@ -84,8 +85,7 @@ describe('Orchestrator browser home', () => {
     fetchSession.mockImplementation(async () => Response.json({ user: 'subject-a' }));
 
     const home = await app.inject({ url: '/', headers: { cookie } });
-    expect(home.body).toContain('href="/downloads/neb.tgz"');
-    expect(home.body).toContain('npx ./neb.tgz configure');
+    expectOnboarding(home.body);
     const url = '/downloads/neb.tgz';
     const download = await app.inject({ url, headers: { cookie } });
     expect(download.statusCode).toBe(200);
@@ -113,18 +113,72 @@ describe('Orchestrator browser home', () => {
     expect(fetchSession).toHaveBeenCalledTimes(1);
   });
 
-  it('denies a missing or expired browser session even with identity headers', async () => {
-    const { app } = await server();
+  it('shows a public landing page to signed-out visitors and ignores asserted identity headers', async () => {
+    const { app, store } = await server();
     const headers = { 'x-user': 'subject-a', 'x-ozwell-user-id': 'subject-a' };
+    const issue = vi.spyOn(store, 'issueEnrollment');
     const missing = await app.inject({ method: 'GET', url: '/', headers });
-    expect(missing.statusCode).toBe(401);
+    expect(missing.statusCode).toBe(200);
+    expect(missing.headers.location).toBeUndefined();
     expect(missing.headers['cache-control']).toContain('no-store');
+    expect(missing.headers.vary).toContain('Cookie');
+    expect(missing.body).toContain('href="/oauth2/start?rd=%2F"');
+    expect(missing.body).not.toContain('action="/devices/pair"');
     expect(fetchSession).not.toHaveBeenCalled();
 
     fetchSession.mockResolvedValue(new Response(null, { status: 401 }));
     const expired = await app.inject({ method: 'GET', url: '/', headers: { ...headers, cookie } });
-    expect(expired.statusCode).toBe(401);
+    expect(expired.statusCode).toBe(200);
+    expect(expired.body).toBe(missing.body);
     expect(fetchSession).toHaveBeenCalledTimes(1);
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('pairs one new device to the signed-in proxy owner using a single-use, expiring credential', async () => {
+    const { app, store } = await server();
+    const owner = 'verified-proxy-owner';
+    fetchSession.mockImplementation(async () => Response.json({ user: owner }));
+    const headers = { cookie, origin: options.publicUrl!, 'x-ozwell-user-id': 'other-owner', 'content-type': 'text/plain' };
+    const issue = vi.spyOn(store, 'issueEnrollment');
+    const pair = await app.inject({ method: 'POST', url: '/devices/pair', headers, payload: '' });
+    expect(pair.statusCode).toBe(200);
+    expect(pair.headers['content-type']).toContain('text/html');
+    expect(pair.headers['cache-control']).toContain('no-store');
+    expect(pair.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    expect(issue).toHaveBeenCalledExactlyOnceWith(owner);
+    const token = /<code id="pairing-key">([A-Za-z0-9_-]+)<\/code>/.exec(pair.body)?.[1];
+    expect(token).toBe(issue.mock.results[0].value.token);
+    expect(issue.mock.results[0].value.expires_at).toBeLessThanOrEqual(Date.now() + 300_000);
+    const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const redeem = () => app.inject({ method: 'POST', url: '/device/v1/enroll', payload: { token, public_key: key, name: 'My laptop' } });
+    const redeemed = await redeem();
+    expect(redeemed.statusCode).toBe(200);
+    expect(store.get(redeemed.json().device_id)?.owner).toBe(owner);
+    expect((await redeem()).statusCode).toBe(401);
+    const dashboard = await app.inject({ url: '/', headers: { cookie } });
+    expect(dashboard.body).toContain('My laptop');
+    expect(dashboard.body).not.toContain(token!);
+    expect(issue).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires a verified browser session, same origin and parameter-free POST to mint a key', async () => {
+    const { app, store } = await server();
+    const issue = vi.spyOn(store, 'issueEnrollment');
+    const headers = { authorization: 'Bearer test', 'x-ozwell-user-id': 'other-owner', origin: options.publicUrl! };
+    expect((await app.inject({ method: 'POST', url: '/devices/pair', headers })).statusCode).toBe(401);
+    for (const origin of ['', 'null', 'https://unrelated.example']) {
+      const denied = await app.inject({ method: 'POST', url: '/devices/pair', headers: { ...headers, cookie, origin } });
+      expect(denied.statusCode).toBe(403);
+    }
+    expect(fetchSession).not.toHaveBeenCalled();
+    fetchSession.mockImplementation(async () => Response.json({ user: 'verified-proxy-owner' }));
+    const signed = { ...headers, cookie };
+    for (const method of ['GET', 'HEAD'] as const) {
+      expect((await app.inject({ method, url: '/devices/pair', headers: { cookie } })).statusCode).toBe(401);
+    }
+    expect((await app.inject({ method: 'POST', url: '/devices/pair?user=somebody', headers: signed })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'POST', url: '/devices/pair', headers: signed, payload: { user: 'somebody' } })).statusCode).toBe(400);
+    expect(issue).not.toHaveBeenCalled();
   });
 
   it('requires management credentials for the registry and MCP even with a valid browser session', async () => {
@@ -140,11 +194,14 @@ describe('Orchestrator browser home', () => {
     expect(fetchSession).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the original bearer challenge when browser sessions are disabled', async () => {
+  it('serves a public landing page without a login link when browser sessions are disabled', async () => {
     const { app } = await server({ browserSessionCookie: undefined });
     const reply = await app.inject({ method: 'GET', url: '/', headers: { cookie } });
-    expect(reply.statusCode).toBe(401);
-    expect(reply.headers['www-authenticate']).toBe('Bearer');
+    expect(reply.statusCode).toBe(200);
+    expect(reply.headers['www-authenticate']).toBeUndefined();
+    expect(reply.body).not.toMatch(/href="(?:\/auth\/login|\/oauth2\/start)/);
+    expect(reply.body).not.toContain('action="/devices/pair"');
+    expect((await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie } })).statusCode).toBe(401);
     expect(fetchSession).not.toHaveBeenCalled();
   });
 
@@ -157,19 +214,22 @@ describe('Orchestrator browser home', () => {
 describe('native OIDC browser routes', () => {
   const browserOidc = { issuer: 'https://id.example/oidc/', clientId: 'ozwell' };
 
-  it('redirects home and protected downloads to native sign-in without consulting the proxy', async () => {
+  it('offers native sign-in on the public home and protects downloads without consulting the proxy', async () => {
     const { app } = await server({ browserOidc, nebPackagePath: '/absent/neb.tgz' });
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
       const headers = { cookie, 'x-ozwell-user-id': 'other', authorization: 'Bearer test' };
-      for (const [url, location] of [['/', '/auth/login'], ['/downloads/neb.tgz', '/auth/login?returnTo=%2Fdownloads%2Fneb.tgz']]) {
-        for (const method of ['GET', 'HEAD'] as const) {
-          const reply = await app.inject({ method, url, headers });
-          expect(reply.statusCode).toBe(303);
-          expect(reply.headers.location).toBe(location);
-          expect(reply.headers['cache-control']).toContain('no-store');
-          expect(reply.headers['content-disposition']).toBeUndefined();
-        }
+      for (const method of ['GET', 'HEAD'] as const) {
+        const home = await app.inject({ method, url: '/', headers });
+        expect(home.statusCode).toBe(200);
+        expect(home.headers.location).toBeUndefined();
+        expect(home.headers['cache-control']).toContain('no-store');
+        if (method === 'GET') expect(home.body).toContain('href="/auth/login"');
+        const download = await app.inject({ method, url: '/downloads/neb.tgz', headers });
+        expect(download.statusCode).toBe(303);
+        expect(download.headers.location).toBe('/auth/login?returnTo=%2Fdownloads%2Fneb.tgz');
+        expect(download.headers['cache-control']).toContain('no-store');
+        expect(download.headers['content-disposition']).toBeUndefined();
       }
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally { fetchSpy.mockRestore(); }

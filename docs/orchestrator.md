@@ -274,8 +274,8 @@ configured. With native login configured, the proxy can forward the request
 without a separate browser sign-in challenge.
 
 For the systemd install, run `sudo systemctl restart ozwell-computer-orchestrator`,
-then open `/` in a private window. A signed-out browser receives HTTP 303 to
-`/auth/login`, then another 303 to the provider. After sign-in, the browser
+then open `/` in a private window. The public page explains Orchestrator.
+Choose **Log in** to start sign-in at `/auth/login`. After sign-in, the browser
 returns through `/auth/callback` to the dashboard or the Neb download it
 originally requested. Orchestrator gives the browser an opaque, HTTP-only session
 cookie. The server keeps sessions in memory for up to eight hours or the ID
@@ -287,8 +287,8 @@ local session. The provider manages its own single sign-on session.
 
 Orchestrator uses the verified issuer and subject (`iss` and `sub`) to look
 up a persistent local owner ID. A new identity receives an owner ID on first
-use. Give the operator the owner ID shown on the dashboard when requesting
-enrollment. Display names and email addresses can change independently of
+use. The dashboard issues each enrollment key for that owner.
+Display names and email addresses can change independently of
 device ownership.
 
 To keep devices previously enrolled under a proxy or operator-assigned owner,
@@ -329,14 +329,25 @@ ORCHESTRATOR_BROWSER_SESSION_COOKIE=__Host-oauth2_proxy
 Use the session cookie name configured by your proxy. The HTTPS origin must
 serve oauth2-proxy's `/oauth2/userinfo`. Orchestrator sends the session cookie
 there to verify each page request. It uses the returned `user` field as the
-device owner and `preferredUsername` as the display name. When issuing an
-enrollment credential for this view, use that stable owner ID with
-`device-admin --user`. When the Orchestrator package includes `downloads/neb.tgz`,
-the home page offers **Download Neb**. Both the page and the download require a
-verified browser session. In a terminal on the device, `npx ./neb.tgz configure`
-opens the sharing checklist. Management and MCP clients use the Orchestrator bearer credential.
+device owner and `preferredUsername` as the display name. The dashboard verifies
+the same session before generating a pairing key. Management and MCP clients use
+the Orchestrator bearer credential.
+
+A proxy that challenges every path will also challenge visitors to the public
+page and redirect Neb's enrollment requests. Native OIDC allows the HTTPS proxy
+to forward traffic while Orchestrator authenticates each protected route.
 
 ### Enroll and connect a device
+
+1. Open the Orchestrator URL, choose **Log in**, and select **Generate one-time key** on the dashboard.
+2. Copy the command to a terminal on the target computer. For example,
+   `npx ozwell neb --orchestrator 'https://orchestrator.example.com'`.
+3. Choose what to share and paste the key when prompted. Keep Neb running and
+   refresh the dashboard to see the device online. The key expires in five minutes
+   and can register one device to the account that generated it. On later starts,
+   run the same command to reconnect using the saved identity.
+
+#### Operator-issued enrollment files
 
 Choose the admin command for your installation. For the Linux service, run
 this shell function on the server. The CLI reads the management credential

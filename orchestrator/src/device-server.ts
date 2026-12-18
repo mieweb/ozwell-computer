@@ -11,9 +11,10 @@ import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { requesterOf, tokenOk } from './server.ts';
 import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
-import { browserHome } from './browser-home.ts';
+import { browserHome, browserLanding } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
+const pairingRoute = '/devices/pair';
 const nebDownloadRoute = '/downloads/neb.tgz';
 
 export interface DeviceServerOptions {
@@ -22,7 +23,7 @@ export interface DeviceServerOptions {
   version: string;
   /** Fixed externally reachable origin; no forwarded/header-derived URL authority. */
   publicUrl?: string;
-  /** Enables the browser home when oauth2-proxy serves /oauth2/userinfo on publicUrl. */
+  /** Enables browser sign-in when oauth2-proxy serves /oauth2/userinfo on publicUrl. */
   browserSessionCookie?: string;
   browserOidc?: BrowserOidcOptions;
   /** The bundled release artifact, when this installation includes it. */
@@ -67,8 +68,11 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   });
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0];
-    const browserRoute = req.routeOptions.url === '/' || (nebPackagePath && req.routeOptions.url === nebDownloadRoute);
-    if ((oidc || browserCookie) && browserRoute && (req.method === 'GET' || req.method === 'HEAD')) return;
+    const route = req.routeOptions.url;
+    const read = req.method === 'GET' || req.method === 'HEAD';
+    if (route === '/' && read) return;
+    if ((oidc || browserCookie) && ((route === pairingRoute && req.method === 'POST') ||
+        (nebPackagePath && route === nebDownloadRoute && read))) return;
     if (oidc && ((req.method === 'GET' && (req.routeOptions.url === '/auth/login' || req.routeOptions.url === '/auth/callback')) ||
         (req.method === 'POST' && req.routeOptions.url === '/auth/logout'))) return;
     if ((path === '/health' && req.method === 'GET') || (path === '/device/v1/enroll' && req.method === 'POST') || (path === '/device/v1/connect' && req.method === 'GET')) return;
@@ -85,32 +89,49 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   };
   app.get('/health', async (_req, reply) => reply.code(204).send());
   oidc?.register(app);
+  function browserHeaders(reply: FastifyReply) {
+    reply.headers({
+      'cache-control': 'private, no-store', vary: 'Cookie', 'x-content-type-options': 'nosniff',
+      'referrer-policy': 'same-origin',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    });
+  }
+  async function browserSession(req: FastifyRequest) {
+    if (oidc) {
+      const identity = oidc.session(req.headers.cookie);
+      return identity ? { user: store.resolveOidcOwner(identity.issuer, identity.subject), displayName: identity.displayName } : null;
+    }
+    return browserCookie && publicUrl ? readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie) : null;
+  }
+  const loginPath = oidc ? oidc.loginPath('/') : browserCookie ? '/oauth2/start?rd=%2F' : null;
+  app.get('/', async (req, reply) => {
+    browserHeaders(reply);
+    const session = await browserSession(req);
+    return reply.type('text/html; charset=utf-8').send(session
+      ? browserHome(session, hub.list(session.user), publicUrl!.origin, Boolean(oidc))
+      : browserLanding(loginPath));
+  });
   if ((oidc || browserCookie) && publicUrl) {
-    const requireBrowserSession = async (req: FastifyRequest, reply: FastifyReply) => {
-      reply.headers({ 'cache-control': 'private, no-store', 'vary': 'Cookie', 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' });
-      if (oidc) {
-        const identity = oidc.session(req.headers.cookie);
-        if (!identity) {
-          reply.redirect(oidc.loginPath(req.routeOptions.url === nebDownloadRoute ? nebDownloadRoute : '/'), 303);
-          return null;
-        }
-        return { user: store.resolveOidcOwner(identity.issuer, identity.subject), displayName: identity.displayName };
-      }
-      const session = await readBrowserSession(publicUrl.origin, browserCookie!, req.headers.cookie);
-      if (!session) throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
-      return session;
-    };
-    app.get('/', async (req, reply) => {
-      const session = await requireBrowserSession(req, reply);
-      if (!session) return reply;
-      reply.header('content-security-policy', `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action '${oidc ? 'self' : 'none'}'`);
-      return reply.type('text/html; charset=utf-8').send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(nebPackagePath), Boolean(oidc)));
+    app.post(pairingRoute, { bodyLimit: 1024 }, async (req, reply) => {
+      browserHeaders(reply);
+      if (req.headers.origin !== publicUrl.origin) throw new DeviceError('forbidden', 'Pair a device from this Orchestrator.', 403);
+      const session = await browserSession(req);
+      if (!session) throw new DeviceError('unauthenticated', 'Sign in to pair a device.', 401);
+      if ((req.body !== undefined && req.body !== '') || Object.keys(req.query as object).length > 0)
+        throw new DeviceError('invalid_request', 'Pairing does not accept any parameters.');
+      const pairing = store.issueEnrollment(session.user);
+      return reply.type('text/html; charset=utf-8')
+        .send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(oidc), pairing));
     });
     if (nebPackagePath) {
       app.route({
         method: ['GET', 'HEAD'], url: nebDownloadRoute, exposeHeadRoute: false,
         handler: async (req, reply) => {
-          if (!await requireBrowserSession(req, reply)) return reply;
+          browserHeaders(reply);
+          if (!await browserSession(req)) {
+            if (oidc) return reply.redirect(oidc.loginPath(nebDownloadRoute), 303);
+            throw new DeviceError('unauthenticated', 'A valid proxy sign-in session is required.', 401);
+          }
           const info = await stat(nebPackagePath);
           reply.headers({
             'content-type': 'application/gzip',

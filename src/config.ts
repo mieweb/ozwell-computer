@@ -278,6 +278,7 @@ export const NEB_HELP = `Nebuchadnezzar (neb) — actual-device remote access ag
 Usage: neb configure [--sharing-file path] [--fs-root path]
        neb configure --share desktop,shell,files|none [--sharing-file path] [--fs-root path]
        neb [flags]
+       npx ozwell neb --orchestrator <url>
 Full command: nebuchadnezzar. ozwell-computer is the separate X11 virtual desktop service.
 
 Setup opens a checkbox menu with all assets checked on a fresh installation.
@@ -293,8 +294,8 @@ asset selection controls tool exposure, not an operating-system sandbox.
   --token <token>         NEB_TOKEN
   --display <:n>          NEB_DISPLAY or DISPLAY (existing Linux desktop)
   --a11y <auto|on|off>     NEB_A11Y (auto, only for a shared desktop)
-  --orchestrator <url>    NEB_ORCHESTRATOR_URL
-  --enrollment-token-file <file>  NEB_ENROLLMENT_TOKEN_FILE
+  --orchestrator <url>    NEB_ORCHESTRATOR_URL (first pairing prompts for a one-time key)
+  --enrollment-token-file <file>  NEB_ENROLLMENT_TOKEN_FILE (unattended pairing)
   --connector-state-file <file>  NEB_CONNECTOR_STATE_FILE
   --device-name <name>    NEB_DEVICE_NAME
   --emp                   Sever all Neb remote access and latch off

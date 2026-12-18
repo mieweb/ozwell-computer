@@ -22,6 +22,7 @@ import type { FastifyInstance } from 'fastify';
 import type { DeviceConnector as Connector } from './device/connector.js';
 import { EmergencyCircuit, emergencyPath, fireEmp, rearmEmp, EMP_EXIT, EMP_LATCHED_EXIT, EMP_MESSAGE, PLAQUE } from './neb/emergency.js';
 import { hasAsset } from './neb/assets.js';
+import { promptEnrollmentKey } from './neb/pairing.js';
 import { configureSharing, loadSharing, defaultSharingFile } from './neb/sharing.js';
 import { UnsharedDesktop } from './neb/unshared-desktop.js';
 
@@ -154,14 +155,15 @@ async function listOwnMcpTools(url: string) {
 
 async function main(service: 'computer' | 'neb') {
   product = service === 'neb' ? 'nebuchadnezzar' : 'ozwell-computer';
-  if (service === 'neb' && process.argv[2] === 'configure') {
-    const { path, policy } = await configureSharing(process.argv.slice(3));
+  const argv = process.argv.slice(service === 'neb' && process.argv[2] === 'neb' ? 3 : 2);
+  if (service === 'neb' && argv[0] === 'configure') {
+    const { path, policy } = await configureSharing(argv.slice(1));
     process.stdout.write(`Neb sharing policy saved to ${path}\nShared assets: ${policy.assets.join(', ') || 'none'}\nRestart Neb to apply this policy.\n`);
     return;
   }
   let loaded;
   try {
-    loaded = loadConfig(process.env, process.argv.slice(2), service);
+    loaded = loadConfig(process.env, argv, service);
   } catch (e) {
     process.stderr.write(`${(e as Error).message}\n\n${helpFor(service)}`);
     process.exit(2);
@@ -281,6 +283,7 @@ async function main(service: 'computer' | 'neb') {
   const { DeviceConnector } = await import('./device/connector.js');
   connector = config.orchestratorUrl ? new DeviceConnector({
     url: config.orchestratorUrl, enrollmentTokenFile: config.enrollmentTokenFile,
+    promptEnrollmentKey: service === 'neb' ? promptEnrollmentKey : undefined,
     stateFile: config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json'),
     name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, updater, browser, log, emergency },
   }) : null;

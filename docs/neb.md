@@ -21,21 +21,22 @@ the [orchestrator guide](orchestrator.md).
 
 ## Run with npx
 
-On a device with Node.js 24 or newer, start Neb from a terminal with:
+Open your Orchestrator in a browser, log in and choose **Generate one-time key**.
+On the device you want to share, run the command shown on the dashboard. It uses
+your Orchestrator's URL and requires Node.js 24 or newer.
 
 ```sh
-npx ozwell
+npx ozwell neb --orchestrator 'https://orchestrator.example.com'
 ```
 
-The first interactive launch opens the sharing checklist. Run `npx ozwell configure`
-to change your selection later. These commands also work in PowerShell. On first
-launch npm downloads the package and dependencies. Desktop sharing requires the
-OS-specific setup linked above.
+Review the sharing checklist and paste the key at the hidden terminal prompt.
+The key expires in five minutes and registers one device under the signed-in
+account. Keep Neb running and refresh the dashboard to see the device online.
+On subsequent starts, run the same command. Neb uses its saved device identity.
 
-To connect the device, use the enrollment instructions on your signed-in
-Orchestrator page. If the operator provides a specific build through **Download Neb**,
-run `npx ./neb.tgz` from the download folder. In the commands below, `npx ozwell`
-and `npx ./neb.tgz` both accept the options shown for `neb`.
+For local use, run `npx ozwell neb`. To change the saved sharing selection,
+run `npx ozwell neb configure`. These commands also work in PowerShell.
+See the platform sections below for desktop permissions and prerequisites.
 
 ## Setup and owner policy
 

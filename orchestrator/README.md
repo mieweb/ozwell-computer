@@ -9,17 +9,21 @@ The `@mieweb/ozwell-orchestrator` package provides the `ozwell-orchestrator`
 server and admin commands. On Linux with systemd and Node.js 24+, `setup`
 installs and starts the device service behind your HTTPS proxy.
 
-The browser dashboard shows each signed-in user their enrolled devices. Register
+The public home page explains Orchestrator and offers a login button. Signed-in
+users can see their devices and generate a one-time pairing key. Register
 Orchestrator as a web client with Authentik or another OpenID Connect provider
 and use `https://<your-orchestrator-host>/auth/callback` as the redirect URI.
 Orchestrator handles the login behind your HTTPS reverse proxy. The guide covers
 client settings, session lifetime and how to keep existing device ownership
 when moving from oauth2-proxy. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
-CI builds a precompiled Neb download alongside Orchestrator. To include it in
-a local build, run `npm ci` and `npm run pack:neb` at the repository root before
-packing Orchestrator. Signed-in users download `neb.tgz` and run
-`npx ./neb.tgz` on the device. [Neb quickstart](../docs/neb.md#run-with-npx)
+On the device, run the command shown on the dashboard and paste the key at the
+hidden prompt. Neb pairs with the signed-in account and uses its saved identity
+on subsequent runs. [Neb quickstart](../docs/neb.md#run-with-npx)
+
+```sh
+npx ozwell neb --orchestrator 'https://orchestrator.example.com'
+```
 
 Once the package is published to npm, use your public hostname in this command.
 

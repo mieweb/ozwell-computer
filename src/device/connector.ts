@@ -16,7 +16,15 @@ import { allowsTool, hasAsset } from '../neb/assets.js';
 import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type OrchestratorFrame } from './protocol.js';
 
 interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string }
-interface Options { url: string; stateFile: string; enrollmentTokenFile?: string; name?: string; app: FastifyInstance; ctx: AppContext }
+interface Options {
+  url: string;
+  stateFile: string;
+  enrollmentTokenFile?: string;
+  promptEnrollmentKey?: (origin: string) => Promise<string>;
+  name?: string;
+  app: FastifyInstance;
+  ctx: AppContext;
+}
 
 /** One outbound connector per daemon/user identity. No local API token leaves the host. */
 export class DeviceConnector {
@@ -27,6 +35,8 @@ export class DeviceConnector {
   private retry?: NodeJS.Timeout;
   private heartbeat?: NodeJS.Timeout;
   private lockOwned = false;
+  private brokerStarted = false;
+  private stopping?: Promise<void>;
   private retryAttempt = 0;
   private clients = new Map<string, Promise<{ client: Client; close: () => Promise<void> }>>();
   private broker: DeviceBroker;
@@ -69,14 +79,16 @@ export class DeviceConnector {
       if (privateKey.asymmetricKeyType !== 'ed25519' || createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() !== this.identity.public_key)
         throw new Error('Connector identity has an invalid or mismatched Ed25519 key');
       if (!this.identity.device_id) {
-        if (!this.options.enrollmentTokenFile) throw new Error('First connection requires --enrollment-token-file');
-        const token = (await readFile(this.options.enrollmentTokenFile, 'utf8')).trim();
-        if (!token) throw new Error('Enrollment token file is empty');
+        const token = this.options.enrollmentTokenFile
+          ? (await readFile(this.options.enrollmentTokenFile, 'utf8')).trim()
+          : await this.options.promptEnrollmentKey?.(base.origin);
+        if (!token) throw new Error('First connection requires a one-time key. Supply a non-empty --enrollment-token-file for unattended pairing.');
         const response = await fetch(new URL('/device/v1/enroll', base), {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ token, public_key: this.identity.public_key, name: this.options.name ?? hostname() }),
           signal: AbortSignal.timeout(15_000), redirect: 'error',
         });
+        if (response.status === 401) throw new Error('The enrollment key is invalid, expired, or already used. Get a new key from your Orchestrator and run Neb again.');
         if (!response.ok) throw new Error(`Device enrollment failed (HTTP ${response.status})`);
         const enrollment = await response.json() as { device_id: string; connect_url: string };
         if (typeof enrollment.device_id !== 'string' || !enrollment.device_id) throw new Error('Enrollment did not return a device identity');
@@ -86,6 +98,7 @@ export class DeviceConnector {
         Object.assign(this.identity, enrollment); await this.save();
       }
       await this.broker.start();
+      this.brokerStarted = true;
       this.connect();
     } catch (error) { await this.stop(); throw error; }
   }
@@ -146,11 +159,11 @@ export class DeviceConnector {
       this.ready = false;
       clearInterval(this.heartbeat);
       this.options.ctx.log.info({ event: 'neb.channel.disconnected', device_id: this.identity.device_id }, 'Dream is gone from me — remote signal lost.');
+      // stop() flushes the broker before releasing its identity lock.
+      if (this.stopped) return;
       void this.broker.disconnect().catch(() => { this.stopped = true; });
-      if (!this.stopped) {
-        const delay = Math.min(60_000, 1000 * 2 ** Math.min(this.retryAttempt++, 6)) + Math.random() * 1000;
-        this.retry = setTimeout(() => this.connect(), delay); this.retry.unref();
-      }
+      const delay = Math.min(60_000, 1000 * 2 ** Math.min(this.retryAttempt++, 6)) + Math.random() * 1000;
+      this.retry = setTimeout(() => this.connect(), delay); this.retry.unref();
     });
   }
 
@@ -202,11 +215,15 @@ export class DeviceConnector {
     if (this.ready && this.socket?.readyState === WebSocket.OPEN) this.send(this.socket, { type: 'status', status });
   }
 
-  async stop() {
+  stop(): Promise<void> {
+    return this.stopping ??= this.stopOnce();
+  }
+
+  private async stopOnce() {
     this.stopped = true; this.ready = false;
     clearTimeout(this.retry); clearInterval(this.heartbeat);
     this.socket?.close();
-    await this.broker.disconnect();
+    if (this.brokerStarted) await this.broker.disconnect();
     await Promise.allSettled([...this.clients.values()].map(async (pending) => (await pending).close()));
     if (this.lockOwned) { await unlink(`${this.options.stateFile}.lock`).catch(() => undefined); this.lockOwned = false; }
   }

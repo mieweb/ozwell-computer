@@ -31,7 +31,7 @@
 //   ORCHESTRATOR_DATA_DIR / DATABASE_URL  pilot persistent directory or absolute sqlite URL.
 //   ORCHESTRATOR_PUBLIC_URL fixed HTTPS origin for remote connector enrollment URLs.
 //   ORCHESTRATOR_OIDC_ISSUER and ORCHESTRATOR_OIDC_CLIENT_ID enable native browser sign-in.
-//   ORCHESTRATOR_BROWSER_SESSION_COOKIE  oauth2-proxy cookie name for the optional read-only browser home.
+//   ORCHESTRATOR_BROWSER_SESSION_COOKIE  oauth2-proxy cookie name for browser sign-in and device pairing.
 import { readFileSync, statSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
