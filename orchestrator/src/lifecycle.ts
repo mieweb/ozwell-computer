@@ -38,6 +38,8 @@ export class IdleController {
   private saves = new Map<string, Promise<void>>();
   private startup?: Promise<void>;
   private closed = false;
+  /** No new saves (shutdown has begun), while accepted requests may still wake computers. */
+  private stopping = false;
   private readyTimeoutMs: number;
   private requestTimeoutMs: number;
   /** A computer woken less than half of this ago is reused without asking the guest again. */
@@ -245,11 +247,11 @@ export class IdleController {
   }
 
   async sweep(): Promise<void> {
-    if (this.closed || this.idleMs === 0) return;
+    if (this.closed || this.stopping || this.idleMs === 0) return;
     // Enumerations may coalesce, but a long save never holds up another guest's next poll.
     this.enumeration ??= this.reindex().then(() => {
       for (const c of this.index.values()) {
-        if (this.closed || c.stopped || this.saves.has(c.id) || this.awakeComputer(c.id)) continue;
+        if (this.closed || this.stopping || c.stopped || this.saves.has(c.id) || this.awakeComputer(c.id)) continue;
         const save = this.hibernate(c.id, this.idleMs, c).then(() => {}).catch(e => {
           if (!(e instanceof InstanceError && e.reason === 'not_idle')) this.log?.warn({ instance: c.id, err: (e as Error).message }, 'idle hibernation failed; retaining computer state');
         }).finally(() => { this.saves.delete(c.id); });
@@ -261,8 +263,18 @@ export class IdleController {
     await Promise.all(this.saves.values());
   }
 
+  /** Shutdown has begun: start no more saves and wait for running ones. Requests already
+   * accepted can still wake computers until close(). */
+  async stop(): Promise<void> {
+    this.stopping = true;
+    clearInterval(this.timer);
+    await Promise.allSettled([this.enumeration]);
+    await Promise.all(this.saves.values());
+  }
+
   async close(): Promise<void> {
     this.closed = true;
+    this.stopping = true;
     clearInterval(this.timer);
     await Promise.allSettled([this.startup, this.enumeration]);
     await Promise.all(this.saves.values());
