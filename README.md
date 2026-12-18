@@ -409,8 +409,10 @@ guest. Use the normal computer token for these calls.
 | `POST /api/v1/lifecycle/resume` with `{}` | Reopens admission and restarts the idle grace period. Repeat safely during recovery. |
 | `PUT /api/v1/lifecycle/leases/:id` with `{"ttl_ms":60000}` | Keeps the computer awake for background work such as a download. Renew using the same ID and release with `DELETE` on the same path. A lease can last up to 24 hours. |
 
-A connected viewer, terminal, or event stream keeps the desktop awake. A disconnected
-client's command or MCP call stays active until the work finishes. Health checks,
+A connected viewer or terminal (WebSocket) keeps the desktop awake. Opening an event
+stream counts as activity, but an open one doesn't keep it awake: a client that vanished
+can't close it. A disconnected client's command or MCP call stays active until the work
+finishes. Health checks,
 metrics scrapes, journal and trace pulls, MCP session cleanup, and lifecycle status
 reads leave the idle timer alone. Desktop applications can stay open while the computer hibernates.
 

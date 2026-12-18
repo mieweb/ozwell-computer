@@ -526,13 +526,21 @@ describe('guest lifecycle HTTP API', () => {
     } finally { release(); req.destroy(); await app.close(); adapter.mockRestore(); }
   });
 
-  it('keeps hijacked SSE and upgraded WebSocket requests active until their actual connection closes', async () => {
+  it('keeps an upgraded WebSocket active until it closes, but not an open event stream', async () => {
+    let now = 1000;
     const app = Fastify();
     await app.register(websocket);
     registerAuth(app, { token: 'secret-token' });
-    const lifecycle = new Lifecycle(idle);
+    const lifecycle = new Lifecycle(idle, () => now);
     registerLifecycle(app, lifecycle, false);
     app.get('/api/v1/events', async (_req, reply) => { openSse(reply, '/api/v1/events').send('hello', {}); });
+    // Like the MCP SDK's GET /mcp: the handler stays pending while the stream is open.
+    let endMcp!: () => void;
+    app.get('/mcp', async (_req, reply) => {
+      const sse = openSse(reply, '/mcp');
+      sse.send('hello', {});
+      await new Promise<void>((resolve) => { endMcp = resolve; sse.signal.addEventListener('abort', () => resolve()); });
+    });
     app.get('/ws', { websocket: true }, (socket) => { socket.send('hello'); });
     await app.listen({ host: '127.0.0.1', port: 0 });
     const base = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
@@ -540,15 +548,19 @@ describe('guest lifecycle HTTP API', () => {
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws', { headers: auth });
     try {
       await once(ws, 'message');
-      const response = await fetch(base + '/api/v1/events', { headers: auth, signal: abort.signal });
-      expect(response.status).toBe(200);
-      expect(await lifecycle.status()).toMatchObject({ active_requests: 2, connections: 2 });
-      await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' });
+      expect(await lifecycle.status()).toMatchObject({ active_requests: 1, connections: 1 });
+      now = 5000;
+      for (const path of ['/api/v1/events', '/mcp']) {
+        const response = await fetch(base + path, { headers: auth, signal: abort.signal });
+        expect(response.status).toBe(200);
+        await response.body!.getReader().read(); // the stream has started
+      }
+      expect(await lifecycle.status()).toMatchObject({ active_requests: 1, connections: 1, last_activity_at: 5000 }); // opening counts as activity
+      await expect(lifecycle.prepare(0)).rejects.toMatchObject({ reason: 'not_idle' }); // the WebSocket
       ws.close();
       await once(ws, 'close');
-      abort.abort();
       await vi.waitFor(async () => expect(await lifecycle.status()).toMatchObject({ active_requests: 0, connections: 0 }));
-      await expect(lifecycle.prepare(0)).resolves.toMatchObject({ prepared: true });
-    } finally { abort.abort(); ws.terminate(); await app.close(); }
+      await expect(lifecycle.prepare(0)).resolves.toMatchObject({ prepared: true }); // with both streams still open
+    } finally { endMcp?.(); abort.abort(); ws.terminate(); await app.close(); }
   });
 });

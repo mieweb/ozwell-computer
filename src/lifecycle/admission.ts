@@ -108,11 +108,19 @@ export function registerLifecycle(app: FastifyInstance, lifecycle: Lifecycle, au
   function admit(req: FastifyRequest, reply: FastifyReply) {
     const path = req.routeOptions.url;
     const upgrade = req.headers.upgrade?.toLowerCase() === 'websocket';
-    const persistent = upgrade || (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream'));
     // The orchestrator reaps unused MCP sessions. Let teardown finish before
     // preparing, without restarting the idle grace period for an absent user.
     const countActivity = !(path === '/mcp' && req.method === 'DELETE');
-    let leave = lifecycle.enter(persistent, countActivity);
+    // Server-sent event streams count as activity when they open, but an open one doesn't keep
+    // the computer awake: SSE has no channel back, so a client that vanished (a sleeping laptop,
+    // a dropped network) can't be detected, and the keepalives make every hop look busy. Work
+    // they report is held by its own request or job. Not tracked further: GET /mcp's handler
+    // stays pending for the stream's whole life.
+    if (req.method === 'GET' && (path === '/mcp' || path === '/api/v1/events' || path === '/api/v1/exec/jobs/:id/stream')) {
+      lifecycle.enter(false, countActivity)();
+      return;
+    }
+    let leave = lifecycle.enter(upgrade, countActivity);
     let released = false;
     let executions = 0;
     let terminal = false;
