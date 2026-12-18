@@ -4,6 +4,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { Button, type ButtonProps } from '@mieweb/ui/components/Button';
 import { api } from './api';
 import { useServerEvent } from './events';
+import { useSession } from './session';
 import { checkResult, versionTitle, type UpdateStatus } from './version';
 import { perfTitle, readMetrics, type Sample } from './metrics';
 import { perfParts } from './perf';
@@ -11,7 +12,10 @@ import { perfParts } from './perf';
 export function Perf({ intervalMs = 5000 }: { intervalMs?: number }) {
   const [parts, setParts] = useState(() => perfParts(null, null));
   const [cpus, setCpus] = useState<number>();
+  const active = useSession() === 'active';
   useEffect(() => {
+    // Not polled while the viewer is disconnected (session.ts).
+    if (!active) { setParts(perfParts(null, null)); return; }
     let prev: Sample | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
@@ -34,7 +38,7 @@ export function Perf({ intervalMs = 5000 }: { intervalMs?: number }) {
     };
     void tick();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [intervalMs]);
+  }, [intervalMs, active]);
   return (
     <span id="perf" className="font-mono text-[11px] text-muted-foreground lg:whitespace-nowrap" title={perfTitle(cpus)}>
       {parts.map((p, i) => (
@@ -71,6 +75,7 @@ export function UpdateControls({ toast }: { toast: (text: string) => void }) {
   const [version, setVersion] = useState('');
   const [checking, setChecking] = useState(false);
   const busy = isBusy(status);
+  const active = useSession() === 'active';
 
   useServerEvent<UpdateStatus>('update.status', setStatus);
   // After an upgrade the server restarts: refresh on reconnect.
@@ -80,10 +85,10 @@ export function UpdateControls({ toast }: { toast: (text: string) => void }) {
   });
 
   useEffect(() => {
-    if (!busy) return;
+    if (!busy || !active) return;
     const timer = setInterval(() => updateApi('/api/v1/update').then(setStatus, () => undefined), 3000);
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [busy, active]);
 
   const check = async () => {
     setChecking(true);
@@ -98,7 +103,7 @@ export function UpdateControls({ toast }: { toast: (text: string) => void }) {
     }
   };
   const apply = async () => {
-    if (!confirm(`Upgrade ozwell-computer ${status!.current} → ${status!.latest ?? 'latest'}?\nThe viewer reconnects when the server restarts.`)) return;
+    if (!confirm(`Upgrade ozwell-computer ${status!.current} → ${status!.latest ?? 'latest'}?\nThe viewer disconnects while the server restarts; move the mouse or press a key to reconnect.`)) return;
     try { setStatus(await updateApi('/api/v1/update/apply', 'POST')); } catch (e) { alert(`Could not start the upgrade: ${(e as Error).message}`); }
   };
 

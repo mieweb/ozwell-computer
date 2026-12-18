@@ -11,6 +11,7 @@ import { clipboardSupported, useClipboardSync } from './clipboard';
 import { openServerEvents, useServerEvent } from './events';
 import { JobsPanel, useJobs } from './jobs';
 import { useCapsLockRemap } from './keyboard';
+import { session, trackInput, useSession } from './session';
 import { Perf, UpdateControls } from './status';
 import { ThemeToggle } from './theme';
 import { usePinchZoom } from './zoom';
@@ -46,6 +47,9 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
   const meRef = useRef<Participant | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const state = useSession();
+  // The VNC connection is up: the computer is awake (it may have been restored for it).
+  const [vncUp, setVncUp] = useState(false);
   const [status, setStatus] = useState({ text: 'connecting…', cls: '' });
   const [viewOnly, setViewOnly] = useState(serverViewOnly);
   const [scale, setScale] = useState('fit');
@@ -70,36 +74,57 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
     toastTimer.current = setTimeout(() => setToast((t) => ({ ...t, shown: false })), 1500);
   };
 
+  useEffect(trackInput, []);
+  // Connected only while the session is active (session.ts): it ends when nobody has used the
+  // page for a minute or the connection drops, and the next input in the page starts it again.
   useEffect(() => {
-    let retry = 0;
-    const connect = async () => {
-      // A fresh participant per connection; the server drops it when the socket closes.
-      meRef.current = await api<Participant>('/api/v1/presence/join', { method: 'POST', body: JSON.stringify({ name: myName, kind: 'human' }) })
-        .catch(() => null);
-      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const qs = new URLSearchParams(meRef.current ? { participant: meRef.current.participant_id } : {});
+    if (state !== 'active') {
+      setStatus(state === 'idle' ? { text: 'disconnected (idle)', cls: 'text-muted-foreground' } : { text: 'connection lost', cls: 'text-destructive' });
+      return;
+    }
+    let ended = false;
+    let connected = false;
+    let rfb: RFB | null = null;
+    // A participant whose VNC session never started isn't removed with a socket: remove it here,
+    // or presence (and `admin update`) would show this viewer for another 10 minutes.
+    const leave = (p: Participant | null) => {
+      if (p && !connected) void api('/api/v1/presence/leave', { method: 'POST', body: JSON.stringify({ participant_id: p.participant_id }) }).catch(() => undefined);
+    };
+    void (async () => {
       setStatus({ text: 'connecting…', cls: '' });
-      const rfb = new RFB(screenRef.current!, `${proto}//${location.host}/websockify?${qs}`, { shared: true });
+      // A fresh participant per connection; the server drops it when the socket closes.
+      const me = await api<Participant>('/api/v1/presence/join', { method: 'POST', body: JSON.stringify({ name: myName, kind: 'human' }) })
+        .catch(() => null);
+      if (ended) { leave(me); return; }
+      meRef.current = me;
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const qs = new URLSearchParams(me ? { participant: me.participant_id } : {});
+      rfb = new RFB(screenRef.current!, `${proto}//${location.host}/websockify?${qs}`, { shared: true });
       rfb.scaleViewport = prefs.current.fit;
       rfb.resizeSession = false;
       rfb.viewOnly = prefs.current.viewOnly;
       rfb.focusOnClick = true;
       rfb.addEventListener('connect', () => {
-        retry = 0;
+        connected = true;
+        setVncUp(true);
+        session.connected();
         setStatus({ text: 'connected', cls: 'text-success' });
         // Each (re)connect makes a new canvas; screen readers read the release shortcut from it.
         screenRef.current?.querySelector('canvas')?.setAttribute('aria-describedby', 'desktop-keys');
-        rfb.focus();
+        rfb!.focus();
       });
-      rfb.addEventListener('disconnect', (e) => {
-        setStatus({ text: e.detail.clean ? 'disconnected' : 'connection lost', cls: 'text-destructive' });
-        setTimeout(connect, Math.min(10000, 500 * 2 ** retry++));
-      });
+      // Not reconnected here: the session waits for input (an idle disconnect also lands here).
+      rfb.addEventListener('disconnect', () => { setVncUp(false); leave(me); if (!ended) session.lost(); });
       rfb.addEventListener('clipboard', (e) => { if (!clipboardSupported) setClipText(e.detail.text); });
       rfbRef.current = rfb;
+    })();
+    return () => {
+      ended = true;
+      setVncUp(false);
+      rfb?.disconnect();
+      if (rfbRef.current === rfb) rfbRef.current = null;
     };
-    void connect();
-  }, []);
+  }, [state]);
   useCapsLockRemap(screenRef, () => rfbRef.current);
   useClipboardSync(screenRef, () => rfbRef.current, showToast);
   // Remote cursors follow the canvas once noVNC has rescaled it (next frame).
@@ -119,16 +144,22 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
     if (p.participant_id === meRef.current?.participant_id) return;
     setCursors((m) => withEntry(m, p.participant_id, p.visible ? p : undefined));
   };
+  // A snapshot: anyone who left while the stream was closed is gone from it.
   useServerEvent<{ roster: Participant[] }>('hello', ({ roster: list }) => {
     setRoster(new Map(list.map((p) => [p.participant_id, p])));
-    for (const p of list) if (p.cursor) drawCursor({ ...p, ...p.cursor });
+    setCursors(new Map(list.filter((p) => p.cursor?.visible && p.participant_id !== meRef.current?.participant_id)
+      .map((p) => [p.participant_id, { ...p, ...p.cursor! }])));
   });
   useServerEvent<Participant>('presence.joined', (p) => setRoster((m) => withEntry(m, p.participant_id, p)));
   useServerEvent<{ participant_id: string }>('presence.left', ({ participant_id }) => {
     setRoster((m) => withEntry(m, participant_id));
     setCursors((m) => withEntry(m, participant_id));
   });
-  useServerEvent<Cursor>('presence.cursor', drawCursor);
+  useServerEvent<Cursor & { kind?: string }>('presence.cursor', (p) => {
+    // An agent visibly working keeps whoever is watching connected.
+    if (p.kind === 'agent' && p.visible) session.watched();
+    drawCursor(p);
+  });
   useEffect(() => {
     new ResizeObserver(relayout).observe(overlayRef.current!);
     window.addEventListener('pagehide', () => {
@@ -161,8 +192,9 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
     document.addEventListener('pointerdown', close, true);
     return () => document.removeEventListener('pointerdown', close, true);
   }, [more]);
-  // Last: every useServerEvent above and in the children is subscribed by now.
-  useEffect(openServerEvents, []);
+  // Last: every useServerEvent above and in the children is subscribed by now. Open once VNC
+  // is up: while the computer is asleep or restoring, event streams get 503 and don't wake it.
+  useEffect(() => (state === 'active' && vncUp ? openServerEvents() : undefined), [state, vncUp]);
 
   const refreshClip = () =>
     api<{ text?: string }>('/api/v1/clipboard').then((c) => { if (c.text !== undefined) setClipText(c.text); }, () => undefined);
@@ -216,6 +248,11 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         Enter: type into the desktop · Shift+Esc: leave it
       </div>
       <div id="screen" className="absolute inset-0" ref={screenRef} />
+      {state !== 'active' && (
+        <div id="disconnected" role="status" className="absolute inset-0 z-10 flex items-center justify-center bg-background/80 p-4 text-center">
+          <p>{state === 'idle' ? 'Disconnected while idle.' : 'Connection lost.'}<br />Move the mouse or press a key to reconnect.</p>
+        </div>
+      )}
       <div id="overlay" className="pointer-events-none absolute inset-0" ref={overlayRef}>
         {[...cursors.values()].map((p) => (
           <div key={p.participant_id} data-participant={p.participant_id} className="absolute size-0 transition-[left,top]! duration-[60ms]! ease-linear!"
