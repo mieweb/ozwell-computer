@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, createHmac } from 'node:crypto';
 import { IdleController } from '../src/lifecycle.ts';
 import { buildServer } from '../src/server.ts';
+import { buildInternalServer } from '../src/internal-server.ts';
 import { InstanceClient } from '../src/instance-client.ts';
+import { Metrics } from '../src/metrics.ts';
+import { viewerHost } from '../src/wake.ts';
 import type { Computer, Provider } from '../src/providers/types.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+const LEASE_MS = 200;
 
+/** A guest implementing the lifecycle API (src/routes/lifecycle.ts) and an in-memory provider. */
 async function fixture() {
   const app = Fastify();
   let prepared = false;
@@ -18,12 +23,10 @@ async function fixture() {
   const leases = new Map<string, number>();
   const calls: string[] = [];
   let failSave: 'before' | 'after' | undefined;
-  let daemonJob = false;
-  let interruptedSave = false;
   let failResume = false;
   let restoreMissing = false;
-  let prepareWait: Promise<void> | undefined;
   let saveWait: Promise<void> | undefined;
+  const leased = () => [...leases.values()].some((until) => until > Date.now());
   const state = () => ({ last_activity_at: lastActivity, active_requests: 0, connections: 0, running_jobs: busy ? 1 : 0, busy, leases: leases.size, prepared, lease_id: prepared ? 'saved-reservation' : null });
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/health') return;
@@ -34,10 +37,9 @@ async function fixture() {
   app.get('/health', async (_req, reply) => reply.code(healthy ? 204 : 503).send());
   app.get('/api/v1/lifecycle', async () => state());
   app.post('/api/v1/lifecycle/prepare', async (req, reply) => {
-    const idle = (req.body as { idle_ms: number }).idle_ms;
-    if (busy || leases.size || prepared || Date.now() - lastActivity < idle) return reply.code(409).send();
+    if (prepared) return reply.code(409).send({ error: { reason: 'already_prepared', message: 'prepared' } });
+    if (busy || leased() || Date.now() - lastActivity < (req.body as { idle_ms: number }).idle_ms) return reply.code(409).send({ error: { reason: 'not_idle', message: 'busy' } });
     prepared = true;
-    await prepareWait;
     return state();
   });
   app.post('/api/v1/lifecycle/resume', async (_req, reply) => {
@@ -54,16 +56,10 @@ async function fixture() {
   cleanups.push(() => app.close());
   let computer: Computer = { id: 'ozc-test', owner: 'alice', status: 'running', stopped: false, hibernated: false, internalUrl: `http://127.0.0.1:${(app.server.address() as any).port}`, token: 'guest-secret' };
   let queue: Promise<unknown> = Promise.resolve();
-  const lockContext = new AsyncLocalStorage<boolean>();
   const provider: Provider = {
-    scheme: 'memory', list: async () => [{ ...computer }], listAll: async () => [{ ...computer }], get: async () => ({ ...computer }),
+    scheme: 'memory', list: async () => [{ ...computer }], listAll: vi.fn(async () => [{ ...computer }]), get: vi.fn(async () => ({ ...computer })),
     create: async () => ({ ...computer }), destroy: async () => {},
-    withLock: async (_id, fn) => {
-      if (daemonJob) throw new Error('daemon save job is still active');
-      if (lockContext.getStore()) return fn();
-      const run = () => lockContext.run(true, fn);
-      const next = queue.then(run, run); queue = next.catch(() => {}); return next;
-    },
+    withLock: async (_id, fn) => { const next = queue.then(fn, fn); queue = next.catch(() => {}); return next; },
     start: vi.fn(async () => {
       calls.push('start');
       if (restoreMissing) throw new Error('saved state missing; refusing cold boot');
@@ -72,13 +68,13 @@ async function fixture() {
     hibernate: vi.fn(async () => {
       calls.push('save'); await saveWait;
       expect(prepared).toBe(true);
-      if (failSave === 'before') { if (interruptedSave) daemonJob = true; throw new Error('save failed'); }
+      if (failSave === 'before') throw new Error('save failed');
       computer = { ...computer, status: 'hibernated', stopped: true, hibernated: true };
       if (failSave === 'after') throw new Error('save response lost');
       return { ...computer };
     }),
   };
-  const controller = new IdleController(provider, { idleMs: 1000, readyTimeoutMs: 200, requestTimeoutMs: 1000 });
+  const controller = new IdleController(provider, { idleMs: 1000, readyTimeoutMs: 200, requestTimeoutMs: 1000, wakeLeaseMs: LEASE_MS });
   cleanups.push(() => controller.close());
   return {
     provider, controller, calls, leases, state, computer: () => computer,
@@ -86,28 +82,33 @@ async function fixture() {
     prepared: (v: boolean) => { prepared = v; }, failedSave: (v: typeof failSave) => { failSave = v; },
     healthy: (v: boolean) => { healthy = v; },
     failedResume: (v: boolean) => { failResume = v; }, missing: () => { restoreMissing = true; },
-    prepareWait: (p: Promise<void>) => { prepareWait = p; }, saveWait: (p: Promise<void>) => { saveWait = p; },
+    saveWait: (p: Promise<void>) => { saveWait = p; },
     stopped: () => { computer = { ...computer, stopped: true, status: 'shut-off', hibernated: false }; },
-    pendingSave: () => { computer = { ...computer, hibernated: true }; },
-    interruptedSave: () => { interruptedSave = true; failSave = 'before'; },
-    settleDaemonJob: () => { daemonJob = false; },
+    /** Let the wake lease (and the controller's memory of the wake) run out. */
+    leaseExpired: async () => { await new Promise((r) => setTimeout(r, LEASE_MS + 20)); lastActivity = Date.now() - 10_000; },
   };
 }
 
-describe('idle managed-save controller', () => {
-  it('prepares an idle guest, saves once, and shares one restore across concurrent requests', async () => {
+describe('idle hibernation controller', () => {
+  it('saves an idle guest once, restores it once for concurrent wakes, and reuses a recent wake', async () => {
     const f = await fixture();
     await f.controller.sweep();
     expect(f.computer()).toMatchObject({ stopped: true, hibernated: true });
-    expect(f.calls.indexOf('POST /api/v1/lifecycle/prepare')).toBeLessThan(f.calls.indexOf('save'));
-    const [a, b] = await Promise.all([f.controller.acquire('ozc-test'), f.controller.acquire('ozc-test')]);
+    // prepare is called directly, without reading the status first
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'save']);
+    const [a, b] = await Promise.all([f.controller.wake('ozc-test'), f.controller.wake('ozc-test')]);
+    expect(a).toEqual(b);
     expect(f.provider.start).toHaveBeenCalledTimes(1);
     expect(f.state().prepared).toBe(false);
-    expect(f.leases.size).toBe(2);
+    expect([...f.leases.keys()]).toEqual(['wake']);
+    const asked = f.calls.length;
+    await f.controller.wake('ozc-test');
+    expect(f.calls.length).toBe(asked); // within half the lease: no guest calls
     await f.controller.sweep();
-    expect(f.provider.hibernate).toHaveBeenCalledTimes(1);
-    a.release(); a.release(); b.release();
-    await vi.waitFor(() => expect(f.leases.size).toBe(0));
+    expect(f.provider.hibernate).toHaveBeenCalledTimes(1); // the wake lease holds it
+    await f.leaseExpired();
+    await f.controller.sweep();
+    expect(f.provider.hibernate).toHaveBeenCalledTimes(2);
   });
 
   it('waits for a running provider snapshot when the guest already answers health after restore', async () => {
@@ -118,12 +119,9 @@ describe('idle managed-save controller', () => {
     const start = vi.fn(async () => saved);
     const controller = new IdleController({ ...f.provider, get, start }, { readyTimeoutMs: 2000 });
     cleanups.push(() => controller.close());
-
-    const active = await controller.acquire(saved.id, false, saved);
-    expect(active.computer).toEqual(running);
+    expect(await controller.wake(saved.id, false, saved)).toEqual(running);
     expect(get).toHaveBeenCalledTimes(3);
     expect(start).toHaveBeenCalledTimes(1);
-    active.release();
   });
 
   it('returns a starting result without opening admission when the provider remains stopped', async () => {
@@ -132,8 +130,7 @@ describe('idle managed-save controller', () => {
     const start = vi.fn(async () => saved);
     const controller = new IdleController({ ...f.provider, start }, { readyTimeoutMs: 30 });
     cleanups.push(() => controller.close());
-
-    await expect(controller.acquire(saved.id)).rejects.toMatchObject({ reason: 'computer_starting' });
+    await expect(controller.wake(saved.id)).rejects.toMatchObject({ reason: 'computer_starting' });
     expect(start).toHaveBeenCalledTimes(1);
     expect(f.state().prepared).toBe(true);
     expect(f.leases.size).toBe(0);
@@ -141,12 +138,11 @@ describe('idle managed-save controller', () => {
 
   it('revalidates the authorized owner and token under the lock before waking or destroying a reused ID', async () => {
     const f = await fixture();
-    f.old();
     const saved = await f.controller.hibernate('ozc-test');
     const lock = vi.spyOn(f.provider, 'withLock');
     const destroy = vi.spyOn(f.provider, 'destroy');
     for (const stale of [{ ...saved, owner: 'previous-owner' }, { ...saved, token: 'previous-token' }]) {
-      await expect(f.controller.acquire(saved.id, true, stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
+      await expect(f.controller.wake(saved.id, true, stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
       await expect(f.controller.destroy(stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
       await expect(f.controller.allowIdle(saved.id, stale)).rejects.toMatchObject({ reason: 'target_unavailable' });
     }
@@ -157,76 +153,30 @@ describe('idle managed-save controller', () => {
     expect(destroy).toHaveBeenCalledWith(saved.id);
   });
 
-  it('admits another computer while two controllers queue for the same restore', async () => {
-    const a = await fixture(), b = await fixture();
-    a.old();
-    await a.controller.hibernate('ozc-test');
-    const select = (id: string) => id === 'busy' ? a.provider : b.provider;
-    const provider: Provider = {
-      ...a.provider,
-      withLock: (id, fn) => select(id).withLock!(id, fn),
-      get: async id => ({ ...(await select(id).get('ozc-test'))!, id }),
-      start: async id => ({ ...await select(id).start('ozc-test'), id }),
-    };
-    const first = new IdleController(provider), second = new IdleController(provider);
-    cleanups.push(() => first.close(), () => second.close());
-    let signalEntered!: () => void, signalContinue!: () => void;
-    const entered = new Promise<void>(resolve => { signalEntered = resolve; });
-    const blocked = new Promise<void>(resolve => { signalContinue = resolve; });
-    const start = provider.start;
-    provider.start = async id => { signalEntered(); await blocked; return start(id); };
-    const one = first.acquire('busy'), two = second.acquire('busy');
-    await entered;
-    try {
-      const other = await second.acquire('ready');
-      other.release();
-      expect(a.provider.start).not.toHaveBeenCalled();
-    } finally { signalContinue(); }
-    (await one).release(); (await two).release();
-    expect(a.provider.start).toHaveBeenCalledTimes(1);
-  });
-
   it('refuses jobs and manual leases, then saves after release and the idle grace', async () => {
     const f = await fixture();
     f.busy(true); await f.controller.sweep();
     expect(f.provider.hibernate).not.toHaveBeenCalled();
     f.busy(false); await f.controller.keepAwake('ozc-test', 10_000);
-    await vi.waitFor(() => expect(f.leases.size).toBe(1));
-    f.old(); await f.controller.sweep();
+    expect(f.leases.has('manual')).toBe(true);
+    await f.leaseExpired(); await f.controller.sweep();
     expect(f.provider.hibernate).not.toHaveBeenCalled();
     await f.controller.allowIdle('ozc-test'); f.old(); await f.controller.sweep();
     expect(f.provider.hibernate).toHaveBeenCalledTimes(1);
     await expect(f.controller.keepAwake('ozc-test', 86_400_001)).rejects.toMatchObject({ reason: 'invalid_request' });
   });
 
-  it('cancels prepare when a new request arrives during the idle decision', async () => {
-    const f = await fixture();
-    let finish!: () => void;
-    f.prepareWait(new Promise<void>((r) => { finish = r; }));
-    const saving = f.controller.sweep();
-    await vi.waitFor(() => expect(f.state().prepared).toBe(true));
-    const acquiring = f.controller.acquire('ozc-test');
-    finish(); await saving;
-    const lease = await acquiring;
-    expect(f.provider.hibernate).not.toHaveBeenCalled();
-    expect(f.provider.start).not.toHaveBeenCalled();
-    expect(f.state().prepared).toBe(false);
-    lease.release();
-  });
-
-  it('queues a request behind an already started save, then restores before admitting it', async () => {
+  it('queues a wake behind an already started save, then restores before answering it', async () => {
     const f = await fixture();
     let finish!: () => void;
     f.saveWait(new Promise<void>((r) => { finish = r; }));
     const saving = f.controller.sweep();
     await vi.waitFor(() => expect(f.calls).toContain('save'));
-    const acquiring = f.controller.acquire('ozc-test');
+    const waking = f.controller.wake('ozc-test');
     finish(); await saving;
-    const active = await acquiring;
+    expect((await waking).stopped).toBe(false);
     expect(f.provider.hibernate).toHaveBeenCalledTimes(1);
-    expect(f.provider.start).toHaveBeenCalledTimes(1);
     expect(f.calls.indexOf('start')).toBeGreaterThan(f.calls.indexOf('save'));
-    expect(active.computer.stopped).toBe(false); active.release();
   });
 
   it('reopens admission after save failure without cold booting a completed save', async () => {
@@ -237,51 +187,99 @@ describe('idle managed-save controller', () => {
     await expect(f.controller.hibernate('ozc-test')).rejects.toThrow('save response lost');
     expect(f.state().prepared).toBe(true); expect(f.provider.start).not.toHaveBeenCalled();
     f.missing();
-    await expect(f.controller.acquire('ozc-test')).rejects.toThrow('refusing cold boot');
+    await expect(f.controller.wake('ozc-test')).rejects.toThrow('refusing cold boot');
     expect(f.computer().hibernated).toBe(true);
   });
 
-  it('recovers a prepared running guest at startup while leaving saved computers asleep', async () => {
+  it('recovers an interrupted save (already_prepared), and a prepared guest at startup', async () => {
     const f = await fixture(); f.prepared(true);
+    await expect(f.controller.hibernate('ozc-test')).rejects.toMatchObject({ reason: 'not_idle' });
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'POST /api/v1/lifecycle/resume']);
+    expect(f.provider.hibernate).not.toHaveBeenCalled();
+    f.prepared(true);
     await f.controller.start(); expect(f.state().prepared).toBe(false);
     f.old(); await f.controller.hibernate('ozc-test');
     const restarted = new IdleController(f.provider, { idleMs: 0 });
     cleanups.push(() => restarted.close());
     await restarted.start();
-    expect(f.provider.start).not.toHaveBeenCalled();
-    expect(f.computer().hibernated).toBe(true);
-    const active = await restarted.acquire('ozc-test'); active.release();
+    expect(f.provider.start).not.toHaveBeenCalled(); // saved computers stay asleep
+    await restarted.wake('ozc-test');
     expect(f.provider.start).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps admission closed when a failed save leaves a daemon job running', async () => {
-    const f = await fixture(); f.interruptedSave();
-    await expect(f.controller.hibernate('ozc-test')).rejects.toThrow('save failed');
-    expect(f.state().prepared).toBe(true);
-    expect(f.calls).not.toContain('POST /api/v1/lifecycle/resume');
-    await expect(f.controller.acquire('ozc-test')).rejects.toThrow('daemon save job is still active');
-    expect(f.state().prepared).toBe(true);
-    f.settleDaemonJob();
-    const active = await f.controller.acquire('ozc-test');
-    expect(f.state().prepared).toBe(false); active.release();
-  });
-
-  it('saves a running guest with durable intent left by a crash before managedsave started', async () => {
-    const f = await fixture(); f.pendingSave();
-    await f.controller.sweep();
-    expect(f.provider.hibernate).toHaveBeenCalledTimes(1);
-    expect(f.computer()).toMatchObject({ stopped: true, hibernated: true });
   });
 
   it('fails closed when the guest resume handshake fails and keeps ordinary shutdown explicit', async () => {
     const f = await fixture(); f.failedResume(true);
-    await expect(f.controller.acquire('ozc-test')).rejects.toThrow('HTTP 500');
+    await expect(f.controller.wake('ozc-test')).rejects.toThrow('HTTP 500');
     expect(f.leases.size).toBe(0);
     f.failedResume(false); f.stopped();
-    await expect(f.controller.acquire('ozc-test')).rejects.toMatchObject({ reason: 'computer_stopped' });
+    await expect(f.controller.wake('ozc-test')).rejects.toMatchObject({ reason: 'computer_stopped' });
     expect(f.provider.start).not.toHaveBeenCalled();
-    const active = await f.controller.acquire('ozc-test', true); active.release();
+    await f.controller.wake('ozc-test', true);
     expect(f.provider.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
+  async function setup() {
+    const f = await fixture();
+    const app = await buildInternalServer({ metrics: new Metrics({ defaultMetrics: false }), token: 'internal', wake: { lifecycle: f.controller, publicUrl: 'https://{id}.computers.test' } });
+    cleanups.push(() => app.close());
+    const ask = (host: string, uri: string, headers: Record<string, string> = {}, method = 'GET') => app.inject({ url: '/wake', headers: {
+      'x-ozwell-gateway-token': 'internal', 'x-forwarded-host': host, 'x-forwarded-uri': uri, 'x-forwarded-method': method, ...headers } });
+    return { ...f, app, ask, upstream: new URL(f.computer().internalUrl!).host };
+  }
+
+  it('authenticates before any provider lookup, answering unknown and unauthorized ids alike', async () => {
+    const f = await setup();
+    expect((await f.app.inject({ url: '/wake', headers: { 'x-forwarded-host': 'ozc-test.computers.test' } })).statusCode).toBe(401);
+    const unknown = await f.ask('ozc-nope.computers.test', '/api/v1/screenshot');
+    const unauthorized = await f.ask('ozc-test.computers.test', '/api/v1/screenshot', { authorization: 'Bearer wrong' });
+    expect([unknown.statusCode, unknown.body]).toEqual([unauthorized.statusCode, unauthorized.body]);
+    expect(unknown.statusCode).toBe(401);
+    const login = await f.ask('ozc-test.computers.test', '/', { accept: 'text/html' });
+    expect([login.statusCode, login.headers['content-type']]).toEqual([401, 'text/html; charset=utf-8']);
+    for (let i = 0; i < 20; i++) await f.ask(`ozc-guess-${i}.computers.test`, '/');
+    expect(f.provider.get).not.toHaveBeenCalled();
+    expect(vi.mocked(f.provider.listAll).mock.calls.length).toBeLessThanOrEqual(2); // a shared, rate-limited listing
+    expect((await f.ask('ozc-test.other.test', '/', { authorization: 'Bearer guest-secret' })).statusCode).toBe(401);
+    expect(f.calls).toEqual([]);
+  });
+
+  it('restores a hibernated computer for a viewer, but not for passive reads or lifecycle controls', async () => {
+    const f = await setup();
+    await f.controller.hibernate('ozc-test');
+    const host = 'ozc-test.computers.test:443';
+    expect((await f.ask(host, '/health', { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(503);
+    expect((await f.ask(host, '/api/v1/lifecycle/resume', { authorization: 'Bearer guest-secret' }, 'POST')).statusCode).toBe(403);
+    expect(f.provider.start).not.toHaveBeenCalled();
+    const viewer = await f.ask(host, '/?token=guest-secret');
+    expect([viewer.statusCode, viewer.headers['x-ozwell-upstream']]).toEqual([200, f.upstream]);
+    expect(f.provider.start).toHaveBeenCalledTimes(1);
+    expect((await f.ask(host, '/websockify', { 'x-auth-token': 'guest-secret' })).headers['x-ozwell-upstream']).toBe(f.upstream);
+    expect((await f.ask(host, '/health', { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(200);
+    // A signed file URL, made as the guest makes them (src/routes/exec.ts)
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const key = createHash('sha256').update('ozwell-computer:files:').update('guest-secret').digest();
+    const sig = createHmac('sha256', key).update(`GET\n/tmp/a b.txt\n${exp}`).digest('base64url');
+    expect((await f.ask(host, `/files/tmp/a%20b.txt?exp=${exp}&sig=${sig}`, {}, 'HEAD')).statusCode).toBe(200);
+    expect((await f.ask(host, `/files/tmp/a%20b.txt?exp=${exp}&sig=${sig}`, {}, 'PUT')).statusCode).toBe(401);
+  });
+
+  it('asks a page load to retry while the computer is still starting', async () => {
+    const f = await setup();
+    await f.controller.hibernate('ozc-test');
+    f.healthy(false);
+    const page = await f.ask('ozc-test.computers.test', '/', { accept: 'text/html', cookie: 'ozwell_computer_token=guest-secret' });
+    expect([page.statusCode, page.headers.refresh]).toEqual([503, '3']);
+    expect((await f.ask('ozc-test.computers.test', '/api/v1/windows', { authorization: 'Bearer guest-secret' })).statusCode).toBe(503);
+  });
+
+  it('accepts only an http(s) origin with {id} as one DNS label', () => {
+    const id = viewerHost('http://{id}.computers.localhost:8092');
+    expect(id('ozc-a.computers.localhost:8092')).toBe('ozc-a');
+    expect(id('OZC-A.Computers.localhost')).toBe('ozc-a');
+    for (const host of ['computers.localhost', 'x.ozc-a.computers.localhost', 'ozc_a.computers.localhost']) expect(id(host)).toBeNull();
+    for (const bad of ['https://ozc-{id}.example.test', 'https://{id}.example.test/path', 'ftp://{id}.example.test', 'https://{id}.{id}.test']) expect(() => viewerHost(bad)).toThrow();
   });
 });
 
@@ -290,7 +288,7 @@ describe('hibernation through orchestrator MCP', () => {
     const f = await fixture();
     const client = new InstanceClient();
     vi.spyOn(client, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'desktop result' }] });
-    const app = await buildServer({ provider: f.provider, lifecycle: f.controller, client, psk: 'workspace-secret', version: 'test',
+    const app = await buildServer({ provider: f.provider, lifecycle: f.controller, client, psk: 'workspace-secret', version: 'test', readyTimeoutMs: 300,
       catalog: [{ name: 'screenshot', inputSchema: { type: 'object', properties: {} } }] });
     await app.listen({ port: 0, host: '127.0.0.1' });
     cleanups.push(() => app.close());
@@ -322,7 +320,7 @@ describe('hibernation through orchestrator MCP', () => {
     expect(await f.tool('alice', 'keep_computer_awake', { ttl_ms: 5000 })).toMatchObject({ error: false, data: { ok: true } });
     expect(await f.tool('alice', 'hibernate_computer')).toMatchObject({ error: true, data: { error: { reason: 'not_idle' } } });
     await f.tool('alice', 'allow_computer_hibernation');
-    await vi.waitFor(() => expect(f.leases.size).toBe(0));
+    await f.leaseExpired();
     expect(await f.tool('alice', 'hibernate_computer')).toMatchObject({ error: false, data: { stopped: true, hibernated: true } });
     expect(await f.tool('alice', 'get_computer')).toMatchObject({ error: false, data: { ready: false, hibernated: true } });
     expect(f.provider.start).not.toHaveBeenCalled();
@@ -331,7 +329,7 @@ describe('hibernation through orchestrator MCP', () => {
     expect(f.client.callTool).toHaveBeenCalledWith(expect.any(String), f.computer().internalUrl, 'guest-secret', 'agent', 'screenshot', {});
   });
 
-  it('returns ready false after a cold-boot wait budget and retains the error envelope on handshake failure', async () => {
+  it('waits for a new computer as without hibernation, and reports a failed resume on start', async () => {
     const f = await setup(); f.healthy(false);
     expect(await f.tool('alice', 'create_computer')).toMatchObject({ error: false, data: { ready: false } });
     f.healthy(true); f.failedResume(true);

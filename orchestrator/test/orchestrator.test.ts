@@ -356,6 +356,32 @@ describe('providers', () => {
     expect(started).toEqual(['ozc-x', 'ozc-x']);
     await docker.close();
   });
+  it('docker with public_url: viewer URLs, stopped computers wake on access, idle ones stop', async () => {
+    const state = { Status: 'running' };
+    const stops: string[] = [];
+    const docker = Fastify();
+    docker.get('/containers/:id/json', async (req) => ({
+      Name: `/${(req.params as any).id}`, State: state,
+      Config: { Labels: { 'org.mieweb.ozwell-computer.managed': 'true', 'org.mieweb.ozwell-computer.owner': 'u-1' }, Env: ['OZWELL_COMPUTER_TOKEN=t'] },
+      NetworkSettings: { Networks: { bridge: { IPAddress: '172.17.0.9' } } },
+    }));
+    docker.post('/containers/:id/stop', async (req, reply) => { stops.push(req.url); state.Status = 'exited'; return reply.code(204).send(); });
+    await docker.listen({ port: 0, host: '127.0.0.1' });
+    const port = (docker.server.address() as any).port;
+    expect((await providerFromUri(`docker://127.0.0.1:${port}`)).hibernate).toBeUndefined();
+    const p = await providerFromUri(`docker://127.0.0.1:${port}?public_url=${encodeURIComponent('http://{id}.computers.localhost:8092')}`);
+    expect(await p.get('ozc-x')).toMatchObject({ stopped: false, hibernated: false, internalUrl: 'http://172.17.0.9:8080', externalUrl: 'http://ozc-x.computers.localhost:8092' });
+    const order: string[] = [];
+    let release!: () => void;
+    const first = p.withLock!('ozc-x', async () => { order.push('first'); await new Promise<void>((r) => { release = r; }); });
+    const second = p.withLock!('ozc-x', async () => { order.push('second'); });
+    await p.withLock!('ozc-y', async () => { order.push('other id'); });
+    release(); await first; await second;
+    expect(order).toEqual(['first', 'other id', 'second']);
+    expect(await p.hibernate!('ozc-x')).toMatchObject({ stopped: true, hibernated: true });
+    expect(stops).toEqual(['/containers/ozc-x/stop?t=120']);
+    await docker.close();
+  });
   it('generates DNS-label ids', () => {
     for (let i = 0; i < 50; i++) expect(generateId()).toMatch(/^[a-z][a-z0-9-]{0,62}$/);
   });

@@ -79,19 +79,30 @@ Providers with saved-state support can release each idle computer’s CPU and me
 The orchestrator polls every 15 seconds and saves after five minutes without guest
 activity. Set `ORCHESTRATOR_IDLE_MS` to change the idle period or to `0` to allow
 only explicit saves. `ORCHESTRATOR_IDLE_POLL_MS` controls the polling interval.
-The orchestrator and wake gateway must run outside the computers they manage.
+The orchestrator and its proxy must run outside the computers they manage.
 
 A viewer or desktop tool with valid credentials restores a saved computer and
 resumes its applications. Looking up its status or polling health, metrics, logs,
 or traces leaves it asleep. An ordinary shutdown still requires `start_computer`.
-The gateway routes each provider's wildcard viewer hostname to that computer and
-keeps a lease for the duration of an HTTP or WebSocket session.
+
+Viewers reach computers through the compose `proxy` (Caddy, port 8092) at the provider's
+public URL, with `{id}` as a DNS label: `http://{id}.computers.localhost:8092`, or
+`https://{id}.computers.<domain>` behind a TLS load balancer. Caddy first asks the internal
+listener (`GET /wake`, `forward_auth`), which checks the computer's token before looking
+anything up, restores the computer if needed, sets a one-minute wake lease and names its
+address. Caddy then proxies the request and its WebSockets straight to the computer, which
+keeps itself awake while a viewer is connected, so orchestrator rollouts don't drop viewers.
+A page load during a restore gets a "starting" page that reloads itself.
 
 Use `hibernate_computer` to request an immediate save. The guest can refuse while
 a viewer, command, or other tracked work is active. Use `keep_computer_awake`
 while waiting for untracked work such as a browser download, then release the
 lease with `allow_computer_hibernation`. These tools appear only for providers
 that implement hibernation. An unsuccessful restore preserves the saved state.
+
+To try it with the docker provider, add `&public_url=http://{id}.computers.localhost:8092` to
+`DOCKER_PROVIDER_URI` (compose.docker.yml). Docker saves nothing: an idle computer is stopped,
+losing open applications, and started again on access. Run one orchestrator replica.
 
 ### create_computer and get_computer
 

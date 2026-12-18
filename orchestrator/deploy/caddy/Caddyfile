@@ -23,3 +23,28 @@
 		}
 	}
 }
+
+# Computer viewers (README.md, "Idle hibernation"), at the provider's public_url: /wake
+# checks the token and restores the computer, then Caddy proxies straight to it, so viewers
+# never pass through the orchestrator and survive its rollouts.
+:8092 {
+	# route keeps this order: Caddy's default runs request_header after forward_auth.
+	route {
+		# Only /wake chooses where a request goes.
+		request_header -X-Ozwell-Upstream
+		forward_auth {
+			uri /wake
+			dynamic a orchestrator 8091 {
+				refresh 1s
+				versions ipv4
+			}
+			lb_try_duration 30s
+			# Authorization carries the viewer's computer token, so the internal token has its own header.
+			header_up X-Ozwell-Gateway-Token {env.ORCHESTRATOR_INTERNAL_TOKEN}
+			copy_headers X-Ozwell-Upstream
+		}
+		reverse_proxy {header.X-Ozwell-Upstream} {
+			header_up -X-Ozwell-Upstream
+		}
+	}
+}

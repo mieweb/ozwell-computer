@@ -90,14 +90,16 @@ operations?.start();
 const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
 const app = await buildServer({
   provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger, lifecycle,
-  gatewayUrl: lifecycle ? provider.publicUrl : undefined,
 });
 app.log.info({ provider: provider.scheme, tools: catalog.length, idleMs: lifecycle?.idleMs, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
 await app.listen({ host: env.ORCHESTRATOR_HOST || '127.0.0.1', port: Number(env.ORCHESTRATOR_PORT || 8090) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
 const sdAddress = env.ORCHESTRATOR_SD_ADDRESS || `${sdHost.includes(':') ? `[${sdHost}]` : sdHost}:${rawInternal}`;
-const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
+// Viewers reach computers through Caddy, which asks /wake on this listener first.
+const wake = lifecycle && provider.publicUrl ? { lifecycle, publicUrl: provider.publicUrl } : undefined;
+if (wake && !rawInternal) die('waking computers for viewers needs the internal listener (ORCHESTRATOR_INTERNAL_PORT)');
+const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, wake, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
 await internal?.listen({ host: internalHost, port: Number(rawInternal) });
 
 const traceShipUrl = env.ORCHESTRATOR_TRACE_SHIP_URL === 'off' ? undefined

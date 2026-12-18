@@ -292,14 +292,12 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  const wake = async (c: Computer, startStopped: boolean, trackStart = false) => {
-    const acquire = async () => {
-      const active = await deps.lifecycle!.acquire(c.id, startStopped, c);
-      try { return active.computer; } finally { active.release(); }
-    };
+  /** start_computer with idle hibernation: restore or start it, and wait until it serves. */
+  const wake = async (c: Computer, trackStart: boolean) => {
+    const start = () => deps.lifecycle!.wake(c.id, true, c);
     deps.cache?.delete(c.id);
     try {
-      return observed(trackStart ? await operation('start', c.id, acquire) : await acquire(), true);
+      return observed(trackStart ? await operation('start', c.id, start) : await start(), true);
     } catch (e) {
       if (e instanceof InstanceError && e.reason === 'computer_starting') return observed(await mine(c.id), false);
       throw e;
@@ -345,7 +343,6 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           if (over) return over;
           const display = typeof args.display_name === 'string' ? args.display_name.slice(0, 64) : undefined;
           const created = await operation('create', undefined, () => provider.create({ owner: user, displayName: display }));
-          if (deps.lifecycle) return await wake(created, false);
           // Still starting even if the platform briefly reports it stopped.
           const { c, ready } = await waitReady(provider, created, deps.readyTimeoutMs ?? CREATE_WAIT_MS, true);
           return observed(c, ready);
@@ -363,7 +360,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
           // A computer still being created isn't started again (on opensource-server that
           // would queue a restart job against it): it is waited for like get_computer.
           const stopped = c0.stopped && !settling(c0);
-          if (deps.lifecycle) return await wake(c0, true, stopped);
+          if (deps.lifecycle) return await wake(c0, stopped);
           const started = stopped ? await operation('start', c0.id, () => provider.start(c0.id)) : c0;
           deps.cache?.delete(c0.id); // its URL may change on start: the next desktop call looks it up
           if (!stopped) linkOp(ops?.inFlight(c0.id));
@@ -413,14 +410,8 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
                 .catch((e) => { span.recordException(e); span.setStatus({ code: SpanStatusCode.ERROR, message: (e as Error).message }); throw e; })
                 .finally(() => span.end()));
           };
-          if (deps.lifecycle) {
-            const active = await deps.lifecycle.acquire(c.id, false, c).catch(e => {
-              deps.cache?.delete(c.id);
-              throw e;
-            });
-            try { return await call(active.computer); }
-            finally { active.release(); }
-          }
+          // Restores a hibernated computer; the computer tracks the call itself once it arrives.
+          if (deps.lifecycle) c = await deps.lifecycle.wake(c.id, false, c).catch((e) => { deps.cache?.delete(c.id); throw e; });
           // Failures where the request certainly didn't reach (or wasn't accepted by) the
           // computer: it may have stopped, moved, or been replaced. Safe to retry once.
           const notDelivered = (e: unknown) => e instanceof InstanceError && (e.unreachable || e.reason === 'unauthenticated');
