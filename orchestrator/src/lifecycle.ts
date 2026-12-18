@@ -193,6 +193,12 @@ export class IdleController {
       }
       const checked = s.checked_at ? Date.parse(s.checked_at) : 0;
       if (!(Date.now() - checked < this.updateCheckMs)) s = await api.checkUpdate();
+      // A failed check keeps the release found earlier (available stays true), but the source
+      // is unreachable and the upgrade would fail the same way: save, and try after a good check.
+      if (s.error) {
+        this.log?.warn({ instance: c.id, err: s.error }, 'update check failed; saving without updating');
+        return null;
+      }
       return s.available ? s : null;
     } catch (e) {
       this.log?.warn({ instance: c.id, err: (e as Error).message }, 'could not check for an update; saving anyway');

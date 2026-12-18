@@ -55,7 +55,7 @@ async function fixture() {
   });
   app.delete('/api/v1/lifecycle/leases/:id', async (req) => { leases.delete((req.params as { id: string }).id); return state(); });
   // Updates: off unless a test turns them on. Reading and checking are passive (allowed while prepared).
-  const update = { supported: false, current: '1.0.0', latest: '1.0.0', checked_at: null as string | null, error: null, upgrade: { state: 'idle' } };
+  const update = { supported: false, current: '1.0.0', latest: '1.0.0', checked_at: null as string | null, error: null as string | null, upgrade: { state: 'idle' } };
   const updateStatus = () => ({ ...update, available: update.latest !== update.current });
   app.get('/api/v1/update', async () => updateStatus());
   app.post('/api/v1/update/check', async () => { update.checked_at = new Date().toISOString(); return updateStatus(); });
@@ -141,6 +141,15 @@ describe('idle hibernation controller', () => {
     f.calls.length = 0;
     await f.controller.sweep();
     expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'save']); // checked recently: no new check
+    expect(f.computer()).toMatchObject({ hibernated: true });
+  });
+
+  it('saves without updating when the release check fails, even with an earlier release known', async () => {
+    const f = await fixture();
+    // Found 1.1.0 earlier; the check now fails (the guest keeps latest, as src/update.ts does).
+    Object.assign(f.update, { supported: true, latest: '1.1.0', error: 'release source unreachable' });
+    await f.controller.sweep();
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'POST /api/v1/update/check', 'save']);
     expect(f.computer()).toMatchObject({ hibernated: true });
   });
 
