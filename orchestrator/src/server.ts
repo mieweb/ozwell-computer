@@ -43,7 +43,8 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.addHook('onReady', async () => {
     void opts.lifecycle?.start().catch(err => app.log.warn({ err }, 'initial guest recovery deferred'));
   });
-  app.addHook('preClose', async () => { await opts.lifecycle?.close(); });
+  // Stop saving before draining, but let accepted requests (which may wake a computer) finish first.
+  app.addHook('preClose', async () => { await opts.lifecycle?.stop(); });
   // Tool-call logging goes to the app's logger unless the caller supplied one.
   const deps: OrchestratorDeps = {
     ...opts,
@@ -88,6 +89,6 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
   app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
 
-  app.addHook('onClose', async () => { opts.client.close(); opts.operations?.stop(); });
+  app.addHook('onClose', async () => { await opts.lifecycle?.close(); opts.client.close(); opts.operations?.stop(); });
   return app;
 }

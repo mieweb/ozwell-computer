@@ -411,7 +411,7 @@ describe('hibernation through orchestrator MCP', () => {
       try { data = JSON.parse(data); } catch { /* Proxied plain text. */ }
       return { error: !!result.isError, data };
     };
-    return { ...f, rpc, tool, client, ops };
+    return { ...f, rpc, tool, client, ops, app };
   }
 
   it('enforces ownership before lifecycle operations and automatically wakes a desktop tool', async () => {
@@ -459,6 +459,28 @@ describe('hibernation through orchestrator MCP', () => {
     vi.mocked(f.client.callTool).mockRejectedValueOnce(new InstanceError('target_unavailable', 'cannot reach the computer', true));
     expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' });
     expect(f.client.callTool).toHaveBeenLastCalledWith(expect.any(String), f.computer().internalUrl, 'guest-secret', 'agent', 'screenshot', {});
+  });
+
+  it('finishes an accepted desktop call that wakes a computer while the server shuts down', async () => {
+    const f = await setup();
+    await f.controller.hibernate('ozc-test');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const get = f.provider.get;
+    let entered!: () => void;
+    const lookup = new Promise<void>((resolve) => { entered = resolve; });
+    f.provider.get = async (id) => { entered(); await held; return get(id); }; // a slow provider lookup
+    const call = f.tool('alice', 'screenshot');
+    await lookup;
+    const closing = f.app.close();
+    await new Promise((r) => setTimeout(r, 50)); // preClose has run
+    f.provider.get = get;
+    release();
+    expect(await call).toEqual({ error: false, data: 'desktop result' });
+    await closing;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try { vi.setSystemTime(Date.now() + 60_000); await f.controller.sweep(); } finally { vi.useRealTimers(); }
+    expect(f.provider.hibernate).toHaveBeenCalledTimes(1); // no new saves after shutdown
   });
 
   it('waits for a new computer as without hibernation, and reports a failed resume on start', async () => {
