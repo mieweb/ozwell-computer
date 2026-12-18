@@ -58,22 +58,27 @@ export function useJobs(enabled: boolean) {
     if (n !== latest.current) return;
     setJobs(buffered.reduce((js, fn) => fn(js), list.jobs));
   }, []);
+  // Fetched and retried only while the viewer is connected (session.ts); a failure that lands
+  // after the session ended doesn't start retrying again.
+  const active = useSession() === 'active';
+  const live = useRef(active);
+  live.current = active;
   const sync = useCallback(() => {
     clearTimeout(retry.current);
-    refresh().catch(() => { retry.current = setTimeout(sync, LIST_MS); });
+    refresh().catch(() => { if (live.current) retry.current = setTimeout(sync, LIST_MS); });
   }, [refresh]);
-  useEffect(() => { if (enabled) sync(); return () => clearTimeout(retry.current); }, [enabled, sync]);
+  useEffect(() => { if (enabled && active) sync(); return () => clearTimeout(retry.current); }, [enabled, active, sync]);
   useServerEvent('hello', () => { if (enabled) sync(); });
   useServerEvent<JobSummary>('job', (s) => { if (enabled) update((js) => upsert(js, s)); });
   useServerEvent<{ job_id: string }>('job.removed', ({ job_id }) => { if (enabled) update((js) => js.filter((j) => j.job_id !== job_id)); });
   useEffect(() => {
-    if (!enabled || stream !== 'broken') return;
+    if (!enabled || !active || stream !== 'broken') return;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
     const poll = () => void refresh().catch(() => undefined).finally(() => { if (!stopped) timer = setTimeout(poll, LIST_MS); });
     poll();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [enabled, stream, refresh]);
+  }, [enabled, active, stream, refresh]);
   return { jobs, refresh };
 }
 

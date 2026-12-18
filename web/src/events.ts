@@ -44,17 +44,35 @@ export function useServerEvent<T>(type: string, handler: (data: T) => void) {
   }, [type]);
 }
 
+const REOPEN_MS = [1000, 2000, 5000, 10_000];
+
+/**
+ * Opens the stream and keeps it open until the returned function is called. EventSource retries
+ * a dropped stream by itself, but gives up for good on a non-200 answer (e.g. 503 while the
+ * computer is asleep or restoring): then this opens a new one, backing off.
+ */
 export function openServerEvents() {
-  const s = new EventSource('/api/v1/events');
-  source = s;
-  s.addEventListener('hello', (e) => {
-    const { stream_id, build } = JSON.parse(e.data);
-    // Even the first hello may come from an updated server; compare it with the build this page was loaded from.
-    if (isNewBuild(__VIEWER_BUILD__, build)) { location.reload(); return; }
-    setStream('open', stream_id);
-  });
-  for (const type of types) forward(type);
-  s.onopen = () => setStream('open', streamId);
-  s.onerror = () => setStream('broken', null);
-  return () => { s.close(); source = null; setStream('connecting', null); };
+  let closed = false;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const open = () => {
+    const s = new EventSource('/api/v1/events');
+    source = s;
+    s.addEventListener('hello', (e) => {
+      const { stream_id, build } = JSON.parse(e.data);
+      // Even the first hello may come from an updated server; compare it with the build this page was loaded from.
+      if (isNewBuild(__VIEWER_BUILD__, build)) { location.reload(); return; }
+      attempt = 0;
+      setStream('open', stream_id);
+    });
+    for (const type of types) forward(type);
+    s.onopen = () => setStream('open', streamId);
+    s.onerror = () => {
+      setStream('broken', null);
+      if (s.readyState !== EventSource.CLOSED || closed) return;
+      timer = setTimeout(() => { if (!closed) open(); }, REOPEN_MS[Math.min(attempt++, REOPEN_MS.length - 1)]);
+    };
+  };
+  open();
+  return () => { closed = true; clearTimeout(timer); source?.close(); source = null; setStream('connecting', null); };
 }

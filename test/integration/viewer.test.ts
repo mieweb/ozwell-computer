@@ -121,6 +121,28 @@ describe('noVNC viewer', () => {
     await ctx.close();
   });
 
+  it('opens the event stream once VNC is up, and reopens it after a 503', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => { throw e; });
+    const order: string[] = [];
+    page.on('websocket', () => order.push('vnc'));
+    // The first two streams get what a sleeping or restoring computer answers (/wake: 503);
+    // EventSource gives up on those for good, so the viewer has to open new ones.
+    let refused = 0;
+    await page.route('**/api/v1/events', (route) => {
+      if (refused < 2) { refused++; order.push('events 503'); return route.fulfill({ status: 503, body: 'Computer is hibernated' }); }
+      order.push('events');
+      return route.continue();
+    });
+    await page.goto(`${URL_}/?token=${TOKEN}`);
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'connected', null, { timeout: 15000 });
+    await vi.waitFor(() => expect(order).toEqual(['vnc', 'events 503', 'events 503', 'events']), { timeout: 15000 });
+    // The stream works: the roster arrives with this viewer on it.
+    await page.waitForFunction(() => document.querySelectorAll('#roster [data-participant]').length > 0, null, { timeout: 10000 });
+    await ctx.close();
+  });
+
   it('connects through /?token=, renders the desktop, and forwards input', async () => {
     const page = await openViewer();
     // Canvas has non-background pixels (the desktop was drawn).

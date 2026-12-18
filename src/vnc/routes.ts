@@ -33,7 +33,12 @@ export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
     const ws = socket as unknown as WebSocket;
     // A viewer that vanished without closing would otherwise hold its session and presence.
     closeIfUnresponsive(ws);
-    if (external) return bridgeTcp(ws, external.host, external.port);
+    if (external) {
+      // The builtin session leaves the viewer's participant when it closes; do the same here.
+      const participant = (req.query as Record<string, string>).participant;
+      if (participant) ws.on('close', () => desktop.presence.leave(participant));
+      return bridgeTcp(ws, external.host, external.port);
+    }
     let session: RfbSession;
     try {
       const q = req.query as Record<string, string>;

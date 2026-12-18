@@ -46,8 +46,10 @@ function createClipboardSync(target: HTMLElement, getRfb: () => RFB | null, toas
       focusedApp = `${w.app_instance || ''} ${w.app || ''}`.trim();
     } catch { /* ignore */ }
   };
-  api<{ windows: Array<{ id: number; focused: boolean }> }>('/api/v1/windows')
+  /** Re-reads the focused window: at start, and after the event stream was closed (focus events missed). */
+  const resync = () => api<{ windows: Array<{ id: number; focused: boolean }> }>('/api/v1/windows')
     .then((r) => focusChanged(r.windows.find((w) => w.focused)?.id)).catch(() => {});
+  void resync();
 
   const isTerminal = () => TERMINALS.test(focusedApp);
 
@@ -204,7 +206,7 @@ function createClipboardSync(target: HTMLElement, getRfb: () => RFB | null, toas
     target.removeEventListener('pointerup', maybeSyncPending, true);
     sink.remove();
   };
-  return { remoteChanged, focusChanged, dispose };
+  return { remoteChanged, focusChanged, resync, dispose };
 }
 
 /** Shares the clipboard between this browser and the desktop shown in `screen` (secure origins only). */
@@ -212,6 +214,7 @@ export function useClipboardSync(screen: RefObject<HTMLElement | null>, getRfb: 
   const sync = useRef<ReturnType<typeof createClipboardSync>>(null);
   useServerEvent<ClipboardChanged>('clipboard.changed', (d) => sync.current?.remoteChanged(d));
   useServerEvent<{ id: number | null }>('window.focus', (d) => void sync.current?.focusChanged(d.id));
+  useServerEvent('hello', () => void sync.current?.resync());
   useEffect(() => {
     if (!clipboardSupported) return;
     sync.current = createClipboardSync(screen.current!, getRfb, toast);

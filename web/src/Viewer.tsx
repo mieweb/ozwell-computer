@@ -48,6 +48,8 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const state = useSession();
+  // The VNC connection is up: the computer is awake (it may have been restored for it).
+  const [vncUp, setVncUp] = useState(false);
   const [status, setStatus] = useState({ text: 'connecting…', cls: '' });
   const [viewOnly, setViewOnly] = useState(serverViewOnly);
   const [scale, setScale] = useState('fit');
@@ -104,6 +106,7 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
       rfb.focusOnClick = true;
       rfb.addEventListener('connect', () => {
         connected = true;
+        setVncUp(true);
         session.connected();
         setStatus({ text: 'connected', cls: 'text-success' });
         // Each (re)connect makes a new canvas; screen readers read the release shortcut from it.
@@ -111,12 +114,13 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         rfb!.focus();
       });
       // Not reconnected here: the session waits for input (an idle disconnect also lands here).
-      rfb.addEventListener('disconnect', () => { leave(me); if (!ended) session.lost(); });
+      rfb.addEventListener('disconnect', () => { setVncUp(false); leave(me); if (!ended) session.lost(); });
       rfb.addEventListener('clipboard', (e) => { if (!clipboardSupported) setClipText(e.detail.text); });
       rfbRef.current = rfb;
     })();
     return () => {
       ended = true;
+      setVncUp(false);
       rfb?.disconnect();
       if (rfbRef.current === rfb) rfbRef.current = null;
     };
@@ -140,9 +144,11 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
     if (p.participant_id === meRef.current?.participant_id) return;
     setCursors((m) => withEntry(m, p.participant_id, p.visible ? p : undefined));
   };
+  // A snapshot: anyone who left while the stream was closed is gone from it.
   useServerEvent<{ roster: Participant[] }>('hello', ({ roster: list }) => {
     setRoster(new Map(list.map((p) => [p.participant_id, p])));
-    for (const p of list) if (p.cursor) drawCursor({ ...p, ...p.cursor });
+    setCursors(new Map(list.filter((p) => p.cursor?.visible && p.participant_id !== meRef.current?.participant_id)
+      .map((p) => [p.participant_id, { ...p, ...p.cursor! }])));
   });
   useServerEvent<Participant>('presence.joined', (p) => setRoster((m) => withEntry(m, p.participant_id, p)));
   useServerEvent<{ participant_id: string }>('presence.left', ({ participant_id }) => {
@@ -186,9 +192,9 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
     document.addEventListener('pointerdown', close, true);
     return () => document.removeEventListener('pointerdown', close, true);
   }, [more]);
-  // Last: every useServerEvent above and in the children is subscribed by now. Open only
-  // while the session is: an open event stream keeps the computer from sleeping.
-  useEffect(() => (state === 'active' ? openServerEvents() : undefined), [state]);
+  // Last: every useServerEvent above and in the children is subscribed by now. Open once VNC
+  // is up: while the computer is asleep or restoring, event streams get 503 and don't wake it.
+  useEffect(() => (state === 'active' && vncUp ? openServerEvents() : undefined), [state, vncUp]);
 
   const refreshClip = () =>
     api<{ text?: string }>('/api/v1/clipboard').then((c) => { if (c.text !== undefined) setClipText(c.text); }, () => undefined);
