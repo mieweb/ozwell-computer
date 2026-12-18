@@ -109,7 +109,9 @@ export function wakeRoutes(app: FastifyInstance, opts: WakeOptions) {
 
     let target: Computer | undefined;
     if (passive(method, path)) {
-      target = lifecycle.awakeComputer(c.id, c) ?? (c.stopped ? undefined : c);
+      // A computer listed as asleep may have been woken elsewhere: look again (rate-limited).
+      const now = c.stopped ? await lifecycle.known(c.id, true).catch(() => c) : c;
+      target = lifecycle.awakeComputer(c.id, c) ?? (now && !now.stopped && now.token === c.token ? now : undefined);
       if (!target) return text(reply, 503, 'Computer is hibernated');
     } else {
       try {

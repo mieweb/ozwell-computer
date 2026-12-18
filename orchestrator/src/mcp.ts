@@ -297,14 +297,17 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
 
   /** start_computer with idle hibernation: restore or start it, and wait until it serves. */
   const wake = async (c: Computer, trackStart: boolean) => {
-    const start = () => deps.lifecycle!.wake(c.id, true, c);
+    let ready = true;
+    // Outlasting the readiness wait isn't a failed start: the operation stays pending, and
+    // the tracker keeps watching for readiness, as on the path without hibernation.
+    const start = () => deps.lifecycle!.wake(c.id, true, c).catch(async (e) => {
+      if (!(e instanceof InstanceError && e.reason === 'computer_starting')) throw e;
+      ready = false;
+      return mine(c.id);
+    });
     deps.cache?.delete(c.id);
-    try {
-      return observed(trackStart ? await operation('start', c.id, start) : await start(), true);
-    } catch (e) {
-      if (e instanceof InstanceError && e.reason === 'computer_starting') return observed(await mine(c.id), false);
-      throw e;
-    }
+    const woken = trackStart ? await operation('start', c.id, start) : await start();
+    return observed(woken, ready);
   };
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances, !!deps.lifecycle), ...(deps.lifecycle ? hibernationTools(!!provider.preservesMemory) : []), ...proxied] }));

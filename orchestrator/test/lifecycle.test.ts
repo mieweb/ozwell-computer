@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { trace } from '@opentelemetry/api';
 import Fastify from 'fastify';
 import { createHash, createHmac } from 'node:crypto';
 import { IdleController } from '../src/lifecycle.ts';
@@ -305,6 +306,22 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     expect((await f.ask(host, `/files/tmp/a%20b.txt?exp=${exp}&sig=${sig}`, {}, 'PUT')).statusCode).toBe(401);
   });
 
+  it('lets a passive request through to a computer another replica has woken, without waking it', async () => {
+    const f = await setup();
+    const host = 'ozc-test.computers.test';
+    await f.ask(host, '/health', { cookie: 'ozwell_computer_token=guest-secret' }); // listed
+    await f.controller.hibernate('ozc-test');
+    expect((await f.ask(host, '/api/v1/events', { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(503);
+    await f.provider.start('ozc-test'); // woken through another replica
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(Date.now() + 2500);
+      const events = await f.ask(host, '/api/v1/events', { cookie: 'ozwell_computer_token=guest-secret' });
+      expect([events.statusCode, events.headers['x-ozwell-upstream']]).toEqual([200, f.upstream]);
+    } finally { vi.useRealTimers(); }
+    expect(f.provider.start).toHaveBeenCalledTimes(1); // only the other replica's start
+  });
+
   it('asks a page load to retry while the computer is still starting', async () => {
     const f = await setup();
     await f.controller.hibernate('ozc-test');
@@ -328,7 +345,13 @@ describe('hibernation through orchestrator MCP', () => {
     const f = await fixture();
     const client = new InstanceClient();
     vi.spyOn(client, 'callTool').mockResolvedValue({ content: [{ type: 'text', text: 'desktop result' }] });
-    const app = await buildServer({ provider: f.provider, lifecycle: f.controller, client, psk: 'workspace-secret', version: 'test', readyTimeoutMs: 300,
+    const ops: string[] = [];
+    const operations = {
+      begin: (kind: string) => ({ link: () => ({ context: trace.wrapSpanContext({ traceId: '0'.repeat(31) + '1', spanId: '0'.repeat(15) + '1', traceFlags: 0 }).spanContext() }),
+        enqueued: () => ops.push(`${kind} enqueued`), fail: () => ops.push(`${kind} failed`) }),
+      inFlight: () => undefined, observe: () => undefined, stop: () => undefined, timed: (_k: string, fn: () => Promise<unknown>) => fn(),
+    } as any;
+    const app = await buildServer({ provider: f.provider, lifecycle: f.controller, client, psk: 'workspace-secret', version: 'test', readyTimeoutMs: 300, operations,
       catalog: [{ name: 'screenshot', inputSchema: { type: 'object', properties: {} } }] });
     await app.listen({ port: 0, host: '127.0.0.1' });
     cleanups.push(() => app.close());
@@ -347,7 +370,7 @@ describe('hibernation through orchestrator MCP', () => {
       try { data = JSON.parse(data); } catch { /* Proxied plain text. */ }
       return { error: !!result.isError, data };
     };
-    return { ...f, rpc, tool, client };
+    return { ...f, rpc, tool, client, ops };
   }
 
   it('enforces ownership before lifecycle operations and automatically wakes a desktop tool', async () => {
@@ -402,5 +425,10 @@ describe('hibernation through orchestrator MCP', () => {
     expect(await f.tool('alice', 'create_computer')).toMatchObject({ error: false, data: { ready: false } });
     f.healthy(true); f.failedResume(true);
     expect(await f.tool('alice', 'start_computer')).toMatchObject({ error: true, data: { error: { reason: 'target_unavailable' } } });
+    // A restore that outlasts the readiness wait is still starting, not a failed start.
+    f.failedResume(false); await f.leaseExpired(); await f.controller.hibernate('ozc-test'); f.healthy(false);
+    f.ops.length = 0;
+    expect(await f.tool('alice', 'start_computer')).toMatchObject({ error: false, data: { ready: false } });
+    expect(f.ops).toEqual(['start enqueued']);
   });
 });
