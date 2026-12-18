@@ -1,8 +1,8 @@
 /**
- * Firefox's native messaging host for the ozwell-computer extension. Firefox starts it
+ * Chromium's native messaging host for the ozwell-computer extension. Chromium starts it
  * (through bin/ozwell-computer-browser-host) when the extension connects, and stops it by
  * closing stdin when the extension or the browser goes away. It relays whole frames
- * between Firefox (stdin/stdout) and the server's socket, reconnecting while the server
+ * between Chromium (stdin/stdout) and the server's socket, reconnecting while the server
  * restarts; frames sent meanwhile are dropped (the server has failed those calls already).
  */
 import { connect, type Socket } from 'node:net';
@@ -33,14 +33,14 @@ function open() {
   });
 }
 
-const fromFirefox = new FrameReader();
+const fromBrowser = new FrameReader();
 process.stdin.on('data', (chunk: Buffer) => {
   let bodies: Buffer[];
-  try { bodies = fromFirefox.push(chunk); } catch { process.exit(1); }
+  try { bodies = fromBrowser.push(chunk); } catch { process.exit(1); }
   for (const body of bodies) if (socket) relay(socket, body);
 });
 process.stdin.on('end', () => process.exit(0));
 process.stdout.on('error', () => process.exit(0));
-// Keep running (and retrying) while Firefox holds stdin open.
+// Keep running (and retrying) while Chromium holds stdin open.
 process.stdin.resume();
 open();

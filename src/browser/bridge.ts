@@ -9,7 +9,7 @@ import { FrameReader, frame } from './protocol.js';
 export interface BrowserInfo {
   name: string;
   version: string;
-  /** Random id the extension keeps in the profile's storage: one per Firefox profile. */
+  /** Random id the extension keeps in the profile's storage: one per Chromium profile. */
   profile: string;
 }
 
@@ -25,11 +25,11 @@ export interface BridgeOptions {
   timeoutMs?: number;
 }
 
-export const NOT_CONNECTED = 'Firefox is not running, or its ozwell-computer extension is not connected. ' +
-  'Start Firefox (launch_app "firefox-esr", or POST /api/v1/apps/launch) and try again.';
+export const NOT_CONNECTED = 'Chromium is not running, or its ozwell-computer extension is not connected. ' +
+  'Start Chromium (launch_app "chromium", or POST /api/v1/apps/launch) and try again.';
 
-export const SEVERAL_PROFILES = 'Firefox is running with more than one profile, so it is unclear whose cookies to use. ' +
-  'Close the other Firefox instances and try again.';
+export const SEVERAL_PROFILES = 'Chromium is running with more than one profile, so it is unclear whose cookies to use. ' +
+  'Close the other Chromium instances and try again.';
 
 /** The bridge, or feature_unsupported when the server runs without one. */
 export function needBridge(b: BrowserBridge | null): BrowserBridge {
@@ -37,12 +37,12 @@ export function needBridge(b: BrowserBridge | null): BrowserBridge {
   return b;
 }
 
-/** Whether a Firefox process is running (its main process is named firefox, firefox-esr or firefox-bin). */
-export async function firefoxRunning(): Promise<boolean> {
+/** Whether a Chromium process is running (Debian's are named chromium). */
+export async function chromiumRunning(): Promise<boolean> {
   const pids = (await readdir('/proc').catch(() => [] as string[])).filter((p) => /^\d+$/.test(p));
   for (const pid of pids) {
     const comm = await readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '');
-    if (/^firefox(-esr|-bin)?\n?$/.test(comm)) return true;
+    if (/^chromium\n?$/.test(comm)) return true;
   }
   return false;
 }
@@ -86,10 +86,10 @@ async function acquireLock(path: string): Promise<Server> {
 }
 
 /**
- * The server end of the link to Firefox's ozwell-computer extension: a Unix socket that
+ * The server end of the link to Chromium's ozwell-computer extension: a Unix socket that
  * its native messaging host connects to (see protocol.ts). The latest connection whose
  * extension answered `browser.info` is the one calls go to, unless connections from
- * different Firefox profiles are open: then calls fail rather than pick one.
+ * different Chromium profiles are open: then calls fail rather than pick one.
  */
 export class BrowserBridge {
   private server: Server | null = null;
@@ -108,7 +108,7 @@ export class BrowserBridge {
   private readonly opts: Required<BridgeOptions>;
 
   constructor(readonly path: string, private readonly log: Logger, opts: BridgeOptions = {}) {
-    this.opts = { browserRunning: firefoxRunning, connectWaitMs: 10_000, timeoutMs: 15_000, ...opts };
+    this.opts = { browserRunning: chromiumRunning, connectWaitMs: 10_000, timeoutMs: 15_000, ...opts };
   }
 
   /**
@@ -189,6 +189,18 @@ export class BrowserBridge {
     return last ?? null;
   }
 
+  /** Whether an extension is connected (one profile), waiting up to `ms` (Infinity: until one is). */
+  async whenConnected(ms: number): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      if (this.info()) return true;
+      const left = deadline - Date.now();
+      if (left <= 0) return false;
+      // Wake up now and then: a connection can also become usable by another one closing.
+      await this.waitForConnection(Math.min(left, 5000));
+    }
+  }
+
   /** Resolves when an extension connects, or after `ms`. */
   private waitForConnection(ms: number): Promise<void> {
     return new Promise((resolve) => {
@@ -203,7 +215,7 @@ export class BrowserBridge {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new ApiError('target_unavailable', `Firefox did not answer ${method} within ${this.opts.timeoutMs / 1000} s`));
+        reject(new ApiError('target_unavailable', `Chromium did not answer ${method} within ${this.opts.timeoutMs / 1000} s`));
       }, this.opts.timeoutMs);
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject, timer, conn });
       conn.socket.write(frame({ id, method, params }));
@@ -238,13 +250,21 @@ export class BrowserBridge {
         if (p.conn !== conn) continue;
         clearTimeout(p.timer);
         this.pending.delete(id);
-        p.reject(new ApiError('target_unavailable', 'Firefox disconnected before answering (did it close?)'));
+        p.reject(new ApiError('target_unavailable', 'Chromium disconnected before answering (did it close?)'));
       }
     });
     // The extension proves itself by answering; a host whose browser went away never does.
     this.send<BrowserInfo>(conn, 'browser.info', {}).then((info) => {
       if (!this.conns.has(conn)) return;
       conn.info = { name: String(info?.name ?? 'unknown'), version: String(info?.version ?? ''), profile: String(info?.profile ?? '') };
+      if (conn.info.name === 'Firefox') {
+        // The Firefox extension of an earlier version, whose native host was still running
+        // when the package was upgraded: it reconnects after server restarts until Firefox
+        // closes. Calls go to Chromium only, so leave it connected (dropping it would just
+        // make the host reconnect every second) but never use it.
+        this.log.info({ browser: conn.info }, 'ignoring the Firefox extension of an earlier version; cookie calls go to Chromium');
+        return;
+      }
       this.ready.push(conn);
       this.log.info({ browser: conn.info }, 'browser extension connected');
       for (const w of [...this.waiters]) w();
@@ -265,6 +285,6 @@ export class BrowserBridge {
     clearTimeout(p.timer);
     this.pending.delete(id as string);
     if (error === undefined) p.resolve(result);
-    else p.reject(new ApiError('invalid_request', `Firefox: ${typeof error === 'string' ? error : JSON.stringify(error)}`));
+    else p.reject(new ApiError('invalid_request', `Chromium: ${typeof error === 'string' ? error : JSON.stringify(error)}`));
   }
 }

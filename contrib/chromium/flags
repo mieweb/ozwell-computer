@@ -1,0 +1,16 @@
+# Installed by ozwell-computer as /etc/chromium.d/ozwell-computer, and replaced on upgrade:
+# put your own settings in another file in /etc/chromium.d, which /usr/bin/chromium
+# sources (in name order) every time it starts Chromium, however it was launched.
+#
+# --no-first-run: no welcome or sign-in pages.
+# --password-store=basic: no desktop keyring to unlock, so don't look for one (cookies and
+#   saved data are encrypted with Chromium's built-in key instead).
+# --hide-crash-restore-bubble: after Chromium was killed, reopen the session
+#   (RestoreOnStartup in /etc/chromium/policies/managed/ozwell-computer.json) without the
+#   "didn't shut down correctly" bubble.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"
+
+# Expose AT-SPI (Chromium only does when told an AT is present). Set here rather than in
+# the units, so it also reaches a Chromium that a desktop started by an older version
+# launches from the dock.
+export ACCESSIBILITY_ENABLED=1

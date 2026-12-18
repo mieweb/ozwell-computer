@@ -142,7 +142,7 @@ export class A11y {
     if (this.mode === 'off') return { available: false, limitation: 'disabled by OZWELL_COMPUTER_A11Y=off' };
     try {
       await this.connect();
-      return { available: true, limitation: 'coverage depends on the toolkit; GTK/Qt/Firefox expose AT-SPI, xterm and plain X apps do not' };
+      return { available: true, limitation: 'coverage depends on the toolkit; GTK/Qt/Chromium expose AT-SPI, xterm and plain X apps do not' };
     } catch (e) {
       return { available: false, limitation: (e as Error).message };
     }

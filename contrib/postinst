@@ -17,6 +17,14 @@ case "$1" in
                 --gecos "ozwell-computer session" desktop
         fi
 
+        # Earlier versions' stock dock launched Firefox. dpkg keeps an edited copy of this
+        # conffile: move just that launcher to Chromium (bin/ozwell-computer-migrate-browser
+        # does the desktop user's own copy).
+        panel=/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+        if [ -f "$panel" ]; then
+            sed -i 's|<property name="items" type="array"><value type="string" value="firefox-esr.desktop"/></property>|<property name="items" type="array"><value type="string" value="chromium.desktop"/></property>|' "$panel"
+        fi
+
         command -v systemctl >/dev/null 2>&1 || exit 0
 
         # Drop the legacy units' links; the desktop unit inherits their being enabled.

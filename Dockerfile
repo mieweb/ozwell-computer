@@ -30,7 +30,7 @@ RUN --mount=type=bind,source=.fpm,target=/tmp/.fpm \
     && apt-get update \
     && apt-get install -y --no-install-recommends $deps \
        # sample apps for agents to drive (zenity doubles as the AT-SPI test app):
-       xterm zenity firefox-esr \
+       xterm zenity \
     && rm -rf /var/lib/apt/lists/*
 # release: update from GitHub releases with apt. main: update by building the main
 # branch from git (see the README), which needs the build stage's toolchain.
@@ -56,8 +56,6 @@ RUN --mount=type=bind,from=build,source=/usr/src/ozwell-computer,target=/mnt/src
     && rm /etc/apt/sources.list.d/ozwell-computer.sources; }
 
 # ---- container-only adjustments (not part of the package)
-# Firefox without first-run pages, password-save prompts or telemetry (agent-friendly).
-COPY docker/firefox/policies.json /etc/firefox/policies/policies.json
 # systemd logs to the journal only, so with a TTY the container console carries just
 # ozwell-computer's output; the units also read `docker run -e` values from /etc/environment.
 COPY docker/systemd/system.conf.d/ /etc/systemd/system.conf.d/

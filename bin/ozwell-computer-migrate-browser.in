@@ -1,0 +1,31 @@
+#!/bin/sh
+# Moves the desktop user's dock from Firefox ESR, which earlier versions put there, to
+# Chromium. Runs as the desktop user before each server start
+# (ExecStartPre in ozwell-computer.service), so an upgrade of either channel applies it
+# without restarting the desktop. Only the stock Firefox ESR launcher changes; a
+# launcher someone edited is left alone. Running it again changes nothing.
+set -u
+
+new=/usr/share/applications/chromium.desktop
+[ -r "$new" ] || exit 0
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+
+# The panel keeps its own copy of each launcher's entry (~/.config/xfce4/panel/
+# launcher-N/<id>.desktop, named in the panel's xfconf channel). Replace the copy of
+# Debian's stock firefox-esr.desktop with Chromium's entry, under the same name.
+for f in "$cfg"/xfce4/panel/launcher-*/*.desktop; do
+  [ -f "$f" ] || continue
+  grep -qx 'X-XFCE-Source=file:///usr/share/applications/firefox-esr.desktop' "$f" || continue
+  grep -qx 'Exec=/usr/lib/firefox-esr/firefox-esr %u' "$f" || continue
+  grep -qx 'Name=Firefox ESR' "$f" || continue
+  { cat "$new" && printf '\n'; } > "$f.tmp" && mv "$f.tmp" "$f" && echo "dock: $f now launches Chromium"
+done
+
+# A launcher that still names firefox-esr.desktop itself (the panel hadn't copied it yet).
+command -v xfconf-query >/dev/null 2>&1 || exit 0
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"
+for p in $(xfconf-query -c xfce4-panel -l 2>/dev/null | grep '^/plugins/plugin-[0-9]*/items$'); do
+  [ "$(xfconf-query -c xfce4-panel -p "$p" 2>/dev/null | sed '1,/^$/d')" = firefox-esr.desktop ] || continue
+  xfconf-query -c xfce4-panel -p "$p" -t string -s chromium.desktop --force-array && echo "dock: $p now launches Chromium"
+done
+exit 0

@@ -3,7 +3,7 @@
 One HTTP port that serves an X11 desktop to people and to agents:
 
 - `/`: a noVNC viewer for humans, with presence cursors, local clipboard sharing and special keys
-- `/api/v1/*`: JSON API for screenshots, input, windows, clipboard, accessibility, processes, files and Firefox's cookies (Swagger UI at `/api/docs`, OpenAPI at `/api/docs/json`)
+- `/api/v1/*`: JSON API for screenshots, input, windows, clipboard, accessibility, processes, files and Chromium's cookies (Swagger UI at `/api/docs`, OpenAPI at `/api/docs/json`)
 - `/mcp`: an MCP server (Streamable HTTP) with the same capabilities as tools
 
 The VNC server is written in TypeScript and runs in-process; it talks to X through
@@ -38,7 +38,7 @@ flowchart TB
     subgraph L3["Layer 3: Container (ghcr.io/mieweb/ozwell-computer)"]
         systemd["systemd (PID 1)"]
         desk["Xvfb :0, D-Bus,<br/>xfwm4 + xfce4-panel, AT-SPI"]
-        apps["apps: terminal, Thunar, Firefox"]
+        apps["apps: terminal, Thunar, Chromium"]
         subgraph L4["Layer 4: ozwell-computer (this repo)"]
             server["server on :8080<br/>/ viewer, /api/v1, /mcp, /websockify"]
         end
@@ -116,9 +116,10 @@ desktop running; the server reattaches to the display, and open apps stay open. 
 the desktop itself stops (container or machine restart, `systemctl restart
 ozwell-computer-desktop`) it logs out with xfce4-session's `SaveOnExit` turned on
 (Debian leaves it off), which saves the session. The next start restores session-aware apps (those started from the panel or
-dock, such as xfce4-terminal, Thunar and Firefox) with their window positions. Firefox
-reopens its previous tabs (`docker/firefox/policies.json`). Apps launched through the
-API aren't session clients and aren't restored. The session lives in the `desktop`
+dock, such as xfce4-terminal and Thunar) with their window positions. Chromium isn't a
+session client, so it isn't reopened; started again, it reopens its previous tabs
+(`/etc/chromium/policies/managed/ozwell-computer.json`). Apps launched through the API aren't session clients
+either and aren't restored. The session lives in the `desktop`
 user's home (`~/.cache/sessions`), so it survives `docker restart` but not a new
 container.
 
@@ -375,7 +376,7 @@ curl -H "$T" -H 'content-type: application/json' \
 curl -H "$T" $B/windows
 curl -H "$T" -H 'content-type: application/json' -d '{"role":"button","name":"OK"}' $B/a11y/find
 curl -H "$T" -X PUT -H 'content-type: application/json' \
-  -d '{"name":"sid","value":"<session>","domain":".example.com","secure":true}' $B/browser/cookies   # Firefox must be running
+  -d '{"name":"sid","value":"<session>","domain":".example.com","secure":true}' $B/browser/cookies   # Chromium must be running
 curl -N -H "$T" $B/events                                           # SSE: windows, clipboard, presence, jobs
 ```
 
@@ -427,27 +428,62 @@ upgrade (like `POST /api/v1/update/apply`) and returns at once; the server resta
 the update is installed, so tool calls fail briefly and should be retried.
 
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
-/api/v1/browser/cookies`) read and change the cookies of the desktop's Firefox, so an agent
+/api/v1/browser/cookies`) read and change the cookies of the desktop's Chromium, so an agent
 can sign the browser in with a session cookie it got elsewhere, and later see whether the
 site renewed or dropped it. Domains use the cookie-jar form both ways: `.example.com` is a
 domain cookie (also sent to subdomains), `example.com` a host-only one, so a listed cookie
-can be set again as is. Firefox must be running (`launch_app` `firefox-esr`); a call waits
+can be set again as is. Chromium must be running (`launch_app` `chromium`); a call waits
 up to 10 s for one that is starting, and otherwise fails with `target_unavailable`. Set
 cookies before opening the site, or reload pages already open. They are first-party
-(unpartitioned) cookies of the Firefox profile that is running. While Firefox runs with
+(unpartitioned) cookies of the Chromium profile that is running. While Chromium runs with
 more than one profile, calls fail rather than pick one. Like file access, they need exec.
 
-The package adds a Firefox extension for this
-(`/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/ozwell-computer@mieweb.com`,
-from `contrib/firefox/`), which Debian's Firefox ESR loads without signing. It reaches
-the server through a native messaging host
-(`/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json`) and a socket only the
-`desktop` user can open, `$XDG_RUNTIME_DIR/ozwell-computer/browser.sock`. Unlike WebDriver
-or remote debugging, this leaves Firefox as it is for the sites it visits
-(`navigator.webdriver` stays false). `/etc/firefox-esr/ozwell-computer.js` makes Firefox
-start the extension the first time it runs after an install or upgrade, and turns off
-the Troubleshoot Mode prompt (which disables extensions) after interrupted startups.
-`GET /api/v1/capabilities` reports `features.browser.available` while it is connected.
+The package depends on Debian's `chromium` and adds an extension for this
+(`/usr/share/chromium/extensions/ozwell-computer`, from `contrib/chromium/`), which
+Debian's `/usr/bin/chromium` loads at every start along with the other extensions in
+that directory. Its manifest carries a public key, which fixes its id
+(`dlmpcblpadfoggjbpepfmhcmjcklapii`). It reaches the server through a native messaging
+host (`/etc/chromium/native-messaging-hosts/ozwell_computer.json`, which only lets that
+extension in) and a socket only the `desktop` user can open,
+`$XDG_RUNTIME_DIR/ozwell-computer/browser.sock`. Unlike WebDriver or remote debugging,
+this leaves Chromium as it is for the sites it visits (`navigator.webdriver` stays
+false). `GET /api/v1/capabilities` reports `features.browser.available` while it is
+connected.
+
+The package also configures Chromium for an unattended desktop:
+- policies in `/etc/chromium/policies/managed/ozwell-computer.json`: reopen the previous
+  session; no password manager, autofill, sign-in, sync, promotions or background mode;
+- `/etc/chromium.d/ozwell-computer`, which `/usr/bin/chromium` sources at every start:
+  no first-run pages, no desktop keyring (`--password-store=basic`), no crash-restore
+  bubble, and `ACCESSIBILITY_ENABLED=1` so web pages show up in `/api/v1/a11y/*`.
+
+Both are replaced on upgrade; put your own settings in other files in those directories.
+
+Earlier versions drove Firefox ESR. On the first start after an upgrade from one, the
+server moves the desktop user's Firefox session to Chromium (`src/browser/firefox-import.ts`,
+turned on by `OZWELL_COMPUTER_FIREFOX_IMPORT=1` in the packaged service):
+- It closes the Firefox running that profile (named by the profile's lock, or holding its
+  files open; Firefoxes on other profiles are left alone): through its window when it has
+  one, which is a normal quit that saves the session, otherwise with SIGTERM.
+- It reads the open tabs and session cookies from Firefox's session store, and the other
+  cookies from `cookies.sqlite`.
+- It starts Chromium in its place (also with nothing to bring over), sets the cookies
+  through the extension, and opens the tabs, so
+  signed-in sites usually stay signed in. A site that ties its session to the browser
+  may ask to sign in again.
+- It records what it did (counts only) in `~/.config/ozwell-computer/firefox-import.json`
+  and never runs again, also when there was no Firefox profile. If Chromium doesn't
+  start, its extension doesn't connect, it goes away while the cookies are set (and
+  doesn't come back), the tabs can't be opened, or the server restarts meanwhile, nothing
+  is recorded and the next server start finishes the import.
+
+A Firefox that is still running (e.g. the import couldn't close it) can keep its old
+extension connected until it closes; the server ignores it, so calls only ever go to
+Chromium. Before each server start,
+`bin/ozwell-computer-migrate-browser` moves a dock launcher that still opens the stock
+Firefox ESR to Chromium, and the package does the same for a kept copy of
+`/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`; launchers someone edited
+are left alone.
 
 **Long-running commands:** `run_command` waits up to `wait_ms` (default 25 s, max 50 s,
 under typical 60 s MCP client timeouts). If the command finishes, it returns the result.
@@ -525,7 +561,7 @@ npm test                # full regression: unit + integration (API, VNC, MCP, a1
 ### macOS with OrbStack
 
 OrbStack runs the Linux container; **Xvfb inside the container creates the virtual
-display**. XFCE and Firefox run on that display, and your Mac's browser views it
+display**. XFCE and Chromium run on that display, and your Mac's browser views it
 through noVNC. This needs no XQuartz or additional macOS monitor. Each container
 has one desktop shared by its viewers and agents.
 

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,8 @@ describe('maintainer scripts', () => {
         mkdirSync(join(dir, 'bin'));
         mkdirSync(join(dir, 'wants'));
         for (const l of legacyLinks) spawnSync('ln', ['-s', '/nonexistent', join(dir, 'wants', l)]);
-        const script = read('contrib/postinst').replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`).replaceAll('/run/systemd/system', dir);
+        const script = read('contrib/postinst').replaceAll('/etc/systemd/system/multi-user.target.wants', `${dir}/wants`).replaceAll('/run/systemd/system', dir)
+          .replaceAll('/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml', `${dir}/xfce4-panel.xml`);
         writeFileSync(join(dir, 'postinst'), script);
         writeFileSync(join(dir, 'bin/systemctl'), `#!/bin/sh\necho "systemctl $*" >> ${dir}/calls\n[ "$1" != show ] || echo ${legacyPid}\n`, { mode: 0o755 });
         writeFileSync(join(dir, 'bin/runuser'), `#!/bin/sh\necho "runuser $*" >> ${dir}/calls\n`, { mode: 0o755 });
@@ -211,7 +213,7 @@ case "${c} $*" in "git -C ${dir}/src rev-parse"*) echo new ;; "make -C ${dir}/sr
     // As bin/ozwell-computer-upgrade runs it: build is skipped, a changed template is still regenerated.
     const upgrade = dry('-W', 'bin/ozwell-computer-upgrade.in', '-o', 'build', '-o', 'system-deps', 'install', 'PREFIX=/x', 'DESTDIR=/tmp/oz-stage');
     expect(upgrade).toContain(gen);
-    expect(upgrade).toContain('install -m 0755 bin/ozwell-computer-browser-host bin/ozwell-computer-upgrade /tmp/oz-stage/x/bin/');
+    expect(upgrade).toContain('install -m 0755 bin/ozwell-computer-browser-host bin/ozwell-computer-migrate-browser bin/ozwell-computer-upgrade /tmp/oz-stage/x/bin/');
     expect(dry('-W', 'bin/ozwell-computer-upgrade.in', 'build')).toContain("sed 's|@PREFIX@|/opt/ozwell-computer|g' bin/ozwell-computer-upgrade.in");
     expect(read('.gitignore')).toMatch(/^\/bin\/\*\n!\/bin\/\*\.in\n!\/bin\/Makefile$/m);
   });
@@ -241,7 +243,7 @@ describe('desktop session', () => {
     expect(server).toMatch(/^Requires=ozwell-computer-desktop\.service$/m);
     expect(server).toMatch(/^After=ozwell-computer-desktop\.service /m);
     expect(server).toMatch(/^KillMode=process$/m);
-    // Apps it launches (Firefox: hundreds of threads) share its task limit.
+    // Apps it launches (a browser: hundreds of threads) share its task limit.
     expect(server).toMatch(/^TasksMax=infinity$/m);
     expect(desktop).not.toMatch(/^(After|Wants|Requires|BindsTo|PartOf|Upholds)=.*ozwell-computer\.service/m);
     // After= waits for the PAM session (and so the user's bus), not just the fork.
@@ -292,26 +294,129 @@ describe('desktop session', () => {
     expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toMatch(/<property name="dark-mode" type="bool" value="false"\/>/);
   });
 
-  it('Firefox restores the previous session', () => {
-    expect(JSON.parse(read('docker/firefox/policies.json')).policies.Homepage.StartPage).toBe('previous-session');
+  // The package, not the image: upgrades of existing machines (apt or git) need them too.
+  it('the package configures Chromium: reopen the previous session, no first-run pages or keyring prompts', () => {
+    const mk = read('Makefile');
+    expect(JSON.parse(read('contrib/chromium/policies.json')).RestoreOnStartup).toBe(1);
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/policies.json $(DESTDIR)/etc/chromium/policies/managed/ozwell-computer.json\n');
+    // /usr/bin/chromium sources every file in /etc/chromium.d.
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer\n');
+    expect(read('contrib/chromium/flags')).toMatch(/^export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"$/m);
+    expect(read('Dockerfile')).not.toMatch(/chromium/i);
+  });
+
+  it('Chromium is the browser: a package dependency, in the dock, and exposing AT-SPI', () => {
+    expect(read('.fpm')).toMatch(/^--depends chromium$/m);
+    expect(read('.fpm')).not.toMatch(/firefox/);
+    expect(read('Dockerfile')).not.toMatch(/firefox/i);
+    expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toContain('<value type="string" value="chromium.desktop"/>');
+    // Chromium turns its AT-SPI support on for ACCESSIBILITY_ENABLED=1 (GNOME_ACCESSIBILITY is GTK's).
+    // From /etc/chromium.d, not the units: an upgrade restarts only the server, and a panel
+    // started by the old desktop unit would launch Chromium without it.
+    expect(read('contrib/chromium/flags')).toMatch(/^export ACCESSIBILITY_ENABLED=1$/m);
+  });
+
+  describe('moving the dock from Firefox to Chromium', () => {
+    const firefox = '<property name="items" type="array"><value type="string" value="firefox-esr.desktop"/></property>';
+    const chromium = '<property name="items" type="array"><value type="string" value="chromium.desktop"/></property>';
+
+    it('the stock panel config docks Chromium; make install and postinst move a kept older copy', () => {
+      expect(read('contrib/xfce/xfconf/xfce4-panel.xml')).toContain(chromium);
+      const mk = read('Makefile');
+      expect(mk).toContain(`FIREFOX_LAUNCHER  := ${firefox}\n`);
+      expect(mk).toContain(`CHROMIUM_LAUNCHER := ${chromium}\n`);
+      expect(mk).toContain("sed -i 's|$(FIREFOX_LAUNCHER)|$(CHROMIUM_LAUNCHER)|' $(XFCONF)/xfce4-panel.xml");
+      // ...after the conffile copy, which keeps an existing file.
+      expect(mk.indexOf('$(FIREFOX_LAUNCHER)|')).toBeGreaterThan(mk.indexOf('for f in contrib/xfce/xfconf/*.xml'));
+      expect(read('contrib/postinst')).toContain(`sed -i 's|${firefox}|${chromium}|' "$panel"`);
+    });
+
+    it('the server unit runs the user migration before each start, never failing it', () => {
+      expect(read('contrib/systemd/ozwell-computer.service')).toMatch(/^ExecStartPre=-@PREFIX@\/bin\/ozwell-computer-migrate-browser$/m);
+    });
+
+    describe('ozwell-computer-migrate-browser in a sandbox (fake HOME and xfconf-query)', () => {
+      const stock = '[Desktop Entry]\nName=Firefox ESR\nExec=/usr/lib/firefox-esr/firefox-esr %u\nIcon=firefox-esr\n' +
+        'X-XFCE-Source=file:///usr/share/applications/firefox-esr.desktop\n';
+      const chromiumEntry = '[Desktop Entry]\nName=Chromium\nExec=/usr/bin/chromium %U\n\n[Desktop Action new-window]\nExec=/usr/bin/chromium\n';
+      // launcher files (dir/name -> content) and xfconf items (property -> value) -> resulting files and xfconf-query sets
+      function run(files: Record<string, string>, items: Record<string, string> = {}) {
+        const dir = mkdtempSync(join(tmpdir(), 'oz-migrate-'));
+        try {
+          mkdirSync(join(dir, 'bin'));
+          writeFileSync(join(dir, 'chromium.desktop'), chromiumEntry);
+          for (const [f, content] of Object.entries(files)) {
+            mkdirSync(join(dir, 'home/.config/xfce4/panel', f, '..'), { recursive: true });
+            writeFileSync(join(dir, 'home/.config/xfce4/panel', f), content);
+          }
+          // xfconf-query, with the channel's properties as files (path with / as _).
+          mkdirSync(join(dir, 'xfconf'));
+          for (const [prop, v] of Object.entries(items)) writeFileSync(join(dir, 'xfconf', prop.replaceAll('/', '_')), v);
+          writeFileSync(join(dir, 'bin/xfconf-query'), `#!/bin/sh
+d=${dir}/xfconf
+case "$*" in
+  "-c xfce4-panel -l") ls "$d" | tr _ /; exit 0 ;;
+  *" -s "*) echo "$*" >> ${dir}/sets; printf %s "$8" > "$d/$(echo "$4" | tr / _)"; exit 0 ;;
+esac
+f="$d/$(echo "$4" | tr / _)"
+[ -f "$f" ] || exit 1
+printf 'Value is an array with 1 items:\\n\\n%s\\n' "$(cat "$f")"
+`, { mode: 0o755 });
+          const script = read('bin/ozwell-computer-migrate-browser.in').replaceAll('/usr/share/applications/chromium.desktop', join(dir, 'chromium.desktop'));
+          writeFileSync(join(dir, 'migrate'), script);
+          const env = { PATH: `${dir}/bin:/usr/bin:/bin`, HOME: join(dir, 'home') };
+          for (let i = 0; i < 2; i++) expect(spawnSync('sh', [join(dir, 'migrate')], { env }).status).toBe(0);
+          const out: Record<string, string> = {};
+          for (const f of Object.keys(files)) out[f] = readFileSync(join(dir, 'home/.config/xfce4/panel', f), 'utf8');
+          let sets: string[] = [];
+          try { sets = readFileSync(join(dir, 'sets'), 'utf8').trim().split('\n'); } catch { /* none */ }
+          return { files: out, sets };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+
+      it('replaces the panel\'s copy of the stock Firefox ESR launcher with Chromium\'s, under the same name', () => {
+        const r = run({ 'launcher-11/17948588922.desktop': stock, 'launcher-10/1.desktop': '[Desktop Entry]\nName=Terminal\nExec=xfce4-terminal\n' });
+        expect(r.files['launcher-11/17948588922.desktop']).toBe(chromiumEntry + '\n');
+        expect(r.files['launcher-10/1.desktop']).toContain('Exec=xfce4-terminal');
+      });
+
+      it('leaves an edited Firefox launcher alone', () => {
+        const edited = stock.replace('%u', 'https://intranet.example/ %u');
+        expect(run({ 'launcher-11/2.desktop': edited }).files['launcher-11/2.desktop']).toBe(edited);
+        const renamed = stock.replace('Name=Firefox ESR', 'Name=Intranet');
+        expect(run({ 'launcher-11/2.desktop': renamed }).files['launcher-11/2.desktop']).toBe(renamed);
+      });
+
+      it('points a launcher that still names firefox-esr.desktop at chromium.desktop, and nothing else', () => {
+        const r = run({}, { '/plugins/plugin-11/items': 'firefox-esr.desktop', '/plugins/plugin-10/items': '/usr/share/applications/xfce4-terminal.desktop' });
+        // Once: the second run finds it done.
+        expect(r.sets).toEqual(['-c xfce4-panel -p /plugins/plugin-11/items -t string -s chromium.desktop --force-array']);
+      });
+    });
   });
 
   // The package, not the image: in-app upgrades (apt or git) must bring the cookie API along.
-  it('the package installs the cookie extension, its native messaging host, and the pref that starts it', () => {
+  it('the package installs the cookie extension and its native messaging host', () => {
     const mk = read('Makefile');
-    const manifest = JSON.parse(read('contrib/firefox/extension/manifest.json'));
-    const host = JSON.parse(read('contrib/firefox/native-messaging-host.json'));
-    const id = manifest.browser_specific_settings.gecko.id;
-    // Debian's Firefox loads (unsigned) extensions from the system scope, by id.
-    expect(mk).toContain(`/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}/${id}`);
-    expect(manifest.permissions).toEqual(expect.arrayContaining(['cookies', 'nativeMessaging', 'storage', '<all_urls>']));
-    expect(host.allowed_extensions).toEqual([id]);
-    expect(read('contrib/firefox/extension/background.js')).toContain(`connectNative('${host.name}')`);
+    const manifest = JSON.parse(read('contrib/chromium/extension/manifest.json'));
+    const host = JSON.parse(read('contrib/chromium/native-messaging-host.json'));
+    // The extension's id is fixed by its public key: the first 128 bits of its SHA-256, as a-p.
+    const id = [...createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest('hex').slice(0, 32)]
+      .map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.permissions).toEqual(expect.arrayContaining(['cookies', 'nativeMessaging', 'storage', 'alarms']));
+    expect(manifest.host_permissions).toEqual(['<all_urls>']);
+    expect(host.allowed_origins).toEqual([`chrome-extension://${id}/`]);
+    expect(read('contrib/chromium/extension/background.js')).toContain(`connectNative('${host.name}')`);
     expect(host.path).toBe('@PREFIX@/bin/ozwell-computer-browser-host');
-    expect(mk).toContain(`> $(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/${host.name}.json`);
+    // Debian's /usr/bin/chromium loads every extension in /usr/share/chromium/extensions.
+    expect(mk).toMatch(/^CR_EXT\s+:= \$\(DESTDIR\)\/usr\/share\/chromium\/extensions\/ozwell-computer$/m);
+    expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/extension/* $(CR_EXT)/');
+    expect(mk).toContain(`> $(DESTDIR)/etc/chromium/native-messaging-hosts/${host.name}.json`);
     expect(read('bin/ozwell-computer-browser-host.in')).toContain('@PREFIX@/dist/browser/native-host.js');
-    // Without it, an extension installed after the profile was created starts one Firefox restart late.
-    expect(read('contrib/firefox/prefs.js')).toMatch(/^pref\("extensions\.startupScanScopes", 8\);$/m);
-    expect(mk).toContain('contrib/firefox/prefs.js $(DESTDIR)/etc/firefox-esr/ozwell-computer.js');
+    // A git install that used to drive Firefox drops its extension, host and pref.
+    expect(mk).toContain('$(DESTDIR)/usr/lib/mozilla/native-messaging-hosts/ozwell_computer.json $(DESTDIR)/etc/firefox-esr/ozwell-computer.js');
   });
 });
