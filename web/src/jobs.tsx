@@ -4,6 +4,7 @@ import { Badge, type BadgeProps } from '@mieweb/ui/components/Badge';
 import { Button } from '@mieweb/ui/components/Button';
 import { api } from './api';
 import { useServerEvent, useServerEventsState, useServerStreamId } from './events';
+import { useSession } from './session';
 
 type JobState = 'running' | 'exited' | 'timed_out' | 'cancelled' | 'lost';
 export type JobSummary = { job_id: string; state: JobState; exit_code: number | null; command: string; started_at: string; duration_ms: number };
@@ -109,6 +110,8 @@ function useJobOutput(id: string | null) {
   const [view, setView] = useState<JobSummary | null>(null);
   const [output, setOutput] = useState<Output>(EMPTY);
   const streamId = useServerStreamId();
+  // While the viewer is disconnected (session.ts) there is no stream, and no polling either.
+  const active = useSession() === 'active';
   const offsets = useRef({ stdout: 0, stderr: 0 });
   const seq = useRef(0);
   // Events from an earlier subscription (still in flight) carry another tag and are ignored.
@@ -128,7 +131,7 @@ function useJobOutput(id: string | null) {
     offsets.current = { stdout: 0, stderr: 0 };
   }, [id]);
   useEffect(() => {
-    if (!id) return;
+    if (!id || !active) return;
     const url = `/api/v1/exec/jobs/${encodeURIComponent(id)}`;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
@@ -157,7 +160,7 @@ function useJobOutput(id: string | null) {
       if (tag.current === t) tag.current = null;
       void subscribe(streamId, { job_id: null }).catch(() => undefined);
     };
-  }, [id, streamId]);
+  }, [id, streamId, active]);
   return { view, output };
 }
 

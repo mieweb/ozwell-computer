@@ -93,6 +93,11 @@ Inside the container, the `desktop` user has passwordless sudo. Prefer Podman wi
 Open `http://localhost:8080/?token=<token>`. The server sets an HttpOnly cookie and
 redirects, which removes the token from the address bar.
 
+The viewer disconnects after a minute without input in the page (an agent moving the
+pointer counts too), and whenever the connection drops. It doesn't reconnect on its
+own: the next mouse move or key press does. An unattended tab holds no connections,
+so it can't keep the computer awake, and no proxy timeout can cut it mid-session.
+
 If you don't set a token, the server generates one, stores it in
 `/var/lib/ozwell-computer/token` (mount a volume there to keep it), and prints a link
 with the token embedded at startup. Run with `-t` to see it in `docker logs`; that's
@@ -296,8 +301,8 @@ by `npm run build`, and `bin/X` is generated from `bin/X.in` with `@PREFIX@` fil
     `Packages` URL alone isn't enough on a `:main` image: it has no apt source, so
     apt would never install the release it reports; restore
     `/etc/apt/sources.list.d/ozwell-computer.sources` as above too.)
-  - Upgrades restart only the server; the viewer reconnects and apps on the desktop
-    stay open.
+  - Upgrades restart only the server; the viewer reconnects on the next input, and apps
+    on the desktop stay open.
   - apt and dpkg run inside `ozwell-computer-upgrade.service`, so maintainer scripts
     must never stop or restart that service; a unit test enforces this.
   - An upgrade restarts the watcher (`.path`), so changes to it take effect at once.

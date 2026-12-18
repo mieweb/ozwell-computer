@@ -81,6 +81,38 @@ describe('noVNC viewer', () => {
     await initial.ctx.close();
   });
 
+  it('disconnects when idle, holds nothing open meanwhile, and reconnects on input', async () => {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await ctx.addInitScript(() => localStorage.setItem('ozwell-computer-idle-ms', '3000'));
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => { throw e; });
+    const ws: WebSocket[] = [];
+    page.on('websocket', (w) => ws.push(w));
+    const streams: string[] = [];
+    const ended = (r: { url(): string }) => { if (r.url().endsWith('/api/v1/events')) streams.push('ended'); };
+    page.on('requestfailed', ended);
+    page.on('requestfinished', ended);
+    await page.goto(`${URL_}/?token=${TOKEN}`);
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'connected', null, { timeout: 15000 });
+    expect(ws).toHaveLength(1);
+    // No input for the idle time: the viewer closes VNC and the event stream itself.
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'disconnected (idle)', null, { timeout: 10000 });
+    await vi.waitFor(() => { expect(ws[0].isClosed()).toBe(true); expect(streams).toEqual(['ended']); }, { timeout: 5000 });
+    expect(await page.locator('#disconnected').textContent()).toContain('Disconnected while idle');
+    // Nothing polls or reconnects while disconnected.
+    const requests: string[] = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await sleep(4000);
+    expect(requests).toEqual([]);
+    expect(ws).toHaveLength(1);
+    // The next input reconnects.
+    await page.mouse.move(400, 300);
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'connected', null, { timeout: 15000 });
+    expect(ws).toHaveLength(2);
+    expect(await page.locator('#disconnected').count()).toBe(0);
+    await ctx.close();
+  });
+
   it('connects through /?token=, renders the desktop, and forwards input', async () => {
     const page = await openViewer();
     // Canvas has non-background pixels (the desktop was drawn).
