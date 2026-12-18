@@ -44,7 +44,7 @@ describe('MCP tools', () => {
     ]);
   });
 
-  it('update_computer installs an announced update, or says why it cannot', async () => {
+  it('update_computer installs an available update, or says why it cannot', async () => {
     const s = (await api('GET', '/api/v1/update')).body;
     const r: any = await client.callTool({ name: 'update_computer', arguments: {} });
     const body = JSON.parse(r.content[0].text);

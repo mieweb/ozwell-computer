@@ -448,12 +448,10 @@ try `description_contains`. `get_ui_tree` includes nonempty descriptions and omi
 empty ones to keep the response compact. These search options also apply to
 `POST /api/v1/a11y/find`.
 
-**Updates:** while the last update check found a newer version that isn't being
-installed yet, every tool result ends with a text item saying so and asking the agent
-to call `update_computer` before its next turn that uses the computer (it may finish the
-current task first). The tool doesn't run a check itself. `update_computer` requests the
-upgrade (like `POST /api/v1/update/apply`) and returns at once; the server restarts once
-the update is installed, so tool calls fail briefly and should be retried.
+**Updates:** tool results don't announce updates; an orchestrator updates idle
+computers itself. `update_computer` requests the upgrade on demand (like `POST
+/api/v1/update/apply`) and returns at once, without running a check itself; the server
+restarts once the update is installed, so tool calls fail briefly and should be retried.
 
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
 /api/v1/browser/cookies`) read and change the cookies of the desktop's Firefox, so an agent
