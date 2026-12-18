@@ -65,12 +65,11 @@ describe('guest lifecycle', () => {
       await api('DELETE', `/api/v1/exec/jobs/${job}`);
       job = undefined;
 
+      // An open event stream doesn't keep it awake (a vanished client couldn't close it); the
+      // save below goes ahead with this one still open.
       const stream = await fetch(`${URL_}/api/v1/events`, { headers: auth, signal: abort.signal });
       expect(stream.status).toBe(200);
-      expect((await api('GET', lifecycle)).body.connections).toBeGreaterThan(0);
-      expect((await prepare()).status).toBe(409);
-      abort.abort();
-      await waitFor(async () => (await api('GET', lifecycle)).body.active_requests === 0);
+      expect((await api('GET', lifecycle)).body).toMatchObject({ connections: 0, active_requests: 0 });
       expect((await prepare(86_400_000)).status).toBe(409);
 
       const prepared = await prepare();

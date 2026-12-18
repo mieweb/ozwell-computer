@@ -5,7 +5,7 @@ import { errors, prop, record } from './schemas.js';
 const status = record('Guest work and hibernation admission state', {
   last_activity_at: prop('integer', 'Last authenticated activity, in milliseconds since the Unix epoch'),
   active_requests: prop('integer', 'Admitted requests still executing or streaming, including connections'),
-  connections: prop('integer', 'Open WebSocket and event-stream requests'),
+  connections: prop('integer', 'Open WebSockets (viewer, terminal). Event streams count as activity when they open, but an open one does not keep the computer awake'),
   running_jobs: prop('integer', 'Detached command jobs still running, including jobs recovered after server restart'),
   busy: prop('boolean', 'An upgrade is requested or running'),
   leases: prop('integer', 'Unexpired explicit keep-awake leases; they survive server restarts'),
