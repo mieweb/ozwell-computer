@@ -413,14 +413,17 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
                 .catch((e) => { span.recordException(e); span.setStatus({ code: SpanStatusCode.ERROR, message: (e as Error).message }); throw e; })
                 .finally(() => span.end()));
           };
-          // Restores a hibernated computer; the computer tracks the call itself once it arrives.
-          if (deps.lifecycle) c = await deps.lifecycle.wake(c.id, false, c).catch((e) => { deps.cache?.delete(c.id); throw e; });
+          // With idle hibernation, restore the computer first; it tracks the call once it arrives.
+          const attempt = async (c: Computer) => call(deps.lifecycle ? await deps.lifecycle.wake(c.id, false, c) : c);
           // Failures where the request certainly didn't reach (or wasn't accepted by) the
-          // computer: it may have stopped, moved, or been replaced. Safe to retry once.
-          const notDelivered = (e: unknown) => e instanceof InstanceError && (e.unreachable || e.reason === 'unauthenticated');
+          // computer: it may have stopped, moved, or been replaced. Safe to retry once. With
+          // hibernation, wake() also refuses a cached identity that no longer matches.
+          const notDelivered = (e: unknown) => e instanceof InstanceError &&
+            (e.unreachable || e.reason === 'unauthenticated' || (!!deps.lifecycle && e.reason === 'target_unavailable'));
           try {
-            return await call(c);
+            return await attempt(c);
           } catch (e) {
+            if (deps.lifecycle) deps.cache?.delete(c.id);
             if (!notDelivered(e)) throw e;
             deps.cache?.delete(c.id);
             if (hit) {
@@ -428,7 +431,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
               cacheResult('revalidated');
               c = await mine(c.id);
               hit = false;
-              return await call(c);
+              return await attempt(c);
             }
             if (!(e instanceof InstanceError && e.unreachable)) throw e;
             // Best effort: a failed lookup keeps the original error.

@@ -365,6 +365,15 @@ describe('hibernation through orchestrator MCP', () => {
     expect(f.client.callTool).toHaveBeenCalledWith(expect.any(String), f.computer().internalUrl, 'guest-secret', 'agent', 'screenshot', {});
   });
 
+  it('looks a cached computer up again when it was recreated under the same id', async () => {
+    const f = await setup();
+    expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' }); // now cached
+    f.recreate('new-secret');
+    await f.leaseExpired(); // past the recent-wake shortcut, so wake() checks the cached identity
+    expect(await f.tool('alice', 'screenshot')).toEqual({ error: false, data: 'desktop result' });
+    expect(f.client.callTool).toHaveBeenLastCalledWith(expect.any(String), f.computer().internalUrl, 'new-secret', 'agent', 'screenshot', {});
+  });
+
   it('waits for a new computer as without hibernation, and reports a failed resume on start', async () => {
     const f = await setup(); f.healthy(false);
     expect(await f.tool('alice', 'create_computer')).toMatchObject({ error: false, data: { ready: false } });
