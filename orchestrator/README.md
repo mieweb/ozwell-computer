@@ -89,7 +89,8 @@ Viewers reach computers through the compose `proxy` (Caddy, :8092) at the provid
 URL, `{id}` being a DNS label (`https://{id}.computers.<domain>` behind TLS). Caddy asks the
 internal listener first (`GET /wake`), which checks the token for the computer in `Host`,
 restores it if needed and names its address; Caddy then proxies straight to the computer, so
-orchestrator rollouts don't drop viewers. Only the load balancer may reach :8092, and only
+orchestrator rollouts don't drop viewers. Only interaction wakes a computer: probes, log pulls
+and event streams (`/api/v1/events`, `GET /mcp`) get 503 while it sleeps. Only the load balancer may reach :8092, and only
 Caddy the computers. Set `CADDY_TRUSTED_PROXIES` to the load balancer's addresses (e.g. an
 ALB's subnets) so its `X-Forwarded-Proto: https` reaches the computers (Secure cookies).
 

@@ -285,12 +285,17 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     await f.controller.hibernate('ozc-test');
     const host = 'ozc-test.computers.test:443';
     expect((await f.ask(host, '/health', { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(503);
+    for (const stream of ['/api/v1/events', '/mcp', '/api/v1/exec/jobs/j-000000000000/stream']) {
+      expect((await f.ask(host, stream, { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(503); // an idle tab's stream doesn't wake it
+    }
+
     expect((await f.ask(host, '/api/v1/lifecycle/resume', { authorization: 'Bearer guest-secret' }, 'POST')).statusCode).toBe(403);
     expect(f.provider.start).not.toHaveBeenCalled();
     const viewer = await f.ask(host, '/?token=guest-secret');
     expect([viewer.statusCode, viewer.headers['x-ozwell-upstream']]).toEqual([200, f.upstream]);
     expect(f.provider.start).toHaveBeenCalledTimes(1);
     expect((await f.ask(host, '/websockify', { 'x-auth-token': 'guest-secret' })).headers['x-ozwell-upstream']).toBe(f.upstream);
+    expect((await f.ask(host, '/mcp', { authorization: 'Bearer guest-secret' }, 'POST')).statusCode).toBe(200); // MCP calls aren't passive
     expect((await f.ask(host, '/health', { cookie: 'ozwell_computer_token=guest-secret' })).statusCode).toBe(200);
     // A signed file URL, made as the guest makes them (src/routes/exec.ts)
     const exp = Math.floor(Date.now() / 1000) + 60;

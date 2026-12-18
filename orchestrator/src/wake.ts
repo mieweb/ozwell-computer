@@ -16,8 +16,14 @@ export interface WakeOptions {
 }
 
 const matches = (expected: string, given: unknown) => tokenOk(expected, typeof given === 'string' ? given : undefined);
-/** Reads the guest's own probes and log/trace pulls; they never wake a computer. */
-const PASSIVE = new Set(['/health', '/api/v1/metrics', '/api/v1/lifecycle', '/api/v1/logs/entries', '/api/v1/traces']);
+/**
+ * GETs that never wake a computer: probes, log/trace pulls, and event streams. Only
+ * interaction wakes it: an idle tab's stream reconnecting must not (the guest doesn't count
+ * an open stream as keeping it awake either), so it gets 503 while the computer sleeps.
+ */
+const PASSIVE = new Set(['/health', '/api/v1/metrics', '/api/v1/lifecycle', '/api/v1/logs/entries', '/api/v1/traces', '/api/v1/events', '/mcp']);
+const passive = (method: string, path: string) => (['GET', 'HEAD'].includes(method) &&
+  (PASSIVE.has(path) || /^\/api\/v1\/exec\/jobs\/[^/]+\/stream$/.test(path))) || (method === 'DELETE' && path === '/mcp');
 const PAGE = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; form-action 'self'; base-uri 'none'" };
 
 /** The id in a viewer host name, or null. Throws at startup for a template it can't use. */
@@ -102,7 +108,7 @@ export function wakeRoutes(app: FastifyInstance, opts: WakeOptions) {
     if (/^\/api\/v1\/lifecycle\/(prepare|resume)(\/|$)/.test(path)) return text(reply, 403, 'Lifecycle controls are private');
 
     let target: Computer | undefined;
-    if ((PASSIVE.has(path) && ['GET', 'HEAD'].includes(method)) || (method === 'DELETE' && path === '/mcp')) {
+    if (passive(method, path)) {
       target = lifecycle.awakeComputer(c.id, c) ?? (c.stopped ? undefined : c);
       if (!target) return text(reply, 503, 'Computer is hibernated');
     } else {
