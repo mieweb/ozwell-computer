@@ -312,7 +312,7 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     expect(id('ozc-a.computers.localhost:8092')).toBe('ozc-a');
     expect(id('OZC-A.Computers.localhost')).toBe('ozc-a');
     for (const host of ['computers.localhost', 'x.ozc-a.computers.localhost', 'ozc_a.computers.localhost']) expect(id(host)).toBeNull();
-    for (const bad of ['https://ozc-{id}.example.test', 'https://{id}.example.test/path', 'https://{id}.example.test#frag', 'https://user@{id}.example.test', 'ftp://{id}.example.test', 'https://{id}.{id}.test']) expect(() => viewerHost(bad)).toThrow();
+    for (const bad of ['https://ozc-{id}.example.test', 'https://{id}.example.test/path', 'https://{id}.example.test#frag', 'https://{id}.example.test?', 'https://{id}.example.test#', 'https://user@{id}.example.test', 'ftp://{id}.example.test', 'https://{id}.{id}.test']) expect(() => viewerHost(bad)).toThrow();
   });
 });
 

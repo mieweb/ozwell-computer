@@ -24,7 +24,8 @@ const PAGE = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-
 export function viewerHost(publicUrl: string): (host: string) => string | null {
   const u = new URL(publicUrl.replace('{id}', 'ozwell-placeholder'));
   const labels = u.hostname.split('.');
-  if (publicUrl.split('{id}').length !== 2 || !['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash || u.username || u.password || labels.filter((l) => l === 'ozwell-placeholder').length !== 1) {
+  // Checked on the raw text too: URL() drops an empty trailing ? or #, which viewer_url would keep.
+  if (publicUrl.split('{id}').length !== 2 || /[?#@]/.test(publicUrl) || !['http:', 'https:'].includes(u.protocol) || u.pathname !== '/' || u.search || u.hash || u.username || u.password || labels.filter((l) => l === 'ozwell-placeholder').length !== 1) {
     throw new Error('the computers\' public URL must be an http(s) origin with {id} as one complete DNS label');
   }
   const at = labels.indexOf('ozwell-placeholder');
