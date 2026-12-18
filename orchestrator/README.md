@@ -79,6 +79,15 @@ Providers with saved-state support can release each idle computer’s CPU and me
 The orchestrator polls every 15 seconds and saves after five minutes without guest
 activity. Set `ORCHESTRATOR_IDLE_MS` to change the idle period or to `0` to allow
 only explicit saves. `ORCHESTRATOR_IDLE_POLL_MS` controls the polling interval.
+
+**Updates happen on the way to sleep.** When an idle computer has an update available
+(its own update channel; the release source is asked again if the last check is over an
+hour old), the orchestrator installs it instead of saving it: nobody is using it, and it
+is awake anyway. The upgrade restarts only the computer's server, so open apps stay. The
+next sweep saves it once the upgrade has finished and it has been idle for the full period
+again. Computers never wake up to update; `admin update --wake` does that for an urgent
+rollout. Set `ORCHESTRATOR_AUTO_UPDATE=off` to pause, e.g. to hold back a bad release.
+`hibernate_computer` saves without updating.
 The orchestrator and its proxy must run outside the computers they manage.
 
 A viewer or desktop tool with valid credentials restores a saved computer and
@@ -423,7 +432,7 @@ so its audit lines and traces are exported like the orchestrator's.
 admin list   [--user <id|email>] [--json]
 admin create --user <id> [--email <email>] [--name <display name>] [--id <id>] [--wait] [--timeout <duration>] [--json]
 admin delete (--id <id>… | --user <id|email> | --all) [--yes] [--json]
-admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--json]
+admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--timeout <duration>] [--force] [--wake] [--json]
 ```
 
 - **`--user`** matches the owner id, or the owner email (case-insensitive). `--id` can be repeated.
@@ -436,8 +445,9 @@ admin update (--id <id>… | --user <id|email> | --all) [--parallel <n>] [--time
 - **`delete`** shows the targets (with who's connected) first. `--all` and `--user` need
   `--yes`, or typing `delete <n>` on a terminal; `--id` doesn't ask.
 - **`update`** uses each computer's own update (`/api/v1/update`, the same as the viewer's),
-  not a system upgrade. It skips computers that are stopped (it won't start them), have
-  updates switched off, or have someone connected (an update restarts the server, dropping
+  not a system upgrade. It skips computers that are stopped (`--wake` starts them first:
+  for an urgent rollout, since idle computers otherwise update on their way to sleep, see
+  "Idle hibernation"; the orchestrator lets them sleep again afterwards), have updates switched off, or have someone connected (an update restarts the server, dropping
   viewers and MCP sessions; `--force` updates anyway). Current computers are reported as
   such. It waits for each upgrade, through the restart, up to `--timeout` (default `15m`),
   `--parallel` at a time (default 4), and prints the end of the upgrade log on failure.

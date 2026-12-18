@@ -12,6 +12,8 @@ export interface UpdateStatus {
   current: string | null;
   latest: string | null;
   available: boolean;
+  /** When the computer last asked its release source. */
+  checked_at?: string | null;
   error: string | null;
   upgrade: UpgradeProgress;
 }

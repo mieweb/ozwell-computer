@@ -20,7 +20,7 @@ async function fakeComputer(o: FakeOpts = {}) {
     version: o.version ?? '1.0.0', latest: o.latest ?? o.version ?? '1.0.0',
     upgrade: { state: o.state ?? 'idle', at: (o.at ?? null) as string | null, log: '' },
     roster: (o.roster ?? []).map((p, i) => ({ participant_id: `p${i}`, color: '#000000', cursor: null, joined_at: 0, last_seen: 0, ...p })),
-    applied: 0, down: false,
+    applied: 0, down: false, resumed: undefined as number | undefined,
   };
   const status = () => ({
     supported: o.supported ?? true, ...(o.supported === false ? { limitation: 'update checks are off' } : {}),
@@ -41,6 +41,7 @@ async function fakeComputer(o: FakeOpts = {}) {
     if (route === 'GET /health') return send(204); // unauthenticated, like the real one
     if (req.headers.authorization !== `Bearer ${token}`) return send(401);
     if (route === 'GET /api/v1/capabilities') return send(200, { version: s.version });
+    if (route === 'POST /api/v1/lifecycle/resume') { s.resumed = (s.resumed ?? 0) + 1; return send(200, {}); }
     if (route === 'GET /api/v1/presence') return send(200, { roster: s.roster });
     if (o.noUpdateRoute && req.url!.startsWith('/api/v1/update')) return send(501, { error: { reason: 'feature_unsupported', message: 'update checks are not running' } });
     if (route === 'POST /api/v1/update/check' && o.checkDelayMs) { setTimeout(() => send(200, status()), o.checkDelayMs); return; }
@@ -313,6 +314,20 @@ describe('admin update', () => {
     expect(r.cur).toMatchObject({ outcome: 'current', before: '3.0.0' });
     expect(current.f.s.applied).toBe(0);
     expect(h.audit).toEqual([]);
+  });
+
+  it('--wake starts a stopped computer, reopens it, and updates it', async () => {
+    const sleeper = await onFake('sleeper', { latest: '1.1.0' }, { stopped: true, status: 'hibernated', hibernated: true });
+    const { p, all } = memoryProvider([sleeper.c]);
+    p.start = async (id) => { const c = { ...all.get(id)!, stopped: false, hibernated: false, status: 'running' }; all.set(id, c); return c; };
+    let h = harness(p, { readyIntervalMs: 10 });
+    expect(await h.run('update', '--all', '--json')).toBe(1);
+    expect(results(h)[0]).toMatchObject({ outcome: 'stopped', detail: expect.stringMatching(/--wake/) });
+    h = harness(p, { readyIntervalMs: 10, pollMs: 20 });
+    expect(await h.run('update', '--all', '--wake', '--json')).toBe(0);
+    expect(results(h)[0]).toMatchObject({ outcome: 'updated', before: '1.0.0', after: '1.1.0' });
+    expect(sleeper.f.s.resumed).toBe(1);
+    expect(h.audit[0]).toMatchObject({ action: 'wake', instance: 'sleeper', reason: 'update' });
   });
 
   it('exits 0 when every computer is current', async () => {

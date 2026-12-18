@@ -74,8 +74,11 @@ const readMs = (key: string, fallback: number, min: number) => {
   if ((raw !== undefined && !/^\d+$/.test(raw)) || !Number.isSafeInteger(n) || n < min || n > 86_400_000) die(`${key} must be an integer from ${min} to 86400000`);
   return n;
 };
+const autoUpdate = (env.ORCHESTRATOR_AUTO_UPDATE ?? 'idle').toLowerCase();
+if (!['idle', 'off'].includes(autoUpdate)) die('ORCHESTRATOR_AUTO_UPDATE must be idle or off');
 const lifecycle = provider.hibernate ? new IdleController(provider, {
   idleMs: readMs('ORCHESTRATOR_IDLE_MS', 300_000, 0), pollMs: readMs('ORCHESTRATOR_IDLE_POLL_MS', 15_000, 1),
+  autoUpdate: autoUpdate === 'idle',
 }) : undefined;
 // Operation timing only when something can see it (metrics on the internal listener, or
 // traces): otherwise its readiness watcher would add provider lookups and /health probes.
@@ -91,7 +94,7 @@ const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.js
 const app = await buildServer({
   provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger, lifecycle,
 });
-app.log.info({ provider: provider.scheme, tools: catalog.length, idleMs: lifecycle?.idleMs, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
+app.log.info({ provider: provider.scheme, tools: catalog.length, idleMs: lifecycle?.idleMs, autoUpdate: lifecycle?.autoUpdate, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
 await app.listen({ host: env.ORCHESTRATOR_HOST || '127.0.0.1', port: Number(env.ORCHESTRATOR_PORT || 8090) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;

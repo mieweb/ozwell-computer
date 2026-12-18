@@ -33,7 +33,8 @@ async function fixture() {
     if (req.url === '/health') return;
     expect(req.headers.authorization).toBe(`Bearer ${computer.token}`);
     calls.push(`${req.method} ${req.url}`);
-    if (prepared && !req.url.startsWith('/api/v1/lifecycle')) return reply.code(503).send();
+    // As src/lifecycle/admission.ts: lifecycle calls and update reads/checks pass while prepared.
+    if (prepared && !req.url.startsWith('/api/v1/lifecycle') && req.url !== '/api/v1/update' && req.url !== '/api/v1/update/check') return reply.code(503).send();
   });
   app.get('/health', async (_req, reply) => reply.code(healthy ? 204 : 503).send());
   app.get('/api/v1/lifecycle', async () => state());
@@ -53,6 +54,12 @@ async function fixture() {
     return state();
   });
   app.delete('/api/v1/lifecycle/leases/:id', async (req) => { leases.delete((req.params as { id: string }).id); return state(); });
+  // Updates: off unless a test turns them on. Reading and checking are passive (allowed while prepared).
+  const update = { supported: false, current: '1.0.0', latest: '1.0.0', checked_at: null as string | null, error: null, upgrade: { state: 'idle' } };
+  const updateStatus = () => ({ ...update, available: update.latest !== update.current });
+  app.get('/api/v1/update', async () => updateStatus());
+  app.post('/api/v1/update/check', async () => { update.checked_at = new Date().toISOString(); return updateStatus(); });
+  app.post('/api/v1/update/apply', async () => { update.upgrade = { state: 'requested' }; busy = true; return updateStatus(); });
   await app.listen({ port: 0, host: '127.0.0.1' });
   cleanups.push(() => app.close());
   let computer: Computer = { id: 'ozc-test', owner: 'alice', status: 'running', stopped: false, hibernated: false, internalUrl: `http://127.0.0.1:${(app.server.address() as any).port}`, token: 'guest-secret' };
@@ -78,7 +85,9 @@ async function fixture() {
   const controller = new IdleController(provider, { idleMs: 1000, readyTimeoutMs: 200, requestTimeoutMs: 1000, wakeLeaseMs: LEASE_MS });
   cleanups.push(() => controller.close());
   return {
-    provider, controller, calls, leases, state, computer: () => computer,
+    provider, controller, calls, leases, state, update, computer: () => computer,
+    /** Finish the requested upgrade (busy ends; the computer runs the new version). */
+    upgraded: () => { update.current = update.latest; update.upgrade = { state: 'succeeded' }; busy = false; },
     busy: (v: boolean) => { busy = v; }, old: () => { lastActivity = Date.now() - 10_000; },
     prepared: (v: boolean) => { prepared = v; }, failedSave: (v: typeof failSave) => { failSave = v; },
     healthy: (v: boolean) => { healthy = v; },
@@ -98,8 +107,8 @@ describe('idle hibernation controller', () => {
     const f = await fixture();
     await f.controller.sweep();
     expect(f.computer()).toMatchObject({ stopped: true, hibernated: true });
-    // prepare is called directly, without reading the status first
-    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'save']);
+    // prepare is called directly, without reading the status first; updates are off here
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'save']);
     const [a, b] = await Promise.all([f.controller.wake('ozc-test'), f.controller.wake('ozc-test')]);
     expect(a).toEqual(b);
     expect(f.provider.start).toHaveBeenCalledTimes(1);
@@ -113,6 +122,38 @@ describe('idle hibernation controller', () => {
     await f.leaseExpired();
     await f.controller.sweep();
     expect(f.provider.hibernate).toHaveBeenCalledTimes(2);
+  });
+
+  it('installs an available update on an idle computer instead of saving it, then saves it once idle again', async () => {
+    const f = await fixture();
+    Object.assign(f.update, { supported: true, latest: '1.1.0' });
+    await f.controller.sweep();
+    // Prepared (so idle), checked the release source (never checked), reopened, applied; no save.
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'POST /api/v1/update/check',
+      'POST /api/v1/lifecycle/resume', 'POST /api/v1/update/apply']);
+    expect(f.provider.hibernate).not.toHaveBeenCalled();
+    expect(f.state().prepared).toBe(false);
+    await f.controller.sweep(); // upgrading: the guest is busy and refuses to prepare
+    expect(f.provider.hibernate).not.toHaveBeenCalled();
+    f.upgraded(); f.old();
+    f.calls.length = 0;
+    await f.controller.sweep();
+    expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'save']); // checked recently: no new check
+    expect(f.computer()).toMatchObject({ hibernated: true });
+  });
+
+  it('saves without updating when asked to hibernate explicitly, when auto-update is off, or when the check fails', async () => {
+    const f = await fixture();
+    Object.assign(f.update, { supported: true, latest: '1.1.0', checked_at: new Date().toISOString() });
+    await f.controller.hibernate('ozc-test');
+    expect(f.calls).not.toContain('POST /api/v1/update/apply');
+    await f.controller.wake('ozc-test');
+    await f.leaseExpired();
+    const off = new IdleController(f.provider, { idleMs: 1000, autoUpdate: false });
+    cleanups.push(() => off.close());
+    await off.sweep();
+    expect(f.computer().hibernated).toBe(true);
+    expect(f.calls).not.toContain('POST /api/v1/update/apply');
   });
 
   it('waits for a running provider snapshot when the guest already answers health after restore', async () => {

@@ -2,13 +2,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Lifecycle } from './state.js';
 
-// Scheduled scrapes must leave an idle desktop eligible for hibernation.
-const passiveReads = new Set(['/health', '/api/v1/metrics', '/api/v1/logs/entries', '/api/v1/traces']);
+// Scheduled scrapes must leave an idle desktop eligible for hibernation. So must the
+// orchestrator asking whether an update is available before it saves an idle computer:
+// reading the update status, and checking the release source, change nothing.
+const passiveReads = new Set(['/health', '/api/v1/metrics', '/api/v1/logs/entries', '/api/v1/traces', '/api/v1/update']);
 
 function excluded(req: FastifyRequest) {
   const path = req.routeOptions.url;
   if (!path) return false;
   if (path === '/api/v1/lifecycle' || path.startsWith('/api/v1/lifecycle/')) return true;
+  if (req.method === 'POST' && path === '/api/v1/update/check') return true;
   return (req.method === 'GET' || req.method === 'HEAD') && passiveReads.has(path);
 }
 
