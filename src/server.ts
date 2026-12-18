@@ -25,7 +25,11 @@ import vncRoutes from './vnc/routes.js';
 import mcpRoutes from './mcp/server.js';
 import type { A11y } from './a11y/atspi.js';
 import type { BrowserBridge } from './browser/bridge.js';
-import type { Updater } from './update.js';
+import { upgrading, type Updater } from './update.js';
+import { jobsFor } from './process/jobs.js';
+import { Lifecycle, lifecycleStore } from './lifecycle/state.js';
+import { registerLifecycle } from './lifecycle/admission.js';
+import lifecycleRoutes from './routes/lifecycle.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
 import { errors, media } from './routes/schemas.js';
 
@@ -83,7 +87,7 @@ export function strictResponses(app: FastifyInstance) {
  * tracing them would fill the span buffer with background noise (issue #64, requirement 6).
  */
 export const UNTRACED_ROUTES = new Set([
-  'GET /health', 'GET /api/v1/metrics', 'GET /api/v1/logs/entries', 'GET /api/v1/traces',
+  'GET /api/v1/lifecycle', 'GET /health', 'GET /api/v1/metrics', 'GET /api/v1/logs/entries', 'GET /api/v1/traces',
   'GET /api/v1/events', 'GET /api/v1/update', 'GET /api/v1/exec/jobs', 'GET /api/v1/exec/jobs/:id', 'GET /api/v1/exec/jobs/:id/stream', 'GET /api/v1/presence', 'POST /api/v1/presence/cursor', 'GET /api/v1/pty',
   'GET /websockify', 'GET /mcp',
   // The orchestrator ends idle MCP sessions from a background reaper.
@@ -137,6 +141,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     const e = toApiError(err);
     if (e.reason === 'internal') req.log.error({ err }, 'request failed');
     if (e.reason === 'unauthenticated') reply.header('www-authenticate', 'Bearer');
+    if (e.retryAfterMs !== undefined) reply.header('retry-after', String(Math.ceil(e.retryAfterMs / 1000)));
     reply.code(e.status).send(e.toBody());
   });
   app.setNotFoundHandler((req, reply) => {
@@ -162,6 +167,26 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   registerAuth(app, { token: ctx.token });
+  // The lifecycle is polled every few seconds, so it reads what Jobs and Updater already
+  // track in memory. Jobs only knows the jobs this process started, so read the job
+  // directory once to watch jobs left running by an earlier server process; until that
+  // succeeds, status and prepare fail (prepare fails closed).
+  const jobs = jobsFor(ctx.config, ctx.desktop);
+  let scanned: Promise<unknown> | null = null;
+  const scanJobs = () => scanned ??= jobs.list().catch((err) => { scanned = null; throw err; });
+  void scanJobs().catch((err) => app.log.warn({ err }, 'could not read command jobs from an earlier server process'));
+  const lifecycle = new Lifecycle(async () => {
+    await scanJobs();
+    // Until the updater has read the local upgrade state (start() does so first), an
+    // upgrade may be in progress: report busy, so prepare fails closed.
+    const update = ctx.updater?.cached();
+    return {
+      running_jobs: jobs.runningCount,
+      busy: ctx.updater ? !update || upgrading(update) : false,
+      completedAt: Math.max(jobs.lastCompletedAt, ctx.updater?.lastCompletedAt ?? 0),
+    };
+  }, Date.now, lifecycleStore(dirname(ctx.config.tokenFile)));
+  const admit = registerLifecycle(app, lifecycle, ctx.token === null);
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
   await app.register(fastifyStatic, { root: novncDir, prefix: '/novnc/', decorateReply: false, index: false });
@@ -191,9 +216,10 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(async (s) => logRoutes(s));
   await app.register(async (s) => traceRoutes(s));
   await app.register(async (s) => coreRoutes(s, ctx));
+  await app.register(async (s) => lifecycleRoutes(s, lifecycle));
   // Read per hello, so a viewer rebuilt under a running server (dev compose) reports its new id.
   await app.register(async (s) => windowRoutes(s, ctx, () => webBuild(staticDir)));
-  await app.register(async (s) => execRoutes(s, ctx));
+  await app.register(async (s) => execRoutes(s, ctx, admit));
   await app.register(async (s) => a11yRoutes(s, ctx));
   await app.register(async (s) => browserRoutes(s, ctx));
   await app.register(async (s) => vncRoutes(s, ctx));

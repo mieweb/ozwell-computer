@@ -114,6 +114,9 @@ export class Updater {
   private last: UpdateStatus | null = null;
   private watching: NodeJS.Timeout | null = null;
   protected upgradePollMs = 5_000;
+  private completedAt = 0;
+  /** When a status read last saw an upgrade end (ms since the epoch); up to upgradePollMs late. */
+  get lastCompletedAt() { return this.completedAt; }
 
   constructor(
     private url: string | null,
@@ -130,11 +133,16 @@ export class Updater {
     try { await run('dpkg', ['--compare-versions', a, 'lt', b]); return true; } catch { return false; }
   };
 
+  /**
+   * Detect the installation and read the local upgrade state (so cached() is set, on every
+   * path, before the network check), then check for updates periodically.
+   */
   async start() {
-    if (!this.source) { this.limitation = 'update checks are disabled (OZWELL_COMPUTER_UPDATE_URL=off)'; return; }
-    this.limitation = this.source.kind === 'git' ? await this.detectBuild() : await this.detectPackage();
-    if (this.limitation) return;
-    if (!existsSync(this.pathUnit)) this.limitation = 'the ozwell-computer-upgrade.path unit is not installed';
+    if (!this.source) { this.limitation = 'update checks are disabled (OZWELL_COMPUTER_UPDATE_URL=off)'; await this.status(); return; }
+    const undetected = this.source.kind === 'git' ? await this.detectBuild() : await this.detectPackage();
+    this.limitation = undetected ?? (existsSync(this.pathUnit) ? null : 'the ozwell-computer-upgrade.path unit is not installed');
+    await this.status();
+    if (undetected) return;
     await this.check().catch(() => undefined);
     const every = this.source.kind === 'git' ? GIT_CHECK_INTERVAL_MS : APT_CHECK_INTERVAL_MS;
     this.timer = setInterval(() => void this.check().catch(() => undefined), every);
@@ -261,7 +269,7 @@ export class Updater {
     const available = this.currentRev
       ? this.latestRev !== null && this.latestRev !== this.currentRev
       : this.current !== null && this.latest !== null && await this.lt(this.current, this.latest);
-    this.last = {
+    const next: UpdateStatus = {
       supported,
       ...(this.limitation ? { limitation: this.limitation } : {}),
       url: this.url,
@@ -273,8 +281,11 @@ export class Updater {
       ...(this.currentRev ? { revision: { current: this.currentRev, latest: this.latestRev } } : {}),
       upgrade: supported ? await this.upgradeState() : { state: 'idle', at: null, log: '' },
     };
-    if (upgrading(this.last)) this.watchUpgrade();
-    return this.last;
+    // Whichever read first sees an upgrade end records it, together with the new status.
+    if (this.last && upgrading(this.last) && !upgrading(next)) this.completedAt = Date.now();
+    this.last = next;
+    if (upgrading(next)) this.watchUpgrade();
+    return next;
   }
 
   /** The status last computed (by a check, an upgrade request or a read), without doing any work. */

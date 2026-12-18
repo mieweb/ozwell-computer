@@ -30,6 +30,22 @@ describe('background jobs (wait, then hand off)', () => {
     expect((await jobs.view(id)).stdout).toBe('one\ntwo\n');
   });
 
+  it('tracks running jobs and when the last one stopped, for the idle lifecycle', async () => {
+    const own = new Jobs(mkdtempSync(join(root, 'count-')), ':0');
+    expect(own.runningCount).toBe(0);
+    const before = Date.now();
+    const quick = await own.start({ command: 'sleep 0.2' });
+    const slow = await own.start({ command: 'sleep 30' });
+    expect(own.runningCount).toBe(2);
+    await vi.waitFor(() => expect(own.runningCount).toBe(1), { timeout: 5000 });
+    expect(own.lastCompletedAt).toBeGreaterThanOrEqual(before);
+    const watched = own.lastCompletedAt;
+    await own.cancel(slow);
+    expect(own.runningCount).toBe(0);
+    expect(own.lastCompletedAt).toBeGreaterThanOrEqual(watched);
+    expect((await own.view(quick)).state).toBe('exited');
+  });
+
   it('times out and cancels the whole process group', async () => {
     const t = await jobs.wait(await jobs.start({ command: 'sleep 30', timeout_ms: 1000 }), 5000);
     expect(t.state).toBe('timed_out');

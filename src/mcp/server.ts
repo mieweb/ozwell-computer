@@ -14,6 +14,7 @@ import { launchDetached } from '../routes/windows.js';
 import { deleteCookies, getCookies, setCookie } from '../browser/cookies.js';
 import { needBridge } from '../browser/bridge.js';
 import { m } from '../metrics.js';
+import { retainRequestWork, streamEstablished } from '../lifecycle/admission.js';
 import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
@@ -81,7 +82,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await retainRequestWork(() => cb(...a));
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -294,12 +295,21 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
 
 const SESSION_IDLE_MS = 30 * 60_000;
 
+/** Every open MCP session's transport, so a prepare can end their GET /mcp streams. */
+const transports = new Set<StreamableHTTPServerTransport>();
+
+/** End open GET /mcp streams (keeping the sessions); clients reconnect after a restore. */
+export function closeMcpStreams(): void {
+  for (const t of transports) t.closeStandaloneSSEStream();
+}
+
 export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
   const sessions = new Map<string, { transport: StreamableHTTPServerTransport; principal: Principal; lastUsed: number }>();
   const drop = (id: string) => {
     const e = sessions.get(id);
     if (!e) return;
     sessions.delete(id);
+    transports.delete(e.transport);
     m.mcpSessions.dec();
     ctx.desktop.presence.leaveByKey(`mcp:${id}`);
     void e.transport.close().catch(() => undefined);
@@ -327,6 +337,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
         onsessioninitialized: (id: string) => {
           principal.id = `mcp:${id}`;
           sessions.set(id, { transport, principal, lastUsed: Date.now() });
+          transports.add(transport);
           m.mcpSessions.inc();
         },
       } as any);
@@ -345,6 +356,8 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
     }
     entry.lastUsed = Date.now();
     reply.hijack();
+    // GET /mcp is MCP's server-to-client event stream: release it like the others.
+    if (req.method === 'GET') streamEstablished();
     await entry.transport.handleRequest(req.raw, reply.raw, req.body);
     if (req.method === 'DELETE' && sid) drop(sid);
   };
