@@ -20,7 +20,7 @@ export interface LifecycleOptions {
   autoUpdate?: boolean;
   /** Ask the computer's release source again when its last check is older than this (default 1 h). */
   updateCheckMs?: number;
-  log?: { info(o: object, message: string): void; warn(o: object, message: string): void };
+  log?: { info(o: object, message: string): void; warn(o: object, message: string): void; error(o: object, message: string): void };
 }
 
 /** Lookups of unknown ids, and of known ids whose cached token didn't match, share one listing at most this often. */
@@ -177,12 +177,20 @@ export class IdleController {
    * and checking the release source are passive in the guest (no activity, allowed while
    * prepared). A check older than updateCheckMs is refreshed: the computer itself checks a
    * release channel only every few hours. Failures never stop the save.
+   *
+   * A computer whose last upgrade failed isn't asked to try again: it is saved, and stays on
+   * its version until an admin intervenes (admin update), so a release that fails to install
+   * can't keep idle computers awake retrying it. The failure is logged at error.
    */
   private async pendingUpdate(c: Computer): Promise<UpdateStatus | null> {
     try {
       const api = new ComputerApi(c, this.requestTimeoutMs);
       let s = await api.updateStatus();
       if (!s.supported || ['requested', 'running'].includes(s.upgrade?.state)) return null;
+      if (s.upgrade?.state === 'failed') {
+        this.log?.error({ instance: c.id, current: s.current, latest: s.latest, at: s.upgrade.at }, 'idle update failed; saving the computer without retrying');
+        return null;
+      }
       const checked = s.checked_at ? Date.parse(s.checked_at) : 0;
       if (!(Date.now() - checked < this.updateCheckMs)) s = await api.checkUpdate();
       return s.available ? s : null;

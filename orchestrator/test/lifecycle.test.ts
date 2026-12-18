@@ -88,6 +88,8 @@ async function fixture() {
     provider, controller, calls, leases, state, update, computer: () => computer,
     /** Finish the requested upgrade (busy ends; the computer runs the new version). */
     upgraded: () => { update.current = update.latest; update.upgrade = { state: 'succeeded' }; busy = false; },
+    /** The requested upgrade fails: busy ends, the old version stays installed. */
+    upgradeFailed: () => { update.upgrade = { state: 'failed' }; busy = false; },
     busy: (v: boolean) => { busy = v; }, old: () => { lastActivity = Date.now() - 10_000; },
     prepared: (v: boolean) => { prepared = v; }, failedSave: (v: typeof failSave) => { failSave = v; },
     healthy: (v: boolean) => { healthy = v; },
@@ -140,6 +142,21 @@ describe('idle hibernation controller', () => {
     await f.controller.sweep();
     expect(f.calls).toEqual(['POST /api/v1/lifecycle/prepare', 'GET /api/v1/update', 'save']); // checked recently: no new check
     expect(f.computer()).toMatchObject({ hibernated: true });
+  });
+
+  it('saves a computer whose idle update failed, without retrying it, and logs an error', async () => {
+    const f = await fixture();
+    const errors: object[] = [];
+    f.controller.setLogger({ info: () => {}, warn: () => {}, error: (o) => errors.push(o) });
+    Object.assign(f.update, { supported: true, latest: '1.1.0' });
+    await f.controller.sweep();
+    expect(f.calls).toContain('POST /api/v1/update/apply');
+    f.upgradeFailed(); f.old();
+    f.calls.length = 0;
+    await f.controller.sweep();
+    expect(f.calls).not.toContain('POST /api/v1/update/apply');
+    expect(f.computer()).toMatchObject({ hibernated: true });
+    expect(errors).toEqual([expect.objectContaining({ instance: 'ozc-test', current: '1.0.0', latest: '1.1.0' })]);
   });
 
   it('saves without updating when asked to hibernate explicitly, when auto-update is off, or when the check fails', async () => {

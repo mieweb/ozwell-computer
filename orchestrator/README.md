@@ -85,7 +85,9 @@ only explicit saves. `ORCHESTRATOR_IDLE_POLL_MS` controls the polling interval.
 hour old), the orchestrator installs it instead of saving it: nobody is using it, and it
 is awake anyway. The upgrade restarts only the computer's server, so open apps stay. The
 next sweep saves it once the upgrade has finished and it has been idle for the full period
-again. Computers never wake up to update; `admin update --wake` does that for an urgent
+again. If the upgrade fails, the computer is saved anyway and isn't retried: it stays on
+its version, with an error in the orchestrator log, until an admin runs `admin update` on
+it. Computers never wake up to update; `admin update --wake` does that for an urgent
 rollout. Set `ORCHESTRATOR_AUTO_UPDATE=off` to pause, e.g. to hold back a bad release.
 `hibernate_computer` saves without updating.
 The orchestrator and its proxy must run outside the computers they manage.
