@@ -1,9 +1,7 @@
-// GET /wake on the internal listener: Caddy's forward_auth subrequest for computer viewers
-// (deploy/caddy/Caddyfile, port 8092). For each viewer request it checks the computer's
-// token, restores the computer if it is hibernated, and answers 200 with the computer's
-// address in X-Ozwell-Upstream; Caddy then proxies the request itself. Any other answer
-// goes back to the browser as is. The orchestrator never carries viewer traffic, so an
-// orchestrator rollout doesn't drop viewers.
+// GET /wake on the internal listener: Caddy's forward_auth check for every viewer request
+// (deploy/caddy/Caddyfile, :8092). It checks the computer's token, restores it if needed, and
+// answers 200 with its address in X-Ozwell-Upstream, which Caddy proxies to; any other answer
+// goes back to the browser. The orchestrator never carries viewer traffic.
 import { createHash, createHmac } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { IdleController } from './lifecycle.ts';
@@ -80,10 +78,13 @@ export function wakeRoutes(app: FastifyInstance, opts: WakeOptions) {
   // Polled for every viewer request (each asset, each WebSocket): no request logs.
   app.get('/wake', { logLevel: 'warn', config: { otel: false } }, async (req, reply) => {
     const header = (name: string) => { const v = req.headers[name]; return typeof v === 'string' ? v : undefined; };
-    const method = header('x-forwarded-method') ?? 'GET';
+    // Caddy sets these, overwriting the client's; without them this isn't forward_auth.
+    const method = header('x-forwarded-method'), uri = header('x-forwarded-uri');
+    if (!method || !uri) return text(reply, 400, 'Bad request');
     let url: URL;
-    try { url = new URL(header('x-forwarded-uri') ?? '/', 'http://viewer'); } catch { return text(reply, 400, 'Bad request'); }
-    const id = idFor(header('x-forwarded-host') ?? req.headers.host ?? '');
+    try { url = new URL(uri, 'http://viewer'); } catch { return text(reply, 400, 'Bad request'); }
+    // Host, not X-Forwarded-Host, which a client sets if Caddy ever gets trusted_proxies.
+    const id = idFor(req.headers.host ?? '');
     const c = id ? await lifecycle.known(id).catch(() => undefined) : undefined;
     // Unknown and unauthorized ids get the same answer: no way to probe which ids exist.
     if (!c || !authorized(c, req, method, url)) {

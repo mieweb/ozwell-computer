@@ -11,13 +11,9 @@
 //                                                (for an orchestrator outside the Docker network)
 //   publish_host=localhost                       host name for published ports
 //   public_url=http://{id}.computers.localhost:8092
-//                                                viewers go through the compose Caddy, which
-//                                                asks the orchestrator first (src/wake.ts). This
-//                                                also lets idle computers sleep: a plain
-//                                                `docker stop`, so running applications and
-//                                                unsaved work are lost; a viewer or desktop tool
-//                                                starts it again. For development: one
-//                                                orchestrator only (the lock is in-process).
+//                                                viewers through the compose Caddy (src/wake.ts);
+//                                                idle computers are stopped (losing open apps)
+//                                                and started on access. Development, one replica.
 //
 // All state is on the containers: labels (owner, metadata) and the token in the env.
 import { request } from 'node:http';

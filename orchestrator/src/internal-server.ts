@@ -5,8 +5,7 @@
 //   GET /metrics                 the orchestrator's own metrics
 //   GET /sd                      Prometheus http_sd targets, one per running computer
 //   GET /instances/:id/metrics   scrape proxy: the computer's /api/v1/metrics with its token
-//   GET /wake                    Caddy's viewer check (wake.ts); Caddy sends the token in
-//                                X-Ozwell-Gateway-Token, as Authorization is the viewer's
+//   GET /wake                    Caddy's viewer check (wake.ts), token in X-Ozwell-Gateway-Token
 import { Readable } from 'node:stream';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { tokenOk } from './server.ts';

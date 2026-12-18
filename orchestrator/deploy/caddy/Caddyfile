@@ -43,8 +43,14 @@
 			header_up X-Ozwell-Gateway-Token {env.ORCHESTRATOR_INTERNAL_TOKEN}
 			copy_headers X-Ozwell-Upstream
 		}
+		# https only if the request says so (the computer then marks its cookie Secure).
+		map {header.X-Forwarded-Proto} {ozwell_proto} {
+			https https
+			default {scheme}
+		}
 		reverse_proxy {header.X-Ozwell-Upstream} {
 			header_up -X-Ozwell-Upstream
+			header_up X-Forwarded-Proto {ozwell_proto}
 		}
 	}
 }

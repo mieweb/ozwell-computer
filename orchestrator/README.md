@@ -85,24 +85,20 @@ A viewer or desktop tool with valid credentials restores a saved computer and
 resumes its applications. Looking up its status or polling health, metrics, logs,
 or traces leaves it asleep. An ordinary shutdown still requires `start_computer`.
 
-Viewers reach computers through the compose `proxy` (Caddy, port 8092) at the provider's
-public URL, with `{id}` as a DNS label: `http://{id}.computers.localhost:8092`, or
-`https://{id}.computers.<domain>` behind a TLS load balancer. Caddy first asks the internal
-listener (`GET /wake`, `forward_auth`), which checks the computer's token before looking
-anything up, restores the computer if needed, sets a one-minute wake lease and names its
-address. Caddy then proxies the request and its WebSockets straight to the computer, which
-keeps itself awake while a viewer is connected, so orchestrator rollouts don't drop viewers.
-A page load during a restore gets a "starting" page that reloads itself.
+Viewers reach computers through the compose `proxy` (Caddy, :8092) at the provider's public
+URL, `{id}` being a DNS label (`https://{id}.computers.<domain>` behind TLS). Caddy asks the
+internal listener first (`GET /wake`), which checks the token for the computer in `Host`,
+restores it if needed and names its address; Caddy then proxies straight to the computer, so
+orchestrator rollouts don't drop viewers. Only Caddy may reach :8092 and the computers, and it
+must not trust clients' forwarding headers. A TLS front must send `X-Forwarded-Proto: https`
+for the computers' token cookie to be marked Secure.
 
-Use `hibernate_computer` to request an immediate save. The guest can refuse while
-a viewer, command, or other tracked work is active. Use `keep_computer_awake`
-while waiting for untracked work such as a browser download, then release the
-lease with `allow_computer_hibernation`. These tools appear only for providers
-that implement hibernation. An unsuccessful restore preserves the saved state.
+`hibernate_computer` saves now (the guest refuses while work is active); `keep_computer_awake`
+and `allow_computer_hibernation` hold and release a lease for untracked work such as a download.
+They appear only for providers that implement hibernation.
 
-To try it with the docker provider, add `&public_url=http://{id}.computers.localhost:8092` to
-`DOCKER_PROVIDER_URI` (compose.docker.yml). Docker saves nothing: an idle computer is stopped,
-losing open applications, and started again on access. Run one orchestrator replica.
+To try it, add `&public_url=http://{id}.computers.localhost:8092` to `DOCKER_PROVIDER_URI`
+(compose.docker.yml): idle docker computers are stopped (losing open apps) and started on access.
 
 ### create_computer and get_computer
 

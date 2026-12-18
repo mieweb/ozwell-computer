@@ -225,13 +225,16 @@ describe('viewer wake check (GET /wake, behind Caddy forward_auth)', () => {
     const app = await buildInternalServer({ metrics: new Metrics({ defaultMetrics: false }), token: 'internal', wake: { lifecycle: f.controller, publicUrl: 'https://{id}.computers.test' } });
     cleanups.push(() => app.close());
     const ask = (host: string, uri: string, headers: Record<string, string> = {}, method = 'GET') => app.inject({ url: '/wake', headers: {
-      'x-ozwell-gateway-token': 'internal', 'x-forwarded-host': host, 'x-forwarded-uri': uri, 'x-forwarded-method': method, ...headers } });
+      'x-ozwell-gateway-token': 'internal', host, 'x-forwarded-uri': uri, 'x-forwarded-method': method, ...headers } });
     return { ...f, app, ask, upstream: new URL(f.computer().internalUrl!).host };
   }
 
   it('authenticates before any provider lookup, answering unknown and unauthorized ids alike', async () => {
     const f = await setup();
-    expect((await f.app.inject({ url: '/wake', headers: { 'x-forwarded-host': 'ozc-test.computers.test' } })).statusCode).toBe(401);
+    expect((await f.app.inject({ url: '/wake', headers: { host: 'ozc-test.computers.test' } })).statusCode).toBe(401);
+    expect((await f.app.inject({ url: '/wake', headers: { 'x-ozwell-gateway-token': 'internal', host: 'ozc-test.computers.test', authorization: 'Bearer guest-secret' } })).statusCode).toBe(400); // no forwarded method/URI
+    // The computer is the one in Host, whatever X-Forwarded-Host says
+    expect((await f.ask('ozc-nope.computers.test', '/', { 'x-forwarded-host': 'ozc-test.computers.test', authorization: 'Bearer guest-secret' })).statusCode).toBe(401);
     const unknown = await f.ask('ozc-nope.computers.test', '/api/v1/screenshot');
     const unauthorized = await f.ask('ozc-test.computers.test', '/api/v1/screenshot', { authorization: 'Bearer wrong' });
     expect([unknown.statusCode, unknown.body]).toEqual([unauthorized.statusCode, unauthorized.body]);
