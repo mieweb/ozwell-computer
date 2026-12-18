@@ -99,6 +99,9 @@ describe('noVNC viewer', () => {
     await page.waitForFunction(() => document.getElementById('status')?.textContent === 'disconnected (idle)', null, { timeout: 10000 });
     await vi.waitFor(() => { expect(ws[0].isClosed()).toBe(true); expect(streams).toEqual(['ended']); }, { timeout: 5000 });
     expect(await page.locator('#disconnected').textContent()).toContain('Disconnected while idle');
+    // Its presence went with it, so `admin update` doesn't see the tab as someone using the computer.
+    const roster = async () => (await (await fetch(`${URL_}/api/v1/presence`, { headers: auth })).json()).roster as { kind: string }[];
+    expect((await roster()).filter((p) => p.kind === 'human')).toEqual([]);
     // Nothing polls or reconnects while disconnected.
     const requests: string[] = [];
     page.on('request', (r) => requests.push(r.url()));
@@ -110,6 +113,11 @@ describe('noVNC viewer', () => {
     await page.waitForFunction(() => document.getElementById('status')?.textContent === 'connected', null, { timeout: 15000 });
     expect(ws).toHaveLength(2);
     expect(await page.locator('#disconnected').count()).toBe(0);
+    // A page the browser is about to freeze disconnects first (its timers won't run once frozen).
+    await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'disconnected (idle)', null, { timeout: 5000 });
+    await vi.waitFor(() => expect(ws[1].isClosed()).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => expect((await roster()).filter((p) => p.kind === 'human')).toEqual([]), { timeout: 5000 });
     await ctx.close();
   });
 

@@ -78,6 +78,9 @@ export class Session {
 
   /** The connection dropped without the session ending it. */
   lost() { if (this.state === 'active') this.set('lost'); }
+
+  /** The page is about to stop running (frozen, hidden for good, put in the back/forward cache). */
+  suspend() { if (this.state === 'active') this.set('idle'); }
 }
 
 // Tests shorten the idle time with localStorage['ozwell-computer-idle-ms'].
@@ -90,14 +93,28 @@ export function useSession(): SessionState {
 
 const INPUT = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
 
-/** Input anywhere in the page counts, including on the desktop canvas; so does coming back to the tab. */
-export function trackInput(target: Document = document) {
+/**
+ * Input anywhere in the page counts, including on the desktop canvas; so does coming back to
+ * the tab. A page the browser is about to freeze or unload disconnects first: once frozen, its
+ * idle timer wouldn't run, and its connections would linger until the server noticed.
+ */
+export function trackInput(target: Document = document, win: Window = window) {
   const onInput = () => session.input();
   const onVisible = () => { if (target.visibilityState === 'visible') session.input(); };
+  const onSuspend = () => session.suspend();
+  const onShow = (e: PageTransitionEvent) => { if (e.persisted) session.input(); };
   for (const type of INPUT) target.addEventListener(type, onInput, { capture: true, passive: true });
   target.addEventListener('visibilitychange', onVisible);
+  target.addEventListener('freeze', onSuspend);
+  target.addEventListener('resume', onInput);
+  win.addEventListener('pagehide', onSuspend);
+  win.addEventListener('pageshow', onShow);
   return () => {
     for (const type of INPUT) target.removeEventListener(type, onInput, { capture: true });
     target.removeEventListener('visibilitychange', onVisible);
+    target.removeEventListener('freeze', onSuspend);
+    target.removeEventListener('resume', onInput);
+    win.removeEventListener('pagehide', onSuspend);
+    win.removeEventListener('pageshow', onShow);
   };
 }

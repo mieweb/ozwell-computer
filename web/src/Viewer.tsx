@@ -81,13 +81,19 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
       return;
     }
     let ended = false;
+    let connected = false;
     let rfb: RFB | null = null;
+    // A participant whose VNC session never started isn't removed with a socket: remove it here,
+    // or presence (and `admin update`) would show this viewer for another 10 minutes.
+    const leave = (p: Participant | null) => {
+      if (p && !connected) void api('/api/v1/presence/leave', { method: 'POST', body: JSON.stringify({ participant_id: p.participant_id }) }).catch(() => undefined);
+    };
     void (async () => {
       setStatus({ text: 'connecting…', cls: '' });
       // A fresh participant per connection; the server drops it when the socket closes.
       const me = await api<Participant>('/api/v1/presence/join', { method: 'POST', body: JSON.stringify({ name: myName, kind: 'human' }) })
         .catch(() => null);
-      if (ended) return;
+      if (ended) { leave(me); return; }
       meRef.current = me;
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const qs = new URLSearchParams(me ? { participant: me.participant_id } : {});
@@ -97,6 +103,7 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
       rfb.viewOnly = prefs.current.viewOnly;
       rfb.focusOnClick = true;
       rfb.addEventListener('connect', () => {
+        connected = true;
         session.connected();
         setStatus({ text: 'connected', cls: 'text-success' });
         // Each (re)connect makes a new canvas; screen readers read the release shortcut from it.
@@ -104,7 +111,7 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         rfb!.focus();
       });
       // Not reconnected here: the session waits for input (an idle disconnect also lands here).
-      rfb.addEventListener('disconnect', () => { if (!ended) session.lost(); });
+      rfb.addEventListener('disconnect', () => { leave(me); if (!ended) session.lost(); });
       rfb.addEventListener('clipboard', (e) => { if (!clipboardSupported) setClipText(e.detail.text); });
       rfbRef.current = rfb;
     })();

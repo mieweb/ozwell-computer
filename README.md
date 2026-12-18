@@ -96,7 +96,9 @@ redirects, which removes the token from the address bar.
 The viewer disconnects after a minute without input in the page (an agent moving the
 pointer counts too), and whenever the connection drops. It doesn't reconnect on its
 own: the next mouse move or key press does. An unattended tab holds no connections,
-so it can't keep the computer awake, and no proxy timeout can cut it mid-session.
+so it can't keep the computer awake, and no proxy timeout can cut it mid-session. A
+tab the browser freezes or unloads disconnects first, and the server closes VNC and
+terminal WebSockets whose peer stops answering pings (30 s), e.g. a laptop gone to sleep.
 
 If you don't set a token, the server generates one, stores it in
 `/var/lib/ozwell-computer/token` (mount a volume there to keep it), and prints a link
