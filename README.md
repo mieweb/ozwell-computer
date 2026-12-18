@@ -411,7 +411,7 @@ guest. Use the normal computer token for these calls.
 
 A connected viewer or terminal (WebSocket) keeps the desktop awake. Opening an event
 stream counts as activity, but an open one doesn't keep it awake: a client that vanished
-can't close it. A successful prepare ends open event streams. A disconnected client's command or MCP call stays active until the work
+can't close it. A successful prepare ends open event streams, `GET /mcp` included. A disconnected client's command or MCP call stays active until the work
 finishes. Health checks,
 metrics scrapes, journal and trace pulls, MCP session cleanup, and lifecycle status
 reads leave the idle timer alone. Desktop applications can stay open while the computer hibernates.

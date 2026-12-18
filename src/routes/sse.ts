@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import type { FastifyReply } from 'fastify';
 import { m } from '../metrics.js';
+import { streamEstablished } from '../lifecycle/admission.js';
 
 const MAX_BUFFERED = 1 << 20;
 
@@ -17,6 +18,7 @@ export function openSse(reply: FastifyReply, route: string) {
     connection: 'keep-alive',
     'x-accel-buffering': 'no',
   });
+  streamEstablished();
   const ac = new AbortController();
   const send = (type: string, data: unknown, id?: string | number) => {
     if (ac.signal.aborted) return;
