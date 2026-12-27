@@ -49,9 +49,9 @@ jobs:
           go-version: 'stable'
           cache: false
       - name: Build standalone download
-        run: python orchestrator/installers/standalone/build.py ${{ matrix.target }} ${{ matrix.arch }} --cli orchestrator/downloads/neb.tgz --output artifacts/standalone
+        run: npm run pack:standalone -- ${{ matrix.target }} ${{ matrix.arch }}
       - name: Run downloaded launcher with Node/npm/npx removed from PATH
-        run: python orchestrator/installers/standalone/smoke.py artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+        run: node orchestrator/installers/standalone/smoke.mjs artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
       - uses: actions/upload-artifact@v7
         with:
           name: neb-${{ matrix.target }}-${{ matrix.arch }}
@@ -88,4 +88,4 @@ jobs:
           JS
       - name: Run the personalized release asset with Node/npm/npx removed from PATH
         shell: bash
-        run: python orchestrator/installers/standalone/smoke.py "artifacts/standalone/$RELEASE_TAG/$TEMPLATE"
+        run: node orchestrator/installers/standalone/smoke.mjs "artifacts/standalone/$RELEASE_TAG/$TEMPLATE"

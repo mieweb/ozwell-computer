@@ -19,6 +19,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && vite build -c web/vite.config.ts -l warn",
     "pack:neb": "npm run build && node scripts/package-neb.mjs",
+    "pack:standalone": "node orchestrator/installers/standalone/build.mjs",
     "dev": "tsx src/cli.ts",
     "start": "node scripts/start.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json && tsc -p web/tsconfig.json",
