@@ -1,11 +1,11 @@
 # Candidate runtime packages
 
-These `npm pack` archives let a clean appliance checkout build before the scoped packages reach npm. Source: [mieweb/ozwell at 58b067df](https://github.com/mieweb/ozwell/commit/58b067df551a58704660312640917bc5b54af00c). The appliance and deployment lockfiles also pin the archive integrity.
+These `npm pack` archives let a clean appliance checkout build before the scoped packages reach npm. Source: [mieweb/ozwell at c1b2d154](https://github.com/mieweb/ozwell/commit/c1b2d154f422aca980cdbec88d5b736fdf78b6a9). The appliance and deployment lockfiles also pin the archive integrity.
 
 | Package archive | SHA-256 |
 |---|---|
-| neb-0.2.0.tgz | `733452e6f49904f8724395f04f43e507d1138255b1215dad8f0622a159125051` |
-| orchestrator-0.2.0.tgz | `854aced9968728798a3f70f3ba27a9a75efcc2ed22e674624636c06342c56163` |
+| neb-0.2.0.tgz | `1c1e20ba428c6f96202a5afc76994b40b3d7e3bd215c3123ac476a9082679192` |
+| orchestrator-0.2.0.tgz | `45b7307442856699dc362e127ac96379e6b01044cd3f5911d34fb7afeab3ecfb` |
 
 To reproduce from that source commit, run the following in the ozwell checkout on Node 26. The Neb pack step embeds its dependency notices.
 
