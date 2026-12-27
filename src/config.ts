@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { parsePairingLink, readPairingLinkFile, type PairingLink } from './neb/pairing.js';
 import { isGitUpdateUrl } from './update.js';
 
 export function inContainer(): boolean {
@@ -169,6 +170,7 @@ const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-o
 
 export interface ParsedArgs {
   overrides: Partial<Record<keyof Config, unknown>>;
+  pairing?: PairingLink;
   printMcpTools: boolean;
   help: boolean;
   version: boolean;
@@ -176,7 +178,8 @@ export interface ParsedArgs {
   rearm: boolean;
 }
 
-export function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[], service: 'computer' | 'neb' = 'computer'): ParsedArgs {
+  let pairing: PairingLink | undefined;
   const overrides: Partial<Record<keyof Config, unknown>> = {};
   let printMcpTools = false;
   let help = false;
@@ -190,6 +193,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
     if (a === '--print-mcp-tools') { printMcpTools = true; continue; }
     if (a === '-h' || a === '--help') { help = true; continue; }
     if (a === '-v' || a === '--version') { version = true; continue; }
+    if (service === 'neb' && (!a.startsWith('-') || a === '--pairing-link-file' || a.startsWith('--pairing-link-file='))) {
+      if (pairing) throw new Error('Supply exactly one pairing link.');
+      if (a.startsWith('--')) {
+        const path = a === '--pairing-link-file' ? argv[++i] : a.slice('--pairing-link-file='.length);
+        if (!path || path.startsWith('--')) throw new Error('--pairing-link-file requires a file path.');
+        pairing = readPairingLinkFile(path);
+      } else pairing = parsePairingLink(a);
+      continue;
+    }
     if (!a.startsWith('--')) throw new Error(`unexpected argument: ${a}`);
     let [name, value] = a.slice(2).split(/=(.*)/s, 2) as [string, string | undefined];
     const key = FLAG_MAP[name];
@@ -207,11 +219,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
   }
   if (emp && rearm) throw new Error('Choose either --emp or --rearm');
   if ((emp || rearm) && printMcpTools) throw new Error('Emergency control cannot print the MCP catalog');
-  return { overrides, printMcpTools, help, version, emp, rearm };
+  return { overrides, pairing, printMcpTools, help, version, emp, rearm };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] = [], service: 'computer' | 'neb' = 'computer'): { config: Config; args: ParsedArgs } {
-  const args = parseArgs(argv);
+  const args = parseArgs(argv, service);
   const merged: Record<string, unknown> = { ...defaults(service) };
   const envMap = service === 'neb' ? { ...Object.fromEntries(Object.entries(ENV_MAP).filter(([key]) => key.startsWith('OZWELL_COMPUTER_')).map(([key, value]) => [key.replace('OZWELL_COMPUTER_', 'NEB_'), value])), DISPLAY: 'display', NEB_DISPLAY: 'display', NEB_EMP_FILE: 'empFile', NEB_SHARING_FILE: 'sharingFile' } : ENV_MAP;
   for (const [envName, key] of Object.entries(envMap)) {
@@ -219,6 +231,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, argv: string[] 
     if (v !== undefined && v !== '') merged[key] = v;
   }
   Object.assign(merged, args.overrides);
+  if (args.pairing) {
+    if (merged.orchestratorUrl && URL.parse(String(merged.orchestratorUrl))?.href !== args.pairing.origin + '/')
+      throw new Error('The pairing link and configured Orchestrator refer to different servers.');
+    if (merged.enrollmentTokenFile) throw new Error('Choose either a pairing link or an enrollment token file.');
+    merged.orchestratorUrl = args.pairing.origin;
+  }
   if (service === 'computer' && merged.backend !== 'x11') {
     // Native mode controls the daemon user's host. Shell/files are a separate opt-in.
     if (!env.OZWELL_COMPUTER_EXEC && args.overrides.exec === undefined) merged.exec = false;
@@ -278,6 +296,7 @@ export const NEB_HELP = `Nebuchadnezzar (neb) — actual-device remote access ag
 Usage: neb configure [--sharing-file path] [--fs-root path]
        neb configure --share desktop,shell,files|none [--sharing-file path] [--fs-root path]
        neb [flags]
+       npx ozwell neb <pairing-url>
        npx ozwell neb --orchestrator <url>
 Full command: nebuchadnezzar. ozwell-computer is the separate X11 virtual desktop service.
 
@@ -295,6 +314,7 @@ asset selection controls tool exposure, not an operating-system sandbox.
   --display <:n>          NEB_DISPLAY or DISPLAY (existing Linux desktop)
   --a11y <auto|on|off>     NEB_A11Y (auto, only for a shared desktop)
   --orchestrator <url>    NEB_ORCHESTRATOR_URL (first pairing prompts for a one-time key)
+  --pairing-link-file <file>  Read the complete Add device URL from a local file
   --enrollment-token-file <file>  NEB_ENROLLMENT_TOKEN_FILE (unattended pairing)
   --connector-state-file <file>  NEB_CONNECTOR_STATE_FILE
   --device-name <name>    NEB_DEVICE_NAME

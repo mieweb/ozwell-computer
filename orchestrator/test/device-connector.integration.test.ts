@@ -17,7 +17,7 @@ import type { Asset } from '../../src/neb/assets.ts';
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(assets: Asset[] = ['desktop', 'shell', 'files'], pairing: 'file' | 'terminal' = 'file') {
+async function fixture(assets: Asset[] = ['desktop', 'shell', 'files'], pairing: 'file' | 'terminal' | 'link' = 'file') {
   const dir = await mkdtemp(join(tmpdir(), 'ozwell-device-loop-'));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const server = await buildDeviceServer({ token: 'pilot-secret', databasePath: join(dir, 'registry.sqlite'), version: 'test' });
@@ -49,7 +49,7 @@ async function fixture(assets: Asset[] = ['desktop', 'shell', 'files'], pairing:
   const options = { url: origin, stateFile: join(dir, 'identity.json'), enrollmentTokenFile,
     promptEnrollmentKey: pairing === 'terminal' ? promptEnrollmentKey : undefined, name: 'loopback-computer', app: computer, ctx };
   const connector = new DeviceConnector(options);
-  await connector.start(); cleanups.push(() => connector.stop());
+  await connector.start(pairing === 'link' ? key : undefined); cleanups.push(() => connector.stop());
   let id = '';
   await vi.waitFor(() => {
     const devices = server.hub.list('owner');
@@ -73,6 +73,21 @@ describe('real connector to orchestrator to computer MCP', () => {
     cleanups.push(() => restarted.stop());
     await vi.waitFor(() => expect(f.server.hub.list('owner')).toMatchObject([{ device_id: f.id, online: true }]));
     expect(f.promptEnrollmentKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('reopens the same launcher with a spent key and rejects a different pairing without changing the identity', async () => {
+    const f = await fixture([], 'link');
+    const saved = await readFile(f.options.stateFile, 'utf8');
+    expect(saved).not.toContain(f.key);
+    await f.connector.stop();
+    const newLink = f.server.store.issueEnrollment('another-owner');
+    await expect(new DeviceConnector(f.options).start(newLink.token)).rejects.toThrow('already paired');
+    await expect(new DeviceConnector({ ...f.options, url: 'https://different.example' }).start(f.key)).rejects.toThrow('different orchestrator');
+    expect(await readFile(f.options.stateFile, 'utf8')).toBe(saved);
+    expect(f.server.hub.list('another-owner')).toHaveLength(0);
+    const restarted = new DeviceConnector(f.options);
+    await restarted.start(f.key); cleanups.push(() => restarted.stop());
+    await vi.waitFor(() => expect(f.server.hub.list('owner')).toMatchObject([{ device_id: f.id, online: true }]));
   });
 
   it('uses the enrolled key, enforces caller leases locally and preserves computer results', async () => {

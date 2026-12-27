@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, hash, sign } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { unlinkSync } from 'node:fs';
@@ -15,7 +15,7 @@ import { daemonUser, DESKTOP_TOOLS, FILE_TOOLS, requireDesktop, sessionInfo, SHE
 import { allowsTool, hasAsset } from '../neb/assets.js';
 import { DEVICE_PROTOCOL, HEARTBEAT_MS, MAX_FRAME_BYTES, deviceHelloPayload, type ComputerDeviceStatus, type OrchestratorFrame } from './protocol.js';
 
-interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string }
+interface Identity { origin: string; private_key: string; public_key: string; device_id?: string; connect_url?: string; pairing_key_digest?: string }
 interface Options {
   url: string;
   stateFile: string;
@@ -50,7 +50,7 @@ export class DeviceConnector {
     );
   }
 
-  async start() {
+  async start(pairingKey?: string) {
     const base = new URL(this.options.url);
     if (base.username || base.password || base.search || base.hash || base.pathname !== '/') throw new Error('Orchestrator URL must be an origin without credentials, path or query');
     if (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))
@@ -78,10 +78,13 @@ export class DeviceConnector {
       const privateKey = createPrivateKey(this.identity.private_key);
       if (privateKey.asymmetricKeyType !== 'ed25519' || createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString() !== this.identity.public_key)
         throw new Error('Connector identity has an invalid or mismatched Ed25519 key');
+      const linkDigest = pairingKey && hash('sha256', pairingKey);
+      if (this.identity.device_id && linkDigest && this.identity.pairing_key_digest !== linkDigest)
+        throw new Error(`This Neb identity is already paired. Reconnect with npx ozwell neb --orchestrator ${base.origin} or choose a separate --connector-state-file for another identity.`);
       if (!this.identity.device_id) {
-        const token = this.options.enrollmentTokenFile
+        const token = pairingKey ?? (this.options.enrollmentTokenFile
           ? (await readFile(this.options.enrollmentTokenFile, 'utf8')).trim()
-          : await this.options.promptEnrollmentKey?.(base.origin);
+          : await this.options.promptEnrollmentKey?.(base.origin));
         if (!token) throw new Error('First connection requires a one-time key. Supply a non-empty --enrollment-token-file for unattended pairing.');
         const response = await fetch(new URL('/device/v1/enroll', base), {
           method: 'POST', headers: { 'content-type': 'application/json' },
@@ -95,7 +98,10 @@ export class DeviceConnector {
         const channel = new URL(enrollment.connect_url, base);
         if (!['ws:', 'wss:'].includes(channel.protocol) || channel.host !== base.host || (base.protocol === 'https:' && channel.protocol !== 'wss:') || channel.username || channel.password)
           throw new Error('Enrollment returned an untrusted connector endpoint');
-        Object.assign(this.identity, enrollment); await this.save();
+        this.identity.device_id = enrollment.device_id;
+        this.identity.connect_url = channel.href;
+        this.identity.pairing_key_digest = hash('sha256', token);
+        await this.save();
       }
       await this.broker.start();
       this.brokerStarted = true;

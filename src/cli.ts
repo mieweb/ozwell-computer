@@ -185,8 +185,10 @@ async function main(service: 'computer' | 'neb') {
   }
   if (service === 'neb') {
     const sharingFile = config.sharingFile ?? defaultSharingFile();
-    if (!args.printMcpTools && process.stdin.isTTY && process.stdout.isTTY && !existsSync(sharingFile))
-      await configureSharing(['--sharing-file', sharingFile]);
+    if (!args.printMcpTools && !existsSync(sharingFile)) {
+      if (process.stdin.isTTY && process.stdout.isTTY) await configureSharing(['--sharing-file', sharingFile]);
+      else if (args.pairing) throw new Error('Open this installer in a terminal to choose what to share, or save your choices with neb configure before pairing.');
+    }
     const policy = await loadSharing(config.sharingFile);
     config.sharedAssets = [...policy.assets];
     config.fsRoot = policy.fs_root ?? config.fsRoot;
@@ -287,7 +289,7 @@ async function main(service: 'computer' | 'neb') {
     stateFile: config.connectorStateFile ?? join(dirname(config.tokenFile), 'device.json'),
     name: config.deviceName, app, ctx: { config, desktop, token, version: VERSION, a11y, ptyAvailable: pty, updater, browser, log, emergency },
   }) : null;
-  if (connector) await connector.start();
+  if (connector) await connector.start(args.pairing?.key);
 
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
