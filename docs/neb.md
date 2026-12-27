@@ -19,11 +19,22 @@ See [macOS](#macos), [Windows](#windows) or [Linux](#linux) for platform setup.
 For remote enrollment, human authentication, agent grants and coordination, use
 the [orchestrator guide](orchestrator.md).
 
-## Run with npx
+## Add a device
 
 1. Sign in to Orchestrator and click **Add device**. This creates a private link that can register one device to your account within three minutes.
-2. On the computer you want to share, download the ZIP for **Windows**, **macOS**, or **Linux**. Extract the ZIP. Open **Connect Neb.cmd** on Windows or **Connect Neb.command** on macOS. On Linux run `sh ./connect-neb.sh` from the extracted folder. Review the desktop, shell, and file choices. The launcher uses Node.js 24+ and npm. You can also copy the dashboard’s curl command on macOS or Linux, or its npx command on any supported platform.
+2. Download the launcher for your computer and run it with Node.js 24+ and npm installed. Choose which desktop, shell, and files to share when Neb opens.
+
+   | Download | How to run it |
+   | --- | --- |
+   | Windows · `ozwell-neb-windows.cmd` | Double-click the downloaded file. |
+   | macOS · `ozwell-neb-macos.dmg` | Open the disk image, open **Connect Neb**, and confirm the Orchestrator address in Terminal. |
+   | Linux · `ozwell-neb-linux.sh` | Open a terminal in the download folder and run `sh ./ozwell-neb-linux.sh`. |
+
+   You can also copy the dashboard’s curl command on macOS or Linux, or its npx command on any supported platform.
+
 3. Keep Neb running and click **OK** in the browser to see the device list. **Online** means the device has connected. If the link expires before you finish, click **Add device** again.
+
+## Run with npx
 
 The npm command takes the entire pairing URL, including its key. A pairing-capable release of `ozwell` accepts this form.
 

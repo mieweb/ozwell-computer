@@ -10,7 +10,7 @@ const options: DeviceServerOptions = {
   publicUrl: 'https://orch.example',
   token: 'test',
   databasePath: ':memory:',
-  version: 'test',
+  version: '0.0.0-dev.pair.g1f0ccfceaef5',
   nebNpmPairingAvailable: true,
 };
 const cookie = '__Host-oauth2_proxy=session-ticket';
@@ -35,7 +35,7 @@ function expectOnboarding(html: string) {
     'docs/orchestrator.md#discover-targets-and-coordinate-agents',
     'docs/orchestrator.md#use-mcp-device-and-virtual-computer-catalogs',
   ];
-  for (const guide of guides) expect(links.some(url => url.endsWith(guide)), guide).toBe(true);
+  for (const guide of guides) expect(links).toContain('https://github.com/mieweb/ozwell-computer/blob/1f0ccfceaef5/' + guide);
 }
 
 describe('Orchestrator browser home', () => {
@@ -175,10 +175,16 @@ describe('Orchestrator browser home', () => {
     const path = /href="(\/pair\/[A-Za-z0-9_-]{43})\/windows"/.exec(page.body)![1];
     const token = path.split('/').pop()!;
     const url = options.publicUrl + path;
-    for (const platform of ['windows', 'macos', 'linux']) {
-      expect(page.body).toContain(`href="${path}/${platform}" download="ozwell-neb-${platform}.zip"`);
-    }
-    expect(page.body.indexOf('>Windows</a>')).toBeLessThan(page.body.indexOf('id="npx-command"'));
+    const downloads = [
+      ['/windows', 'ozwell-neb-windows.cmd', 'application/octet-stream'],
+      ['/macos', 'ozwell-neb-macos.dmg', 'application/x-apple-diskimage'],
+      ['/linux', 'ozwell-neb-linux.sh', 'text/x-shellscript; charset=utf-8'],
+    ] as const;
+    for (const [suffix, filename] of downloads)
+      expect(page.body).toContain(`href="${path}${suffix}" download="${filename}"`);
+    expect(page.body.indexOf('ozwell-neb-windows.cmd')).toBeLessThan(page.body.indexOf('id="npx-command"'));
+    expect(page.body).toContain('sh ./ozwell-neb-linux.sh');
+    expect(page.body).not.toMatch(/\.zip|extract the/i);
     expect(page.body).toContain(`npx ozwell neb &#39;${url}&#39;`);
     expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);
     expect(page.body).toContain('href="/#devices">OK</a>');
@@ -186,12 +192,18 @@ describe('Orchestrator browser home', () => {
     expect(page.headers['content-security-policy']).toContain(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
     expect(page.body).not.toMatch(/private-owner-id|Private Name|<script src=/);
 
-    for (const file of ['', '/windows', '/macos', '/linux', '/neb.tgz']) {
+    const setupFiles = [...downloads,
+      ['', 'connect-neb.sh', 'text/x-shellscript; charset=utf-8'],
+      ['/neb.tgz', 'neb.tgz', 'application/gzip'],
+    ] as const;
+    for (const [file, filename, type] of setupFiles) {
       const response = await app.inject(path + file);
       expect(response.statusCode).toBe(200);
       expect(response.headers['cache-control']).toContain('no-store');
       expect(response.headers['referrer-policy']).toBe('no-referrer');
-      expect(response.headers['content-disposition']).toContain('attachment');
+      expect(response.headers['x-content-type-options']).toBe('nosniff');
+      expect(response.headers['content-type']).toBe(type);
+      expect(response.headers['content-disposition']).toBe(`attachment; filename="${filename}"`);
       if (file === '/neb.tgz') expect(response.rawPayload).toEqual(archive);
       const head = await app.inject({ method: 'HEAD', url: path + file });
       expect(head.statusCode).toBe(200);
@@ -204,7 +216,7 @@ describe('Orchestrator browser home', () => {
     expect((await app.inject('/pair/invalid-key/neb.tgz')).statusCode).toBe(410);
     const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
     store.enroll(token, key, 'My device');
-    for (const file of ['', '/windows', '/neb.tgz']) expect((await app.inject(path + file)).statusCode).toBe(410);
+    for (const [file] of setupFiles) expect((await app.inject(path + file)).statusCode).toBe(410);
     expect(logs.join('')).not.toContain(token);
   });
 

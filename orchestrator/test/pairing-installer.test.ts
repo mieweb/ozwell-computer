@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { strFromU8, unzipSync } from 'fflate';
+import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pairingInstaller } from '../src/pairing-installer.ts';
 
@@ -21,27 +20,40 @@ beforeAll(async () => {
 afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
 
 describe('downloadable Neb setup', () => {
-  it.each([
-    ['windows', 'Connect Neb.cmd'],
-    ['macos', 'Connect Neb.command'],
-    ['linux', 'connect-neb.sh'],
-  ] as const)('ships the correct launcher, bundled CLI and private link for %s', async (platform, launcherName) => {
-    const result = await pairingInstaller(origin, token, platform, archivePath);
-    expect(result.filename).toBe('ozwell-neb-' + platform + '.zip');
-    expect(result.contentType).toBe('application/zip');
-    const files = unzipSync(result.body);
-    const launcher = strFromU8(files['Ozwell Neb/' + launcherName]!);
-    expect(launcher).toContain('--package=./neb.tgz neb --pairing-link-file ./pairing.txt');
-    expect(launcher).toContain('Node.js 24');
-    expect(launcher).not.toContain(token);
-    expect(strFromU8(files['Ozwell Neb/pairing.txt']!)).toBe(link + '\n');
-    expect(Buffer.from(files['Ozwell Neb/neb.tgz']!)).toEqual(archive);
-    expect(strFromU8(files['Ozwell Neb/README.txt']!)).toContain(launcherName);
-    if (platform === 'windows') {
-      expect(launcher).toContain('pushd "%~dp0"');
-      expect(launcher).toContain('\r\n');
-    } else if (process.platform !== 'win32') {
-      execFileSync('sh', ['-n'], { input: launcher });
+  it('ships a Windows batch file that stages the exact CLI and pairs from a private link file', async () => {
+    const { filename, body, contentType } = await pairingInstaller(origin, token, 'windows', archivePath);
+    expect(filename).toBe('ozwell-neb-windows.cmd');
+    expect(contentType).toBe('application/octet-stream');
+    const script = body.toString();
+    expect(script).toMatch(/^@echo off\r\n/);
+    expect(script).toContain('>pairing.txt echo ' + link + '\r\n');
+    expect(script).toContain('call npx.cmd --yes --package=./neb.tgz neb --pairing-link-file ./pairing.txt');
+    expect(script).toContain('setlocal DisableDelayedExpansion');
+    expect(script).toMatch(/exit \/b 1\r\n:NEB_CLI_ARCHIVE\r\n/);
+    const setup = join(dir, 'Windows setup & test.cmd');
+    const work = await mkdtemp(join(dir, 'stage-'));
+    await writeFile(setup, body);
+    const unpack = /^node -e "(.+)" \|\| goto cleanup\r?$/m.exec(script)![1]!;
+    execFileSync(process.execPath, ['-e', unpack], { cwd: work, env: { ...process.env, NEB_SETUP_SOURCE: setup } });
+    expect(await readFile(join(work, 'neb.tgz'))).toEqual(archive);
+  });
+
+  it('ships a standalone Linux sh script containing the pairing data and exact CLI', async () => {
+    const { filename, contentType, body } = await pairingInstaller(origin, token, 'linux', archivePath);
+    expect(filename).toBe('ozwell-neb-linux.sh');
+    expect(contentType).toContain('shellscript');
+    const script = body.toString();
+    expect(script).toMatch(/^#!\/bin\/sh\n/);
+    expect(script).toContain(link + '\nOZWELL_PAIRING');
+    expect(script).toContain('umask 077');
+    expect(script).toContain('npx --yes --package=./neb.tgz neb --pairing-link-file ./pairing.txt');
+    expect(script).not.toContain(link + '/neb.tgz');
+    if (process.platform !== 'win32') {
+      execFileSync('sh', ['-n'], { input: script });
+      const unpack = /(node -e "[^\n]+" <<'OZWELL_ARCHIVE'\n[^]*?\nOZWELL_ARCHIVE)\n/.exec(script)![1]!;
+      const work = await mkdtemp(join(dir, 'stage-'));
+      execFileSync('sh', [], { input: unpack + '\n', cwd: work, env: { ...process.env, PATH: dirname(process.execPath) + ':' + process.env.PATH } });
+      expect(await readFile(join(work, 'neb.tgz'))).toEqual(archive);
     }
   });
 

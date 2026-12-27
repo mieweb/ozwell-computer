@@ -11,7 +11,7 @@ import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { requesterOf, tokenOk } from './server.ts';
 import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
-import { browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
+import { browserGuides, browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
 import { pairingInstaller, pairingPlatforms } from './pairing-installer.ts';
@@ -117,6 +117,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   }
   const loginPath = oidc ? oidc.loginPath('/') : browserCookie ? '/oauth2/start?rd=%2F' : null;
   const canAddDevice = Boolean(nebPackagePath || opts.nebNpmPairingAvailable);
+  const guides = browserGuides(opts.version);
   app.get('/', async (req, reply) => {
     browserHeaders(reply);
     // Browser forms use this policy to compute their Origin. The Add device and
@@ -124,8 +125,8 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     reply.header('referrer-policy', 'same-origin');
     const session = await browserSession(req);
     return reply.type('text/html; charset=utf-8').send(session
-      ? browserHome(session, hub.list(session.user), Boolean(oidc), canAddDevice)
-      : browserLanding(loginPath));
+      ? browserHome(session, hub.list(session.user), Boolean(oidc), canAddDevice, guides)
+      : browserLanding(loginPath, guides));
   });
   if ((oidc || browserCookie) && publicUrl) {
     app.post(pairingRoute, { bodyLimit: 1024 }, async (req, reply) => {

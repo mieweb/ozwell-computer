@@ -10,7 +10,8 @@
   "files": [
     "bin/ozwell-orchestrator",
     "dist",
-    "downloads/neb.tgz"
+    "downloads/neb.tgz",
+    "installers/macos/connect-neb.dmg.gz"
   ],
   "repository": {
     "type": "git",
@@ -47,7 +48,6 @@
     "@opentelemetry/sdk-node": "^0.301.1",
     "@opentelemetry/sdk-trace": "^3.1.1",
     "fastify": "^5.12.7",
-    "fflate": "^0.8.4",
     "import-in-the-middle": "^3.6.0",
     "openid-client": "^6.9.1",
     "pino": "^10.4.0",

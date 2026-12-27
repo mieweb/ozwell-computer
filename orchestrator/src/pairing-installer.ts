@@ -1,10 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { strToU8, zipSync } from 'fflate';
+import { createHash } from 'node:crypto';
 
 export const pairingPlatforms = ['windows', 'macos', 'linux'] as const;
 type Platform = typeof pairingPlatforms[number];
 
-const launcherNames = { windows: 'Connect Neb.cmd', macos: 'Connect Neb.command', linux: 'connect-neb.sh' };
 const nodeHelp = 'Install Node.js 24 or newer with npm from https://nodejs.org/, then run setup again from a terminal.';
 const interactiveHelp = 'Open a terminal on the device you want to share and run setup there.';
 const npxArgs = '--yes --package=./neb.tgz neb --pairing-link-file ./pairing.txt';
@@ -17,70 +16,80 @@ const posixPrerequisites = `if ! command -v npx >/dev/null || ! node -e 'process
     exit 1
   fi`;
 
-function posixLauncher(origin: string): string {
-  return `#!/bin/sh
-set -eu
-cd -P -- "$(dirname -- "$0")"
-${posixPrerequisites}
-if ! [ -f pairing.txt ] || ! [ -f neb.tgz ]; then
-  echo 'Extract the entire Ozwell Neb ZIP before opening this launcher.' >&2
-  exit 1
-fi
-echo 'Connecting Neb to ${origin}'
-exec npx ${npxArgs}
-`;
+// Both direct launchers include the CLI as data, so the same file also works
+// with a saved identity after the short-lived enrollment link has been used.
+function saveArchive(digest: string): string {
+  return `if (require('node:crypto').createHash('sha256').update(archive).digest('hex') !== '${digest}') throw new Error('Incomplete Neb download. Download it again.'); fs.writeFileSync('neb.tgz', archive, { flag: 'wx', mode: 0o600 });`;
 }
 
-function windowsLauncher(origin: string): string {
+function windowsDownload(link: string, digest: string, payload: string): string {
+  // Keep the base64 after EXIT, outside cmd.exe's command/line-length limits.
+  // Node writes it as a file. npm runs the same CLI as the other entry points.
+  const unpack = "const fs=require('node:fs'); const data=fs.readFileSync(process.env.NEB_SETUP_SOURCE,'ascii').split(/\\r?\\n:NEB_CLI_ARCHIVE\\r?\\n/)[1]; " +
+    "const archive=Buffer.from(data || '', 'base64'); " + saveArchive(digest);
   return `@echo off
 setlocal DisableDelayedExpansion
-pushd "%~dp0" || exit /b 1
-if not exist pairing.txt goto unpack
-if not exist neb.tgz goto unpack
+set "NEB_SETUP_SOURCE=%~f0"
 where.exe npx.cmd >nul 2>nul || goto nodehelp
 node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)" 2>nul || goto nodehelp
 node -e "process.exit(process.stdin.isTTY && process.stdout.isTTY ? 0 : 1)" || goto terminal
-echo Connecting Neb to ${origin}
+if not defined TEMP goto failed
+set "nebwork="
+for /f "delims=" %%D in ('node -p "const path=require('node:path'); path.basename(require('node:fs').mkdtempSync(path.join(process.env.TEMP,'ozwell-neb-')))"') do set "nebwork=%TEMP%\\%%D"
+if not defined nebwork goto failed
+pushd "%nebwork%" || goto failed
+set "status=1"
+node -e "${unpack}" || goto cleanup
+>pairing.txt echo ${link}
+if errorlevel 1 goto cleanup
+echo Connecting Neb to ${new URL(link).origin}
 call npx.cmd ${npxArgs}
-if errorlevel 1 goto failed
+set "status=%errorlevel%"
+:cleanup
+del /q pairing.txt neb.tgz 2>nul
 popd
+rmdir "%nebwork%" 2>nul
+if not "%status%"=="0" goto failed
 exit /b 0
-:unpack
-echo Extract the entire Ozwell Neb ZIP before opening this launcher.
-goto failed
 :nodehelp
 echo ${nodeHelp}
 goto failed
 :terminal
 echo ${interactiveHelp}
 :failed
+echo Setup could not finish. If this pairing link expired, choose Add device again.
 pause
-popd
 exit /b 1
+:NEB_CLI_ARCHIVE
+${payload}
 `.replaceAll('\n', '\r\n');
 }
 
-function curlLauncher(link: string): string {
-  // Parse the entire function before starting setup when streamed into sh. Restore
-  // terminal stdin for the owner's sharing checklist while the script arrives on a pipe.
+function posixLauncher(link: string, bundled?: { digest: string; payload: string }): string {
+  const getArchive = bundled ? `node -e "const fs=require('node:fs'); const archive=Buffer.from(fs.readFileSync(0,'ascii'),'base64'); ${saveArchive(bundled.digest)}" <<'OZWELL_ARCHIVE'
+${bundled.payload}
+OZWELL_ARCHIVE` : `if ! curl --disable --fail --silent --show-error --output neb.tgz --config - <<'OZWELL_DOWNLOAD'
+url = "${link}/neb.tgz"
+OZWELL_DOWNLOAD
+  then
+    echo 'Could not download Neb. If the link expired, choose Add device in Orchestrator to get a fresh link.' >&2
+    exit 1
+  fi`;
+  // Parse the whole function before running a downloaded or piped script. Reopen
+  // the owner's terminal for the sharing checklist even when stdin carried curl.
   return `#!/bin/sh
 set -eu
 setup_neb() {
   ${posixPrerequisites}
   umask 077
   work=$(mktemp -d "\${TMPDIR:-/tmp}/ozwell-neb.XXXXXXXX")
+  work=$(cd "$work" && pwd -P)
   trap 'rm -f "$work/neb.tgz" "$work/pairing.txt"; rmdir "$work"' 0
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
   cd "$work"
-  if ! curl --disable --fail --silent --show-error --output neb.tgz --config - <<'OZWELL_DOWNLOAD'
-url = "${link}/neb.tgz"
-OZWELL_DOWNLOAD
-  then
-    echo 'Could not download Neb. If the link expired, choose Add device in Orchestrator to get a fresh link.' >&2
-    exit 1
-  fi
+  ${getArchive}
   cat >pairing.txt <<'OZWELL_PAIRING'
 ${link}
 OZWELL_PAIRING
@@ -95,12 +104,6 @@ setup_neb </dev/tty
 `;
 }
 
-const start = {
-  windows: 'Extract the whole ZIP, open the Ozwell Neb folder, and double-click Connect Neb.cmd.',
-  macos: 'Extract the whole ZIP, open the Ozwell Neb folder, and double-click Connect Neb.command. You can also run sh "Connect Neb.command" from Terminal in that folder.',
-  linux: 'Extract the whole ZIP. Open a terminal in the Ozwell Neb folder and run sh ./connect-neb.sh.',
-};
-
 export async function pairingInstaller(publicOrigin: string, token: string, platform: Platform | null, nebPackagePath: string) {
   // These values become setup data in shell/cmd artifacts. Use the configured origin
   // and the exact URL-safe alphabet of the 32-byte key issued by DeviceStore.
@@ -109,14 +112,18 @@ export async function pairingInstaller(publicOrigin: string, token: string, plat
       (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) || !/^[A-Za-z0-9_-]{43}$/.test(token))
     throw new Error('Invalid pairing origin or key.');
   const link = `${publicOrigin}/pair/${token}`;
-  if (platform === null) return { body: Buffer.from(curlLauncher(link)), contentType: 'text/x-shellscript; charset=utf-8', filename: 'connect-neb.sh' };
-  const launcher = platform === 'windows' ? windowsLauncher(publicOrigin) : posixLauncher(publicOrigin);
-  const readme = `Ozwell Neb setup for ${publicOrigin}\n\n${start[platform]}\n\nRequires Node.js 24 or newer with npm and internet access for first-time installation. Review your sharing settings in the terminal and keep Neb running while the device is available.\n\nThis download contains your private one-time pairing link. If it expires before setup, choose Add device in Orchestrator and download a new copy.\n`;
-  const zip = zipSync({
-    ['Ozwell Neb/' + launcherNames[platform]]: [strToU8(launcher), { attrs: 0o100700 * 65536 }],
-    'Ozwell Neb/pairing.txt': strToU8(link + '\n'),
-    'Ozwell Neb/neb.tgz': await readFile(nebPackagePath),
-    'Ozwell Neb/README.txt': strToU8(readme),
-  }, { level: 0, os: 3, attrs: 0o100600 * 65536 });
-  return { body: Buffer.from(zip.buffer, zip.byteOffset, zip.byteLength), contentType: 'application/zip', filename: `ozwell-neb-${platform}.zip` };
+  if (platform === null) return { body: Buffer.from(posixLauncher(link)), contentType: 'text/x-shellscript; charset=utf-8', filename: 'connect-neb.sh' };
+  if (platform === 'macos') {
+    const { macPairingImage } = await import('./mac-pairing-image.ts');
+    return { body: await macPairingImage(link), contentType: 'application/x-apple-diskimage', filename: 'ozwell-neb-macos.dmg' };
+  }
+  const archive = await readFile(nebPackagePath);
+  const digest = createHash('sha256').update(archive).digest('hex');
+  const payload = archive.toString('base64').replace(/.{76}/g, '$&\n').trimEnd();
+  if (platform === 'windows') return {
+    body: Buffer.from(windowsDownload(link, digest, payload)), contentType: 'application/octet-stream', filename: 'ozwell-neb-windows.cmd',
+  };
+  return {
+    body: Buffer.from(posixLauncher(link, { digest, payload })), contentType: 'text/x-shellscript; charset=utf-8', filename: 'ozwell-neb-linux.sh',
+  };
 }

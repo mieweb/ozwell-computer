@@ -369,10 +369,11 @@ Its separate commands are `neb` / `nebuchadnezzar` (`node dist/neb/cli.js` from 
 checkout), with port 2069 and `NEB_*` settings. First setup offers desktop, shells
 and files as checked options; saved selections are preserved across restarts.
 
-Sign in to your Orchestrator and click **Add device**. Download the setup ZIP
-for your operating system, extract it, and run its launcher with Node.js 24+ and npm.
-The dashboard also offers curl and npx commands. Choose what to share on the
-device, then click **OK** to return to your device list. Run `npx ozwell neb configure` to review sharing.
+Sign in to Orchestrator and click **Add device**. On Windows, open the downloaded
+`.cmd`. On macOS, open the `.dmg`, then **Connect Neb**. On Linux, run the downloaded
+`.sh` with `sh`. Each launcher uses Node.js 24+ and npm. The dashboard also offers
+curl and npx commands. Choose what to share, then click **OK** to return to
+your device list. Run `npx ozwell neb configure` to review sharing.
 
 The [Neb guide](docs/neb.md) covers the sharing checklist, installation on each
 platform, OS permissions, per-user sessions, configuration, EMP and verification.

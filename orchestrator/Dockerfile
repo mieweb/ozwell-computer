@@ -1,12 +1,26 @@
 # ozwell-computer orchestrator. Build from the repo root (it needs docs/mcp-tools.json):
 #   docker build -f orchestrator/Dockerfile -t ozwell-computer-orchestrator .
 # Usually run through orchestrator/compose.yml.
+# Build the portable CLI for the per-device downloads on clean source checkouts.
+FROM node:26-trixie-slim AS neb-package
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY tsconfig.json ./
+COPY src ./src
+COPY web ./web
+COPY scripts/package-neb.mjs scripts/neb-notices.mjs ./scripts/
+COPY docs/neb.md docs/orchestrator.md ./docs/
+RUN npm run pack:neb
+
 FROM node:26-trixie-slim
 ENV NODE_ENV=production
 WORKDIR /app/orchestrator
 COPY orchestrator/package.json orchestrator/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY --from=neb-package /build/orchestrator/downloads/neb.tgz ./downloads/neb.tgz
 COPY orchestrator/src ./src
+COPY orchestrator/installers/macos/connect-neb.dmg.gz ./installers/macos/connect-neb.dmg.gz
 COPY orchestrator/bin ./bin
 # The default TOOL_CATALOG: ../../docs/mcp-tools.json relative to src/.
 COPY docs/mcp-tools.json /app/docs/mcp-tools.json

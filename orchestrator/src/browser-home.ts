@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 
-// Keep links to published guides for the connector supported by this pilot.
-const guides = 'https://github.com/mieweb/ozwell-computer/blob/08a36edd5d0ea403ed18bd09bf3ea18ac694e7bb/docs';
+export function browserGuides(version: string): string {
+  const commit = /\.g([a-f0-9]{7,40})$/.exec(version)?.[1];
+  const releaseTag = version !== '0.0.0' && /^\d+\.\d+\.\d+$/.test(version) ? 'v' + version : undefined;
+  // Untagged local builds use the published device pilot guides.
+  const revision = commit ?? releaseTag ?? '1f0ccfceaef52126d63f81b19ae34cd034a36841';
+  return `https://github.com/mieweb/ozwell-computer/blob/${revision}/docs`;
+}
 
 function escapeHtml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -41,7 +46,10 @@ function page(title: string, content: string): string {
     :focus-visible { outline: 3px solid #2b6cba; outline-offset: 3px; }
     pre { margin: .55rem 0; padding: .8rem 1rem; border-radius: .35rem; background: #edf3ef; white-space: pre-wrap; overflow-wrap: anywhere; }
     pre code { user-select: all; }
-    .downloads { display: flex; gap: .5rem; flex-wrap: wrap; margin: .8rem 0; }
+    .downloads { list-style: none; padding: 0; margin: 1rem 0; }
+    .downloads li { display: grid; grid-template-columns: 10.75rem 1fr; align-items: baseline; gap: .25rem 1rem; padding: .6rem 0; }
+    .downloads .button { justify-content: center; white-space: nowrap; }
+    @media (max-width: 32rem) { .downloads li { grid-template-columns: 1fr; justify-items: start; } }
     .command { margin: 1rem 0; }
     .copy { display: none; }
     .can-copy .copy { display: inline; }
@@ -60,7 +68,7 @@ function page(title: string, content: string): string {
 </html>`;
 }
 
-export function browserLanding(loginPath: string | null): string {
+export function browserLanding(loginPath: string | null, guides: string): string {
   return page('Ozwell Orchestrator', `
     <header>
       <h1>Ozwell Orchestrator</h1>
@@ -119,14 +127,18 @@ export function browserPairing(
       <p class="lead">Use one option on the computer you want to share. This private link pairs one device to your account. It expires in three minutes, at <time datetime="${expires}">${expires.slice(11, 19)} UTC</time>.</p>
     </header>
     ${hasBundle ? `<section class="panel"><h2>Download Neb</h2>
-      <div class="downloads"><a class="button" href="${path}/windows" download="ozwell-neb-windows.zip">Windows</a><a class="button" href="${path}/macos" download="ozwell-neb-macos.zip">macOS</a><a class="button" href="${path}/linux" download="ozwell-neb-linux.zip">Linux</a></div>
-      <p>Extract the ZIP. Open <code>Connect Neb.cmd</code> on Windows or <code>Connect Neb.command</code> on macOS. On Linux, run <code>sh ./connect-neb.sh</code> inside the extracted Ozwell Neb folder.</p>
-      <p>You’ll need Node.js 24 or newer with npm. Choose what to share when Neb opens.</p>
+      <p>On a device with Node.js 24 or newer and npm, download the launcher for your operating system.</p>
+      <ul class="downloads">
+        <li><a class="button" href="${path}/windows" download="ozwell-neb-windows.cmd">Windows (.cmd)</a><span>Double-click the downloaded file.</span></li>
+        <li><a class="button" href="${path}/macos" download="ozwell-neb-macos.dmg">macOS (.dmg)</a><span>Open the disk image, then open <strong>Connect Neb</strong>.</span></li>
+        <li><a class="button" href="${path}/linux" download="ozwell-neb-linux.sh">Linux (.sh)</a><span>In the download folder, run <code>sh ./ozwell-neb-linux.sh</code>.</span></li>
+      </ul>
+      <p>Choose what to share when Neb opens. Keep it running while you want the device online.</p>
     </section>` : ''}
     <section class="panel"><h2>${hasBundle ? 'Or use a terminal' : 'Use a terminal'}</h2>
       ${hasBundle ? command('curl-command', 'curl (macOS and Linux)', `curl -fsS '${url}' | sh`) : ''}
       ${command('npx-command', 'npx', `${npx} '${url}'`)}
-      <p>Run the command with Node.js 24 or newer installed. Keep Neb running to stay online.</p>
+      ${hasBundle ? '' : '<p>Run the command with Node.js 24 or newer and npm installed. Keep Neb running to stay online.</p>'}
       <p id="copy-status" role="status"></p>
     </section>
     <p class="virtual"><a class="button" href="/#devices">OK</a></p>
@@ -139,6 +151,7 @@ export function browserHome(
   devices: ReadonlyArray<{ name: string; online: boolean; revoked: boolean }>,
   showSignOut: boolean,
   canAddDevice: boolean,
+  guides: string,
 ): string {
   const deviceRows = devices.map(device => {
     const status = device.revoked ? 'Revoked' : device.online ? 'Online' : 'Offline';

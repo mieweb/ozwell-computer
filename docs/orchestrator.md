@@ -340,10 +340,10 @@ to forward traffic while Orchestrator authenticates each protected route.
 ### Enroll and connect a device
 
 1. Sign in and click **Add device**. The dashboard creates a single-use link for your account, valid for three minutes.
-2. On the target device, download and extract the Windows, macOS, or Linux ZIP and run its launcher. The ZIP contains the pairing link and the matching Neb CLI. You can also copy the curl command (macOS or Linux) or the npx command from the same page. Each path requires Node.js 24+ and npm. Review the local sharing choices and keep Neb running.
+2. Download the launcher on the target device. On Windows, double-click the `.cmd`. On macOS, open the `.dmg`, then open **Connect Neb**. On Linux, run `sh ./ozwell-neb-linux.sh` in the download folder. Each launcher uses Node.js 24+ and npm. Choose what to share and keep Neb running. The same page also offers copyable curl and npx commands.
 3. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
 
-The setup links and downloads are private until the key expires or is redeemed. Anyone with an unused link can enroll one device to its owner. Fetching the script or ZIP does not redeem it. Neb redeems the key when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.
+Treat the setup link and its downloads as private. Anyone with an unused link can enroll one device to its owner. The link stays valid when you download a launcher. Neb redeems it when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.
 
 By default, the dashboard uses the CLI bundled with this Orchestrator for its npx command. If your npm registry serves an `ozwell` release with positional pairing links, set `ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE=true` to show `npx ozwell neb '<pairing-url>'`.
 
