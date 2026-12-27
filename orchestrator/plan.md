@@ -21,7 +21,9 @@ Windows computer daemons. Wave two adds OIDC-backed MCP authorization for genera
 harnesses, with compatibility testing for VS Code, Codex and Claude Cowork.
 The device-mode browser dashboard already supports sign-in through an OIDC
 provider. It uses a local session for the dashboard and the bundled Neb
-download. MCP and management routes still use the operator credential.
+download. **Add device** offers per-platform ZIPs and curl or npx commands
+using a three-minute owner-scoped link. The device shows online after it
+registers and connects. MCP and management routes still use the operator credential.
 
 The runtimes are separate products in the same npm package. **ozwell-computer**
 is the virtual Linux/X11 desktop service: `ozwell-computer`, `dist/cli.js`,

@@ -97,6 +97,7 @@ const legacy = provider ? { provider, catalog, client: new InstanceClient(), ver
 const app = deviceMode
   ? (await buildDeviceServer({ token: psk!, databasePath: deviceDatabasePath(env), version, publicUrl: env.ORCHESTRATOR_PUBLIC_URL,
       browserOidc, browserSessionCookie: env.ORCHESTRATOR_BROWSER_SESSION_COOKIE,
+      nebNpmPairingAvailable: env.ORCHESTRATOR_NEB_NPM_PAIRING_AVAILABLE === 'true',
       nebPackagePath: statSync(bundledNeb, { throwIfNoEntry: false })?.isFile() ? bundledNeb : undefined, logger, legacy })).app
   : await buildServer({ ...legacy!, psk: psk as string | null });
 app.log.info({ provider: provider?.scheme ?? 'disabled', deviceMode, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');

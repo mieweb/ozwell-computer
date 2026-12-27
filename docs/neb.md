@@ -21,18 +21,17 @@ the [orchestrator guide](orchestrator.md).
 
 ## Run with npx
 
-Open your Orchestrator in a browser, log in and choose **Generate one-time key**.
-On the device you want to share, run the command shown on the dashboard. It uses
-your Orchestrator's URL and requires Node.js 24 or newer.
+1. Sign in to Orchestrator and click **Add device**. This creates a private link that can register one device to your account within three minutes.
+2. On the computer you want to share, download the ZIP for **Windows**, **macOS**, or **Linux**. Extract the ZIP. Open **Connect Neb.cmd** on Windows or **Connect Neb.command** on macOS. On Linux run `sh ./connect-neb.sh` from the extracted folder. Review the desktop, shell, and file choices. The launcher uses Node.js 24+ and npm. You can also copy the dashboard’s curl command on macOS or Linux, or its npx command on any supported platform.
+3. Keep Neb running and click **OK** in the browser to see the device list. **Online** means the device has connected. If the link expires before you finish, click **Add device** again.
+
+The npm command takes the entire pairing URL, including its key. A pairing-capable release of `ozwell` accepts this form.
 
 ```sh
-npx ozwell neb --orchestrator 'https://orchestrator.example.com'
+npx ozwell neb 'https://orchestrator.example.com/pair/<one-time-key>'
 ```
 
-Review the sharing checklist and paste the key at the hidden terminal prompt.
-The key expires in five minutes and registers one device under the signed-in
-account. Keep Neb running and refresh the dashboard to see the device online.
-On subsequent starts, run the same command. Neb uses its saved device identity.
+On subsequent starts, run `npx ozwell neb --orchestrator 'https://orchestrator.example.com'` with a compatible CLI. Neb reconnects using the identity saved for your OS user.
 
 For local use, run `npx ozwell neb`. To change the saved sharing selection,
 run `npx ozwell neb configure`. These commands also work in PowerShell.

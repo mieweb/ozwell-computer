@@ -17,13 +17,11 @@ Orchestrator handles the login behind your HTTPS reverse proxy. The guide covers
 client settings, session lifetime and how to keep existing device ownership
 when moving from oauth2-proxy. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
-On the device, run the command shown on the dashboard and paste the key at the
-hidden prompt. Neb pairs with the signed-in account and uses its saved identity
-on subsequent runs. [Neb quickstart](../docs/neb.md#run-with-npx)
-
-```sh
-npx ozwell neb --orchestrator 'https://orchestrator.example.com'
-```
+Click **Add device** to generate a three-minute pairing link. On the computer
+you want to share, download and extract the package for Windows, macOS, or Linux
+and run its launcher. The dashboard also offers copyable curl and npx commands.
+Choose what to share, keep Neb running, and click **OK** to see your device.
+[Neb quickstart](../docs/neb.md#run-with-npx)
 
 Once the package is published to npm, use your public hostname in this command.
 
