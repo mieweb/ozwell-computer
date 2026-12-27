@@ -171,6 +171,7 @@ describe('Orchestrator browser home', () => {
     const { app, store } = await server({ nebPackagePath, logger: { stream: { write(line: string) { logs.push(line); } } } });
     fetchSession.mockImplementation(async () => Response.json({ user: 'private-owner-id', preferredUsername: 'Private Name' }));
     const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    expect(page.headers['referrer-policy']).toBe('no-referrer');
     const path = /href="(\/pair\/[A-Za-z0-9_-]{43})\/windows"/.exec(page.body)![1];
     const token = path.split('/').pop()!;
     const url = options.publicUrl + path;

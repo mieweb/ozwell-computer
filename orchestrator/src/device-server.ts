@@ -119,6 +119,9 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   const canAddDevice = Boolean(nebPackagePath || opts.nebNpmPairingAvailable);
   app.get('/', async (req, reply) => {
     browserHeaders(reply);
+    // Browser forms use this policy to compute their Origin. The Add device and
+    // sign-out actions both verify the exact same origin before accepting a POST.
+    reply.header('referrer-policy', 'same-origin');
     const session = await browserSession(req);
     return reply.type('text/html; charset=utf-8').send(session
       ? browserHome(session, hub.list(session.user), Boolean(oidc), canAddDevice)
