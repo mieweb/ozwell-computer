@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Keep links to published guides for the connector supported by this pilot.
 const guides = 'https://github.com/mieweb/ozwell-computer/blob/08a36edd5d0ea403ed18bd09bf3ea18ac694e7bb/docs';
 
@@ -37,9 +39,12 @@ function page(title: string, content: string): string {
     .button:hover { background: #064a39; }
     .link-button { padding: 0; border: 0; background: none; text-decoration: underline; }
     :focus-visible { outline: 3px solid #2b6cba; outline-offset: 3px; }
-    pre, #pairing-key { margin: .55rem 0; padding: .8rem 1rem; border-radius: .35rem; background: #edf3ef; white-space: pre-wrap; overflow-wrap: anywhere; }
-    #pairing-key { display: block; border-left: .25rem solid #147052; }
-    pre code, #pairing-key { user-select: all; }
+    pre { margin: .55rem 0; padding: .8rem 1rem; border-radius: .35rem; background: #edf3ef; white-space: pre-wrap; overflow-wrap: anywhere; }
+    pre code { user-select: all; }
+    .downloads { display: flex; gap: .5rem; flex-wrap: wrap; margin: .8rem 0; }
+    .command { margin: 1rem 0; }
+    .copy { display: none; }
+    .can-copy .copy { display: inline; }
     code, bdi { overflow-wrap: anywhere; }
     .status { flex: none; font-size: .9rem; color: #526158; }
     .online { color: #096344; }
@@ -66,8 +71,8 @@ export function browserLanding(loginPath: string | null): string {
     <section class="panel" aria-labelledby="how">
       <h2 id="how">How device access works</h2>
       <ol>
-        <li>Log in to get a one-time key for your account.</li>
-        <li>Run Neb on your Mac, Windows PC, or Linux machine. Enter the key and choose which desktop, shell, or files to share.</li>
+        <li>Log in and choose Add device to create a one-time setup link.</li>
+        <li>Open the installer on your Mac, Windows PC, or Linux machine. Choose which desktop, shell, or files to share.</li>
         <li>When the device is online, agents can reach the resources you shared through Orchestrator.</li>
       </ol>
       <p class="virtual">On installations with a virtual desktop provider, agents can also request a Linux desktop running Ozwell Computer.</p>
@@ -75,27 +80,70 @@ export function browserLanding(loginPath: string | null): string {
     <nav aria-label="Documentation"><a href="${guides}/orchestrator.md">Orchestrator guide</a> · <a href="${guides}/neb.md">Neb setup guide</a></nav>`);
 }
 
+// Hash the static clipboard script so pairing pages can enable it without granting
+// execution to any other inline content. Commands are read from escaped text nodes.
+const copyScript = `if (navigator.clipboard) {
+  document.documentElement.classList.add('can-copy');
+  for (const button of document.querySelectorAll('button[data-copy]')) {
+    button.addEventListener('click', async () => {
+      const command = document.getElementById(button.dataset.copy);
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        document.getElementById('copy-status').textContent = 'Command copied.';
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(command);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.getElementById('copy-status').textContent = 'Command selected. Copy it with your keyboard.';
+      }
+    });
+  }
+}`;
+export const pairingScriptHash = createHash('sha256').update(copyScript).digest('base64');
+
+export function browserPairing(
+  origin: string, pairing: { token: string; expires_at: number }, hasBundle: boolean, registryCli: boolean,
+): string {
+  const path = `/pair/${pairing.token}`;
+  const url = origin.replaceAll("'", '%27') + path;
+  const expires = new Date(pairing.expires_at).toISOString();
+  function command(id: string, label: string, value: string) {
+    return `<div class="command"><strong>${label}</strong><pre><code id="${id}">${escapeHtml(value)}</code></pre>
+      <button type="button" class="link-button copy" data-copy="${id}" aria-label="Copy ${label} command">Copy command</button></div>`;
+  }
+  const npx = registryCli ? "npx ozwell neb" : `npx --package='${url}/neb.tgz' ozwell neb`;
+  return page('Add device · Ozwell Orchestrator', `
+    <header><h1>Add device</h1>
+      <p class="lead">Use one option on the computer you want to share. This private link pairs one device to your account. It expires in three minutes, at <time datetime="${expires}">${expires.slice(11, 19)} UTC</time>.</p>
+    </header>
+    ${hasBundle ? `<section class="panel"><h2>Download Neb</h2>
+      <div class="downloads"><a class="button" href="${path}/windows" download>Windows</a><a class="button" href="${path}/macos" download>macOS</a><a class="button" href="${path}/linux" download>Linux</a></div>
+      <p>Extract the ZIP. Open <code>Connect Neb.cmd</code> on Windows or <code>Connect Neb.command</code> on macOS. On Linux, run <code>sh ./connect-neb.sh</code> inside the extracted Ozwell Neb folder.</p>
+      <p>You’ll need Node.js 24 or newer with npm. Choose what to share when Neb opens.</p>
+    </section>` : ''}
+    <section class="panel"><h2>${hasBundle ? 'Or use a terminal' : 'Use a terminal'}</h2>
+      ${hasBundle ? command('curl-command', 'curl (macOS and Linux)', `curl -fsS '${url}' | sh`) : ''}
+      ${command('npx-command', 'npx', `${npx} '${url}'`)}
+      <p>Run the command with Node.js 24 or newer installed. Keep Neb running to stay online.</p>
+      <p id="copy-status" role="status"></p>
+    </section>
+    <p class="virtual"><a class="button" href="/#devices">OK</a></p>
+    <p>Return to your device list to check its connection.</p>
+    <script>${copyScript}</script>`);
+}
+
 export function browserHome(
   session: { user: string; displayName: string },
   devices: ReadonlyArray<{ name: string; online: boolean; revoked: boolean }>,
-  publicOrigin: string,
   showSignOut: boolean,
-  pairing?: { token: string; expires_at: number },
+  canAddDevice: boolean,
 ): string {
   const deviceRows = devices.map(device => {
     const status = device.revoked ? 'Revoked' : device.online ? 'Online' : 'Offline';
     return `<li><bdi>${escapeHtml(device.name)}</bdi><span class="status ${status.toLowerCase()}">${status}</span></li>`;
   }).join('\n');
-  // The single-quoted argument works in POSIX shells and PowerShell.
-  const command = `npx ozwell neb --orchestrator '${escapeHtml(publicOrigin.replaceAll("'", '%27'))}'`;
-  const expiresAt = pairing && new Date(pairing.expires_at).toISOString();
-  const enrollStep = pairing && expiresAt ? `
-      <strong>Your one-time key</strong>
-      <code id="pairing-key">${escapeHtml(pairing.token)}</code>
-      <p>Paste this key at the Neb prompt. It can register one device to your account and expires at <time datetime="${expiresAt}">${expiresAt.slice(11, 19)} UTC</time>.</p>` :
-    `<strong>Generate a one-time key.</strong>
-      <p>Paste it at the Neb prompt to register the device to your account. The key is valid for five minutes.</p>
-      <form method="post" action="/devices/pair" enctype="text/plain"><button class="button" type="submit">Generate one-time key</button></form>`;
   return page('Your devices · Ozwell Orchestrator', `
     <header>
       <h1>Ozwell Orchestrator</h1>
@@ -104,20 +152,10 @@ export function browserHome(
         ${showSignOut ? '<form method="post" action="/auth/logout" enctype="text/plain"><button class="link-button" type="submit">Sign out</button></form>' : ''}
       </div>
     </header>
-    <section class="panel" aria-labelledby="add-device">
-      <h2 id="add-device">Add a device</h2>
-      <ol>
-        <li><strong>Run Neb on the device you want to add.</strong>
-          <p>In a terminal with Node.js 24 or newer, run</p>
-          <pre><code>${command}</code></pre>
-          <p>Review what you want to share on this computer and follow the prompts.</p></li>
-        <li>${enrollStep}</li>
-        <li><strong>Check your device is online.</strong>
-          <p>Keep Neb running and <a href="/#devices">refresh your device list</a>. On later starts, run the same command to reconnect.</p></li>
-      </ol>
-    </section>
     <section class="panel" aria-labelledby="devices">
       <h2 id="devices">Your devices</h2>
+      ${canAddDevice ? '<form method="post" action="/devices/pair" enctype="text/plain"><button class="button" type="submit">Add device</button></form>' :
+        '<p class="note">Contact your Orchestrator operator to enable device setup.</p>'}
       ${deviceRows ? `<ul class="devices" role="list">${deviceRows}</ul>` : '<p class="note">No devices enrolled yet.</p>'}
       <details><summary>Account details</summary><p>Owner ID <code><bdi>${escapeHtml(session.user)}</bdi></code></p></details>
     </section>

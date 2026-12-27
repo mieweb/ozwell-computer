@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ const options: DeviceServerOptions = {
   token: 'test',
   databasePath: ':memory:',
   version: 'test',
+  nebNpmPairingAvailable: true,
 };
 const cookie = '__Host-oauth2_proxy=session-ticket';
 const fetchSession = vi.fn<typeof fetch>();
@@ -22,11 +23,10 @@ async function server(overrides: Partial<DeviceServerOptions> = {}) {
 }
 
 function expectOnboarding(html: string) {
-  expect(html).toContain("<pre><code>npx ozwell neb --orchestrator 'https://orch.example'</code></pre>");
   expect(html).toMatch(/<form method="post" action="\/devices\/pair"[^>]*>/);
-  expect(html).toContain('Generate one-time key');
+  expect(html).toContain('>Add device</button>');
   expect(html).not.toMatch(/neb\.tgz|--enrollment-token-file/);
-  expect(html).not.toContain('id="pairing-key"');
+  expect(html).not.toContain('id="npx-command"');
   const links = Array.from(html.matchAll(/<a\b[^>]*\bhref="([^"]+)"/g), match => match[1]);
   const guides = [
     'docs/neb.md#macos',
@@ -75,7 +75,7 @@ describe('Orchestrator browser home', () => {
     expect(response.body).not.toContain('session-ticket');
   });
 
-  it('shows npm onboarding and continues serving the existing authenticated package download', async () => {
+  it('shows Add device and continues serving the existing authenticated package download', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'ozwell-neb-download-'));
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
     const nebPackagePath = join(dir, 'neb.tgz');
@@ -145,10 +145,10 @@ describe('Orchestrator browser home', () => {
     expect(pair.headers['content-type']).toContain('text/html');
     expect(pair.headers['cache-control']).toContain('no-store');
     expect(pair.headers['content-security-policy']).toContain("frame-ancestors 'none'");
-    expect(issue).toHaveBeenCalledExactlyOnceWith(owner);
-    const token = /<code id="pairing-key">([A-Za-z0-9_-]+)<\/code>/.exec(pair.body)?.[1];
+    expect(issue).toHaveBeenCalledExactlyOnceWith(owner, 180_000);
+    const token = /\/pair\/([A-Za-z0-9_-]{43})/.exec(pair.body)?.[1];
     expect(token).toBe(issue.mock.results[0].value.token);
-    expect(issue.mock.results[0].value.expires_at).toBeLessThanOrEqual(Date.now() + 300_000);
+    expect(issue.mock.results[0].value.expires_at).toBeLessThanOrEqual(Date.now() + 180_000);
     const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const redeem = () => app.inject({ method: 'POST', url: '/device/v1/enroll', payload: { token, public_key: key, name: 'My laptop' } });
     const redeemed = await redeem();
@@ -159,6 +159,82 @@ describe('Orchestrator browser home', () => {
     expect(dashboard.body).toContain('My laptop');
     expect(dashboard.body).not.toContain(token!);
     expect(issue).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers downloads first, copies the displayed commands, and requires a pending link for every setup file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ozwell-neb-pair-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const nebPackagePath = join(dir, 'neb.tgz');
+    const archive = Buffer.from('test release artifact');
+    await writeFile(nebPackagePath, archive);
+    const logs: string[] = [];
+    const { app, store } = await server({ nebPackagePath, logger: { stream: { write(line: string) { logs.push(line); } } } });
+    fetchSession.mockImplementation(async () => Response.json({ user: 'private-owner-id', preferredUsername: 'Private Name' }));
+    const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    const path = /href="(\/pair\/[A-Za-z0-9_-]{43})\/windows"/.exec(page.body)![1];
+    const token = path.split('/').pop()!;
+    const url = options.publicUrl + path;
+    expect(page.body.indexOf('>Windows</a>')).toBeLessThan(page.body.indexOf('id="npx-command"'));
+    expect(page.body).toContain(`npx ozwell neb &#39;${url}&#39;`);
+    expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);
+    expect(page.body).toContain('href="/#devices">OK</a>');
+    const script = /<script>([\s\S]+?)<\/script>/.exec(page.body)![1];
+    expect(page.headers['content-security-policy']).toContain(`script-src 'sha256-${createHash('sha256').update(script).digest('base64')}'`);
+    expect(page.body).not.toMatch(/private-owner-id|Private Name|<script src=/);
+
+    for (const file of ['', '/windows', '/macos', '/linux', '/neb.tgz']) {
+      const response = await app.inject(path + file);
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toContain('no-store');
+      expect(response.headers['referrer-policy']).toBe('no-referrer');
+      expect(response.headers['content-disposition']).toContain('attachment');
+      if (file === '/neb.tgz') expect(response.rawPayload).toEqual(archive);
+      const head = await app.inject({ method: 'HEAD', url: path + file });
+      expect(head.statusCode).toBe(200);
+      expect(head.body).toBe('');
+      expect(head.headers['content-length']).toBe(response.headers['content-length']);
+    }
+    expect(fetchSession).toHaveBeenCalledTimes(1);
+    expect((await app.inject(path + '/other')).statusCode).toBe(404);
+    expect((await app.inject({ method: 'POST', url: path + '/bad/extra' })).statusCode).toBe(401);
+    expect((await app.inject('/pair/invalid-key/neb.tgz')).statusCode).toBe(410);
+    const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    store.enroll(token, key, 'My device');
+    for (const file of ['', '/windows', '/neb.tgz']) expect((await app.inject(path + file)).statusCode).toBe(410);
+    expect(logs.join('')).not.toContain(token);
+  });
+
+  it('uses the bundled CLI as the npm source when the public registry lacks pairing support', async () => {
+    const { app } = await server({ nebPackagePath: '/test/neb.tgz', nebNpmPairingAvailable: false });
+    fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
+    const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    expect(page.body).toMatch(/npx --package=&#39;https:\/\/orch[.]example\/pair\/[\w-]{43}\/neb[.]tgz&#39; ozwell neb/);
+  });
+
+  it('does not offer an unavailable installer when neither CLI source is configured', async () => {
+    const { app, store } = await server({ nebNpmPairingAvailable: false });
+    const issue = vi.spyOn(store, 'issueEnrollment');
+    fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
+    const home = await app.inject({ url: '/', headers: { cookie } });
+    expect(home.body).toContain('enable device setup');
+    expect(home.body).not.toContain('action="/devices/pair"');
+    const unavailable = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    expect(unavailable.statusCode).toBe(503);
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('expires setup downloads on the same deadline as enrollment', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const { app, store } = await server({ nebPackagePath: '/unused/neb.tgz' });
+      const entry = store.issueEnrollment('owner', 1000);
+      clock.mockReturnValue(entry.expires_at);
+      const url = '/pair/' + entry.token;
+      expect((await app.inject(url)).statusCode).toBe(410);
+      expect((await app.inject(url + '/linux')).statusCode).toBe(410);
+      expect((await app.inject(url + '/neb.tgz')).statusCode).toBe(410);
+    } finally { clock.mockRestore(); }
   });
 
   it('requires a verified browser session, same origin and parameter-free POST to mint a key', async () => {

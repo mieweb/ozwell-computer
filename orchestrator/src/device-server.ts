@@ -11,10 +11,14 @@ import { buildDeviceMcp, executeDeviceTool } from './device-tools.ts';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
 import { requesterOf, tokenOk } from './server.ts';
 import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
-import { browserHome, browserLanding } from './browser-home.ts';
+import { browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
+import { pairingInstaller, pairingPlatforms } from './pairing-installer.ts';
+
 const pairingRoute = '/devices/pair';
+const setupRoute = '/pair/:token';
+const setupFileRoute = '/pair/:token/:file';
 const nebDownloadRoute = '/downloads/neb.tgz';
 
 export interface DeviceServerOptions {
@@ -28,6 +32,8 @@ export interface DeviceServerOptions {
   browserOidc?: BrowserOidcOptions;
   /** The bundled release artifact, when this installation includes it. */
   nebPackagePath?: string;
+  /** The public ozwell npm release supports a positional pairing URL. */
+  nebNpmPairingAvailable?: boolean;
   logger?: boolean | object;
   requestTimeoutMs?: number;
   legacy?: OrchestratorDeps;
@@ -57,6 +63,10 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   const store = new DeviceStore(opts.databasePath);
   const hub = new DeviceHub(store, opts.requestTimeoutMs);
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: MAX_FRAME_BYTES });
+  // A mistyped method or extra path segment can miss the intended route. Silence
+  // these requests before Fastify logs the incoming URL or constructs a 404.
+  app.setChildLoggerFactory((logger, bindings, options, request) => logger.child(bindings,
+    request.url?.startsWith('/pair/') ? { ...options, level: 'silent' } : options));
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof DeviceError) return reply.code(error.statusCode).send({ error: { reason: error.reason, message: error.message } });
     if (error instanceof z.ZodError) return reply.code(400).send({ error: { reason: 'invalid_request', message: error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('; ') } });
@@ -71,6 +81,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     const route = req.routeOptions.url;
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (route === '/' && read) return;
+    if (read && nebPackagePath && (route === setupRoute || route === setupFileRoute)) return;
     if ((oidc || browserCookie) && ((route === pairingRoute && req.method === 'POST') ||
         (nebPackagePath && route === nebDownloadRoute && read))) return;
     if (oidc && ((req.method === 'GET' && (req.routeOptions.url === '/auth/login' || req.routeOptions.url === '/auth/callback')) ||
@@ -89,11 +100,12 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   };
   app.get('/health', async (_req, reply) => reply.code(204).send());
   oidc?.register(app);
-  function browserHeaders(reply: FastifyReply) {
+  function browserHeaders(reply: FastifyReply, copyCommands = false) {
     reply.headers({
       'cache-control': 'private, no-store', vary: 'Cookie', 'x-content-type-options': 'nosniff',
-      'referrer-policy': 'same-origin',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" +
+        (copyCommands ? `; script-src 'sha256-${pairingScriptHash}'` : ''),
     });
   }
   async function browserSession(req: FastifyRequest) {
@@ -104,24 +116,26 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     return browserCookie && publicUrl ? readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie) : null;
   }
   const loginPath = oidc ? oidc.loginPath('/') : browserCookie ? '/oauth2/start?rd=%2F' : null;
+  const canAddDevice = Boolean(nebPackagePath || opts.nebNpmPairingAvailable);
   app.get('/', async (req, reply) => {
     browserHeaders(reply);
     const session = await browserSession(req);
     return reply.type('text/html; charset=utf-8').send(session
-      ? browserHome(session, hub.list(session.user), publicUrl!.origin, Boolean(oidc))
+      ? browserHome(session, hub.list(session.user), Boolean(oidc), canAddDevice)
       : browserLanding(loginPath));
   });
   if ((oidc || browserCookie) && publicUrl) {
     app.post(pairingRoute, { bodyLimit: 1024 }, async (req, reply) => {
-      browserHeaders(reply);
+      browserHeaders(reply, true);
       if (req.headers.origin !== publicUrl.origin) throw new DeviceError('forbidden', 'Pair a device from this Orchestrator.', 403);
       const session = await browserSession(req);
       if (!session) throw new DeviceError('unauthenticated', 'Sign in to pair a device.', 401);
       if ((req.body !== undefined && req.body !== '') || Object.keys(req.query as object).length > 0)
         throw new DeviceError('invalid_request', 'Pairing does not accept any parameters.');
-      const pairing = store.issueEnrollment(session.user);
+      if (!canAddDevice) throw new DeviceError('target_unavailable', 'Device setup is unavailable on this Orchestrator.', 503);
+      const pairing = store.issueEnrollment(session.user, 3 * 60_000);
       return reply.type('text/html; charset=utf-8')
-        .send(browserHome(session, hub.list(session.user), publicUrl.origin, Boolean(oidc), pairing));
+        .send(browserPairing(publicUrl.origin, pairing, Boolean(nebPackagePath), Boolean(opts.nebNpmPairingAvailable)));
     });
     if (nebPackagePath) {
       app.route({
@@ -141,6 +155,32 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
           return req.method === 'HEAD' ? reply.send() : reply.send(createReadStream(nebPackagePath));
         },
       });
+    }
+  }
+  // These bearer links may be downloaded on a different computer. Reading one
+  // never enrolls a device. Only POST /device/v1/enroll redeems the credential.
+  if (nebPackagePath && publicUrl) {
+    type SetupRequest = { Params: { token: string; file?: string } };
+    const bootstrap = async (req: FastifyRequest<SetupRequest>, reply: FastifyReply) => {
+      browserHeaders(reply);
+      const { token, file } = req.params;
+      if (!store.hasPendingEnrollment(token))
+        throw new DeviceError('invalid_pairing_link', 'This setup link has expired or was already used. Sign in and choose Add device for a new link.', 410);
+      if (file === 'neb.tgz') {
+        const info = await stat(nebPackagePath);
+        reply.headers({ 'content-type': 'application/gzip', 'content-length': info.size, 'content-disposition': 'attachment; filename="neb.tgz"' });
+        return req.method === 'HEAD' ? reply.send() : reply.send(createReadStream(nebPackagePath));
+      }
+      const platform = pairingPlatforms.find(name => name === file) ?? null;
+      if (file !== undefined && !platform) throw new DeviceError('not_found', 'Unknown setup download.', 404);
+      const installer = await pairingInstaller(publicUrl.origin, token, platform, nebPackagePath);
+      reply.headers({ 'content-type': installer.contentType, 'content-length': installer.body.length,
+        'content-disposition': `attachment; filename="${installer.filename}"` });
+      return req.method === 'HEAD' ? reply.send() : reply.send(installer.body);
+    };
+    const config = { otel: false };
+    for (const url of [setupRoute, setupFileRoute]) {
+      app.route<SetupRequest, typeof config>({ method: ['GET', 'HEAD'], url, handler: bootstrap, exposeHeadRoute: false, config, logLevel: 'silent' });
     }
   }
   app.get('/device/v1/connect', { websocket: true }, socket => hub.attach(socket));

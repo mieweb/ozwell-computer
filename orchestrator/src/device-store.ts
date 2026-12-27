@@ -147,6 +147,12 @@ export class DeviceStore {
     return { token, expires_at };
   }
 
+  hasPendingEnrollment(token: string): boolean {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
+    return Boolean(this.db.prepare('SELECT 1 FROM device_enrollments WHERE token_hash = ? AND consumed_at IS NULL AND expires_at > ?')
+      .get(digest(token), this.now()));
+  }
+
   enroll(token: string, publicKey: string, name: string): DeviceRecord {
     const key = devicePublicKey(publicKey);
     if (!name.trim() || name.length > 128) throw new DeviceError('invalid_request', 'name must contain 1 to 128 characters');

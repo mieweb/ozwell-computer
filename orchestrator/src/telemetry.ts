@@ -56,7 +56,7 @@ export function buildSdk(c: TelemetryConfig): NodeSDK | null {
       new UndiciInstrumentation(), // fetch: opensource-server API, instances
       // trace_id/span_id in every pino line; records also go over OTLP when logs are on.
       new PinoInstrumentation({ disableLogSending: !c.logsEndpoint }),
-      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: ({ url }) => url === '/health' || url.startsWith('/auth/') }),
+      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: ({ url }) => url === '/health' || url.startsWith('/auth/') || url.startsWith('/pair/') }),
     ],
   });
 }

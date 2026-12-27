@@ -179,7 +179,7 @@ describe('browser OIDC authorization code flow', () => {
   it('uses the full device server to sign into the owner catalog and protects management and MCP access', async () => {
     const browserOidc = { issuer, clientId, clientSecret, idTokenSignedResponseAlg: 'ES256' };
     const { login, app: providerHarness } = fixture(browserOidc);
-    const { app, store } = await buildDeviceServer({ token: 'management-key', databasePath: ':memory:', publicUrl: publicOrigin, browserOidc, version: 'test' });
+    const { app, store } = await buildDeviceServer({ token: 'management-key', databasePath: ':memory:', publicUrl: publicOrigin, browserOidc, version: 'test', nebNpmPairingAvailable: true });
     const owner = store.resolveOidcOwner(issuer, 'subject-123');
     for (const [id, name] of [[owner, 'My desktop'], ['another owner', 'Private desktop']]) {
       const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -200,7 +200,7 @@ describe('browser OIDC authorization code flow', () => {
     expect(home.body).toContain('/auth/logout');
     const paired = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: publicOrigin, 'x-ozwell-user-id': 'another owner' } });
     expect(paired.statusCode).toBe(200);
-    const token = /<code id="pairing-key">([A-Za-z0-9_-]+)<\/code>/.exec(paired.body)?.[1];
+    const token = /\/pair\/([A-Za-z0-9_-]{43})/.exec(paired.body)?.[1];
     const key = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
     const enrollment = await app.inject({ method: 'POST', url: '/device/v1/enroll', payload: { name: 'Paired laptop', token, public_key: key } });
     expect(enrollment.statusCode).toBe(200);
