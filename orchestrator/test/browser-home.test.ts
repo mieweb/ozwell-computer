@@ -175,6 +175,9 @@ describe('Orchestrator browser home', () => {
     const path = /href="(\/pair\/[A-Za-z0-9_-]{43})\/windows"/.exec(page.body)![1];
     const token = path.split('/').pop()!;
     const url = options.publicUrl + path;
+    for (const platform of ['windows', 'macos', 'linux']) {
+      expect(page.body).toContain(`href="${path}/${platform}" download="ozwell-neb-${platform}.zip"`);
+    }
     expect(page.body.indexOf('>Windows</a>')).toBeLessThan(page.body.indexOf('id="npx-command"'));
     expect(page.body).toContain(`npx ozwell neb &#39;${url}&#39;`);
     expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);

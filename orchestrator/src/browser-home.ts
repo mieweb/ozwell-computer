@@ -119,7 +119,7 @@ export function browserPairing(
       <p class="lead">Use one option on the computer you want to share. This private link pairs one device to your account. It expires in three minutes, at <time datetime="${expires}">${expires.slice(11, 19)} UTC</time>.</p>
     </header>
     ${hasBundle ? `<section class="panel"><h2>Download Neb</h2>
-      <div class="downloads"><a class="button" href="${path}/windows" download>Windows</a><a class="button" href="${path}/macos" download>macOS</a><a class="button" href="${path}/linux" download>Linux</a></div>
+      <div class="downloads"><a class="button" href="${path}/windows" download="ozwell-neb-windows.zip">Windows</a><a class="button" href="${path}/macos" download="ozwell-neb-macos.zip">macOS</a><a class="button" href="${path}/linux" download="ozwell-neb-linux.zip">Linux</a></div>
       <p>Extract the ZIP. Open <code>Connect Neb.cmd</code> on Windows or <code>Connect Neb.command</code> on macOS. On Linux, run <code>sh ./connect-neb.sh</code> inside the extracted Ozwell Neb folder.</p>
       <p>You’ll need Node.js 24 or newer with npm. Choose what to share when Neb opens.</p>
     </section>` : ''}
