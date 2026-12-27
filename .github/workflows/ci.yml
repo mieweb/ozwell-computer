@@ -26,6 +26,8 @@ permissions:
 
 jobs:
   test:
+    # Standalone Neb assets have their own release tag and validation workflow.
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'neb-standalone-v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -42,6 +44,8 @@ jobs:
         run: npm run mcp-tools && git diff --exit-code docs/mcp-tools.json
 
   orchestrator:
+    # Standalone Neb assets have their own release tag and validation workflow.
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'neb-standalone-v')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -130,7 +134,7 @@ jobs:
           if-no-files-found: error
 
   orchestrator-release:
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'neb-standalone-v')
     needs: orchestrator
     runs-on: ubuntu-latest
     permissions:
@@ -157,7 +161,7 @@ jobs:
     # reach this job; see the README before allowing PRs from forks to run workflows.
     runs-on: [self-hosted, Linux, X64]
     needs: test
-    if: contains(fromJSON('["release", "schedule", "workflow_dispatch"]'), github.event_name)
+    if: contains(fromJSON('["release", "schedule", "workflow_dispatch"]'), github.event_name) && !startsWith(github.event.release.tag_name, 'neb-standalone-v')
     permissions:
       contents: write  # release assets
       packages: write

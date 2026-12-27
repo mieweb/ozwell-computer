@@ -237,6 +237,8 @@ export function runSetup(args: string[]): void {
   try {
     // util-linux flock takes the lock on our open file description; closeSync releases it even after an interrupted install.
     execFileSync('flock', ['--exclusive', '3'], { stdio: ['ignore', 'inherit', 'inherit', fd] });
+    // Keep templates outside the service and npm cache. A failed download leaves the current release active.
+    run(node, [join(source, 'bin/ozwell-orchestrator'), 'installers']);
     installService(origin, source, node, '/', run);
   } finally { process.umask(oldMask); closeSync(fd); }
   console.log(`Installed and started ${service} for ${origin}. Configuration: ${envFile}`);

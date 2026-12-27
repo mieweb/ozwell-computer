@@ -11,7 +11,7 @@
     "bin/ozwell-orchestrator",
     "dist",
     "downloads/neb.tgz",
-    "installers/macos/connect-neb.dmg.gz"
+    "installers/standalone-release.json"
   ],
   "repository": {
     "type": "git",

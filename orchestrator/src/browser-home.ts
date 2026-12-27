@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
+import type { DownloadTarget } from './pairing-installer.ts';
 
 export function browserGuides(version: string): string {
   const commit = /\.g([a-f0-9]{7,40})$/.exec(version)?.[1];
   const releaseTag = version !== '0.0.0' && /^\d+\.\d+\.\d+$/.test(version) ? 'v' + version : undefined;
   // Untagged local builds use the published device pilot guides.
-  const revision = commit ?? releaseTag ?? '1f0ccfceaef52126d63f81b19ae34cd034a36841';
+  const revision = commit ?? releaseTag ?? 'neb-standalone-v0.1.5';
   return `https://github.com/mieweb/ozwell-computer/blob/${revision}/docs`;
 }
 
@@ -112,7 +113,7 @@ const copyScript = `if (navigator.clipboard) {
 export const pairingScriptHash = createHash('sha256').update(copyScript).digest('base64');
 
 export function browserPairing(
-  origin: string, pairing: { token: string; expires_at: number }, hasBundle: boolean, registryCli: boolean,
+  origin: string, pairing: { token: string; expires_at: number }, downloads: readonly DownloadTarget[], hasCliArchive: boolean, registryCli: boolean,
 ): string {
   const path = `/pair/${pairing.token}`;
   const url = origin.replaceAll("'", '%27') + path;
@@ -126,21 +127,23 @@ export function browserPairing(
     <header><h1>Add device</h1>
       <p class="lead">Use one option on the computer you want to share. This private link pairs one device to your account. It expires in three minutes, at <time datetime="${expires}">${expires.slice(11, 19)} UTC</time>.</p>
     </header>
-    ${hasBundle ? `<section class="panel"><h2>Download Neb</h2>
-      <p>On a device with Node.js 24 or newer and npm, download the launcher for your operating system.</p>
-      <ul class="downloads">
-        <li><a class="button" href="${path}/windows" download="ozwell-neb-windows.cmd">Windows (.cmd)</a><span>Double-click the downloaded file.</span></li>
-        <li><a class="button" href="${path}/macos" download="ozwell-neb-macos.dmg">macOS (.dmg)</a><span>Open the disk image, then open <strong>Connect Neb</strong>.</span></li>
-        <li><a class="button" href="${path}/linux" download="ozwell-neb-linux.sh">Linux (.sh)</a><span>In the download folder, run <code>sh ./ozwell-neb-linux.sh</code>.</span></li>
-      </ul>
-      <p>Choose what to share when Neb opens. Keep it running while you want the device online.</p>
+    ${downloads.length ? `<section class="panel"><h2>Download Neb</h2>
+      <p>Each download includes the runtime. Open it on the computer you want to share.</p>
+      <ul class="downloads">${downloads.map(target => {
+        const filename = 'ozwell-' + target.file;
+        const instruction = target.platform === 'macos' ? 'Open the disk image and double-click <strong>Connect Neb</strong>.'
+          : target.platform === 'windows' ? 'Double-click the downloaded application.'
+          : `In the download folder, run <code>sh ./${filename}</code>.`;
+        return `<li><a class="button" href="${path}/${target.route}" download="${filename}">${target.label}</a><span>${instruction}</span></li>`;
+      }).join('')}</ul>
+      <p>Review the Orchestrator address and sharing choices. Keep Neb running while you want the device online.</p>
     </section>` : ''}
-    <section class="panel"><h2>${hasBundle ? 'Or use a terminal' : 'Use a terminal'}</h2>
-      ${hasBundle ? command('curl-command', 'curl (macOS and Linux)', `curl -fsS '${url}' | sh`) : ''}
+    ${hasCliArchive || registryCli ? `<section class="panel"><h2>${downloads.length ? 'Or use a terminal' : 'Use a terminal'}</h2>
+      <p>These commands use an existing installation of Node.js 24 or newer and npm.</p>
+      ${hasCliArchive ? command('curl-command', 'curl (macOS and Linux)', `curl -fsS '${url}' | sh`) : ''}
       ${command('npx-command', 'npx', `${npx} '${url}'`)}
-      ${hasBundle ? '' : '<p>Run the command with Node.js 24 or newer and npm installed. Keep Neb running to stay online.</p>'}
       <p id="copy-status" role="status"></p>
-    </section>
+    </section>` : ''}
     <p class="virtual"><a class="button" href="/#devices">OK</a></p>
     <p>Return to your device list to check its connection.</p>
     <script>${copyScript}</script>`);

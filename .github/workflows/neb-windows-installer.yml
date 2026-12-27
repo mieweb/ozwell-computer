@@ -1,34 +1,91 @@
-name: Windows Neb installer
+name: Standalone Neb installers
 
 on:
   push:
-    paths:
+    branches: ['**']
+    paths: &installer-paths
       - '.github/workflows/neb-windows-installer.yml'
-      - 'orchestrator/src/pairing-installer.ts'
-      - 'orchestrator/test/windows-installer.test.ts'
+      - 'orchestrator/installers/standalone/**'
+      - 'orchestrator/src/standalone-installer.ts'
+      - 'scripts/package-neb.mjs'
+      - 'package*.json'
+      - 'src/**'
   pull_request:
-    paths:
-      - '.github/workflows/neb-windows-installer.yml'
-      - 'orchestrator/src/pairing-installer.ts'
-      - 'orchestrator/test/windows-installer.test.ts'
+    paths: *installer-paths
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  run-installer:
-    runs-on: windows-latest
-    timeout-minutes: 8
-    defaults:
-      run:
-        working-directory: orchestrator
+  package:
+    if: github.event_name != 'release'
+    strategy:
+      fail-fast: false
+      matrix: &targets
+        include:
+          - {target: windows, arch: x64, runner: windows-latest, ext: exe}
+          - {target: windows, arch: arm64, runner: windows-11-arm, ext: exe}
+          - {target: linux, arch: x64, runner: ubuntu-22.04, ext: sh}
+          - {target: linux, arch: arm64, runner: ubuntu-22.04-arm, ext: sh}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: orchestrator/package-lock.json
       - run: npm ci
-      - run: npm test -- --run test/windows-installer.test.ts
+      - run: npm run pack:neb -- 0.1.5
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+      - uses: actions/setup-go@v6
+        if: matrix.target == 'windows'
+        with:
+          go-version: 'stable'
+          cache: false
+      - name: Build standalone download
+        run: python orchestrator/installers/standalone/build.py ${{ matrix.target }} ${{ matrix.arch }} --cli orchestrator/downloads/neb.tgz --output artifacts/standalone
+      - name: Run downloaded launcher with Node/npm/npx removed from PATH
+        run: python orchestrator/installers/standalone/smoke.py artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: neb-${{ matrix.target }}-${{ matrix.arch }}
+          path: artifacts/standalone/neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+          if-no-files-found: error
+
+  published:
+    if: github.event_name == 'release' && startsWith(github.event.release.tag_name, 'neb-standalone-v')
+    strategy:
+      fail-fast: false
+      matrix: *targets
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      TEMPLATE: neb-${{ matrix.target }}-${{ matrix.arch }}.${{ matrix.ext }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Fetch the exact published artifact and verify its pinned length and SHA-256
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { installerRelease, installDownloads } from './orchestrator/src/installer-release.ts';
+          const release = await installerRelease();
+          if (release.tag !== process.env.RELEASE_TAG) throw new Error('Release tag differs from the package manifest');
+          const file = release.files.find(file => file.name === process.env.TEMPLATE);
+          if (!file) throw new Error('Release manifest does not pin this installer');
+          await installDownloads('artifacts/standalone', { tag: release.tag, files: [file] });
+          JS
+      - name: Run the personalized release asset with Node/npm/npx removed from PATH
+        shell: bash
+        run: python orchestrator/installers/standalone/smoke.py "artifacts/standalone/$RELEASE_TAG/$TEMPLATE"

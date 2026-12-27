@@ -14,7 +14,7 @@ import { createBrowserOidc, type BrowserOidcOptions } from './browser-oidc.ts';
 import { browserGuides, browserHome, browserLanding, browserPairing, pairingScriptHash } from './browser-home.ts';
 import { readBrowserSession } from './browser-session.ts';
 
-import { pairingInstaller, pairingPlatforms } from './pairing-installer.ts';
+import { cliBootstrap, installedDownloads, pairingInstaller, pairingLink } from './pairing-installer.ts';
 
 const pairingRoute = '/devices/pair';
 const setupRoute = '/pair/:token';
@@ -32,6 +32,8 @@ export interface DeviceServerOptions {
   browserOidc?: BrowserOidcOptions;
   /** The bundled release artifact, when this installation includes it. */
   nebPackagePath?: string;
+  /** Administrator-provisioned immutable standalone installers, separate from the npm CLI archive. */
+  nebInstallerDir?: string;
   /** The public ozwell npm release supports a positional pairing URL. */
   nebNpmPairingAvailable?: boolean;
   logger?: boolean | object;
@@ -58,6 +60,8 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   const oidc = opts.browserOidc ? createBrowserOidc(publicUrl!.origin, opts.browserOidc) : undefined;
   const browserCookie = oidc ? undefined : opts.browserSessionCookie;
   const nebPackagePath = opts.nebPackagePath;
+  const downloads = await installedDownloads(opts.nebInstallerDir);
+  const hasSetupFiles = Boolean(nebPackagePath || downloads.length);
   if (browserCookie !== undefined && (!/^[A-Za-z0-9_-]{1,128}$/.test(browserCookie) || publicUrl?.protocol !== 'https:'))
     throw new DeviceError('invalid_request', 'browser sessions require a cookie name and a fixed HTTPS public URL');
   const store = new DeviceStore(opts.databasePath);
@@ -81,7 +85,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     const route = req.routeOptions.url;
     const read = req.method === 'GET' || req.method === 'HEAD';
     if (route === '/' && read) return;
-    if (read && nebPackagePath && (route === setupRoute || route === setupFileRoute)) return;
+    if (read && hasSetupFiles && (route === setupRoute || route === setupFileRoute)) return;
     if ((oidc || browserCookie) && ((route === pairingRoute && req.method === 'POST') ||
         (nebPackagePath && route === nebDownloadRoute && read))) return;
     if (oidc && ((req.method === 'GET' && (req.routeOptions.url === '/auth/login' || req.routeOptions.url === '/auth/callback')) ||
@@ -116,7 +120,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
     return browserCookie && publicUrl ? readBrowserSession(publicUrl.origin, browserCookie, req.headers.cookie) : null;
   }
   const loginPath = oidc ? oidc.loginPath('/') : browserCookie ? '/oauth2/start?rd=%2F' : null;
-  const canAddDevice = Boolean(nebPackagePath || opts.nebNpmPairingAvailable);
+  const canAddDevice = Boolean(hasSetupFiles || opts.nebNpmPairingAvailable);
   const guides = browserGuides(opts.version);
   app.get('/', async (req, reply) => {
     browserHeaders(reply);
@@ -139,7 +143,7 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
       if (!canAddDevice) throw new DeviceError('target_unavailable', 'Device setup is unavailable on this Orchestrator.', 503);
       const pairing = store.issueEnrollment(session.user, 3 * 60_000);
       return reply.type('text/html; charset=utf-8')
-        .send(browserPairing(publicUrl.origin, pairing, Boolean(nebPackagePath), Boolean(opts.nebNpmPairingAvailable)));
+        .send(browserPairing(publicUrl.origin, pairing, downloads, Boolean(nebPackagePath), Boolean(opts.nebNpmPairingAvailable)));
     });
     if (nebPackagePath) {
       app.route({
@@ -163,24 +167,26 @@ export async function buildDeviceServer(opts: DeviceServerOptions): Promise<Devi
   }
   // These bearer links may be downloaded on a different computer. Reading one
   // never enrolls a device. Only POST /device/v1/enroll redeems the credential.
-  if (nebPackagePath && publicUrl) {
+  if (hasSetupFiles && publicUrl) {
     type SetupRequest = { Params: { token: string; file?: string } };
     const bootstrap = async (req: FastifyRequest<SetupRequest>, reply: FastifyReply) => {
       browserHeaders(reply);
       const { token, file } = req.params;
       if (!store.hasPendingEnrollment(token))
         throw new DeviceError('invalid_pairing_link', 'This setup link has expired or was already used. Sign in and choose Add device for a new link.', 410);
-      if (file === 'neb.tgz') {
+      if (file === 'neb.tgz' && nebPackagePath) {
         const info = await stat(nebPackagePath);
         reply.headers({ 'content-type': 'application/gzip', 'content-length': info.size, 'content-disposition': 'attachment; filename="neb.tgz"' });
         return req.method === 'HEAD' ? reply.send() : reply.send(createReadStream(nebPackagePath));
       }
-      const platform = pairingPlatforms.find(name => name === file) ?? null;
-      if (file !== undefined && !platform) throw new DeviceError('not_found', 'Unknown setup download.', 404);
-      const installer = await pairingInstaller(publicUrl.origin, token, platform, nebPackagePath);
-      reply.headers({ 'content-type': installer.contentType, 'content-length': installer.body.length,
+      const link = pairingLink(publicUrl.origin, token);
+      const target = downloads.find(item => item.route === file);
+      const installer = target && opts.nebInstallerDir ? await pairingInstaller(link, target, opts.nebInstallerDir)
+        : file === undefined && nebPackagePath ? cliBootstrap(link) : undefined;
+      if (!installer) throw new DeviceError('not_found', 'This setup download is unavailable.', 404);
+      reply.headers({ 'content-type': installer.contentType, 'content-length': installer.length,
         'content-disposition': `attachment; filename="${installer.filename}"` });
-      return req.method === 'HEAD' ? reply.send() : reply.send(installer.body);
+      return req.method === 'HEAD' ? reply.send() : reply.send(installer.stream());
     };
     const config = { otel: false };
     for (const url of [setupRoute, setupFileRoute]) {

@@ -370,9 +370,9 @@ checkout), with port 2069 and `NEB_*` settings. First setup offers desktop, shel
 and files as checked options; saved selections are preserved across restarts.
 
 Sign in to Orchestrator and click **Add device**. On Windows, open the downloaded
-`.cmd`. On macOS, open the `.dmg`, then **Connect Neb**. On Linux, run the downloaded
-`.sh` with `sh`. Each launcher uses Node.js 24+ and npm. The dashboard also offers
-curl and npx commands. Choose what to share, then click **OK** to return to
+`.exe`. On macOS, open the `.dmg`, then **Connect Neb**. On Linux, run the downloaded
+`.sh` with `sh`. The downloads include the runtime and dependencies. The dashboard also
+offers curl and npx commands for computers with Node.js 24+ and npm. Choose what to share, then click **OK** to return to
 your device list. Run `npx ozwell neb configure` to review sharing.
 
 The [Neb guide](docs/neb.md) covers the sharing checklist, installation on each

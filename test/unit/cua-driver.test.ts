@@ -38,8 +38,9 @@ function fixture(options: { mode?: number; installed?: boolean; platform?: NodeJ
     constructor(readonly inner: unknown) {}
   };
   const create = vi.fn(() => native);
+  const connect = vi.fn(() => native);
   const sdk = {
-    CuaDriver: { create },
+    CuaDriver: { create, connect },
     ActionTarget: { Desktop: variant('Desktop'), Window: variant('Window') },
     ClickPosition: { Coordinates: variant('Coordinates'), Element: variant('Element') },
     InputDeliveryMode: { Background: 0, Foreground: 1 },
@@ -48,7 +49,7 @@ function fixture(options: { mode?: number; installed?: boolean; platform?: NodeJ
   } as unknown as CuaSdk;
   const loadSdk = vi.fn(async () => sdk);
   const client = new SdkCuaClient({ loadSdk, platform: options.platform ?? 'darwin', appInstalled: () => options.installed ?? true });
-  return { client, native, create, loadSdk, lifecycle, image };
+  return { client, native, create, connect, loadSdk, lifecycle, image };
 }
 
 describe('native Cua SDK boundary', () => {
@@ -72,9 +73,20 @@ describe('native Cua SDK boundary', () => {
     await client.stop();
   });
 
+  it('uses the selected private daemon socket without starting or attaching to a global driver', async () => {
+    vi.stubEnv('NEB_CUA_SOCKET', '/tmp/neb-test-private/driver.sock');
+    try {
+      const { client, create, connect } = fixture();
+      await client.start();
+      expect(connect).toHaveBeenCalledWith('/tmp/neb-test-private/driver.sock');
+      expect(create).not.toHaveBeenCalled();
+      await client.stop();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('refuses embedded fallback and releases its handle', async () => {
     const { client, native, lifecycle } = fixture({ mode: 0 });
-    await expect(client.start()).rejects.toThrow('embedded fallback is disabled');
+    await expect(client.start()).rejects.toThrow('signed CuaDriver helper');
     expect(native.callTool).not.toHaveBeenCalled();
     expect(lifecycle).toEqual(['shutdown', 'destroy']);
     await client.stop();

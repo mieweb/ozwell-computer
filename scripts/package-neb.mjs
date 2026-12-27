@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeNebNotices } from './neb-notices.mjs';
 
@@ -22,7 +22,8 @@ const manifest = {
   optionalDependencies: source.optionalDependencies,
   repository: { type: 'git', url: 'git+https://github.com/mieweb/ozwell-computer.git' },
 };
-const downloads = join(root, 'orchestrator', 'downloads');
+const output = resolve(process.env.OZWELL_NEB_OUTPUT || join(root, 'orchestrator', 'downloads', 'neb.tgz'));
+const downloads = dirname(output);
 await mkdir(downloads, { recursive: true });
 const stage = await mkdtemp(join(downloads, '.pack-'));
 try {
@@ -49,7 +50,6 @@ try {
     cwd: stage, encoding: 'utf8',
   });
   const [{ filename }] = JSON.parse(packed);
-  const output = join(downloads, 'neb.tgz');
   await rename(join(stage, filename), output);
   console.log(output);
 } finally {

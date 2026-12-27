@@ -7,6 +7,7 @@ import pkg from '../package.json' with { type: 'json' };
 
 const usage = `Usage: ozwell-orchestrator [--device-mode]
        ozwell-orchestrator setup --public-url <https-origin>
+       ozwell-orchestrator installers [parent-directory]
        ozwell-orchestrator device-admin [options] <command>
        ozwell-orchestrator admin <command> [options]
 
@@ -20,6 +21,9 @@ try {
     console.log(usage);
   } else if (command === '--version') {
     console.log(pkg.version);
+  } else if (command === 'installers' && args.length <= 1) {
+    const { installDownloads } = await import('../dist/orchestrator/src/installer-release.js');
+    console.log(await installDownloads(args[0]));
   } else if (command === 'setup') {
     const { runSetup } = await import('../dist/orchestrator/src/setup.js');
     await runSetup(args);

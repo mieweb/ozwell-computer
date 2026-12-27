@@ -18,9 +18,11 @@ ENV NODE_ENV=production
 WORKDIR /app/orchestrator
 COPY orchestrator/package.json orchestrator/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY orchestrator/installers/standalone-release.json ./installers/standalone-release.json
+COPY orchestrator/src/installer-release.ts ./src/installer-release.ts
+RUN node --input-type=module -e "import { installDownloads } from './src/installer-release.ts'; await installDownloads()"
 COPY --from=neb-package /build/orchestrator/downloads/neb.tgz ./downloads/neb.tgz
 COPY orchestrator/src ./src
-COPY orchestrator/installers/macos/connect-neb.dmg.gz ./installers/macos/connect-neb.dmg.gz
 COPY orchestrator/bin ./bin
 # The default TOOL_CATALOG: ../../docs/mcp-tools.json relative to src/.
 COPY docs/mcp-tools.json /app/docs/mcp-tools.json

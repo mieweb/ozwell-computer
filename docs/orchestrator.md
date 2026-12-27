@@ -337,10 +337,16 @@ A proxy that challenges every path will also challenge visitors to the public
 page and redirect Neb's enrollment requests. Native OIDC allows the HTTPS proxy
 to forward traffic while Orchestrator authenticates each protected route.
 
+### Standalone device downloads
+
+Linux service setup retrieves the release-pinned device installers and verifies their sizes and SHA-256 digests before activation. It stores them under `/opt/ozwell-orchestrator/installers/<release-tag>/`. The remote device needs only the download for its own operating system and CPU.
+
+The repository’s Orchestrator Docker image also stages these files at build time. For a foreground service or a custom container image, run `ozwell-orchestrator installers /path/to/installers` once and set `ORCHESTRATOR_NEB_INSTALLER_DIR` to the versioned directory the command prints. Mount that directory read-only for the service. Orchestrator offers the platform builds present there. The server adds the authenticated owner’s short-lived invitation while streaming each file. Platform templates contain no device credentials.
+
 ### Enroll and connect a device
 
 1. Sign in and click **Add device**. The dashboard creates a single-use link for your account, valid for three minutes.
-2. Download the launcher on the target device. On Windows, double-click the `.cmd`. On macOS, open the `.dmg`, then open **Connect Neb**. On Linux, run `sh ./ozwell-neb-linux.sh` in the download folder. Each launcher uses Node.js 24+ and npm. Choose what to share and keep Neb running. The same page also offers copyable curl and npx commands.
+2. Download the launcher on the target device. On Windows, double-click the `.exe`. On macOS, open the `.dmg`, then **Connect Neb**. Confirm your Orchestrator address and sharing choices in the app. On Linux, run the downloaded `.sh` with `sh`. The downloads include the runtime and the dependencies for that platform. Choose what to share and keep Neb running. The same page offers optional curl and npx commands for computers that already have Node.js 24+ and npm.
 3. Click **OK** to return to your devices. The device shows **Online** once it has connected. To connect another device or replace an expired link, click **Add device** again.
 
 Treat the setup link and its downloads as private. Anyone with an unused link can enroll one device to its owner. The link stays valid when you download a launcher. Neb redeems it when it registers the device. Configure reverse proxies and request logging to omit the full path for `/pair/*`.

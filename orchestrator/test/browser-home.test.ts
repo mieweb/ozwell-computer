@@ -1,7 +1,8 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { buildDeviceServer, type DeviceServerOptions } from '../src/device-server.ts';
 
@@ -167,8 +168,13 @@ describe('Orchestrator browser home', () => {
     const nebPackagePath = join(dir, 'neb.tgz');
     const archive = Buffer.from('test release artifact');
     await writeFile(nebPackagePath, archive);
+    const macFixture = new URL('./fixtures/mac-image/', import.meta.url);
+    await writeFile(join(dir, 'neb-macos.dmg'), gunzipSync(await readFile(new URL('neb-macos.dmg.gz', macFixture))));
+    await copyFile(new URL('neb-macos-layout.json', macFixture), join(dir, 'neb-macos-layout.json'));
+    for (const file of ['neb-windows-x64.exe', 'neb-linux-x64.sh', 'neb-windows-arm64.exe', 'neb-linux-arm64.sh'])
+      await writeFile(join(dir, file), 'standalone test fixture');
     const logs: string[] = [];
-    const { app, store } = await server({ nebPackagePath, logger: { stream: { write(line: string) { logs.push(line); } } } });
+    const { app, store } = await server({ nebPackagePath, nebInstallerDir: dir, logger: { stream: { write(line: string) { logs.push(line); } } } });
     fetchSession.mockImplementation(async () => Response.json({ user: 'private-owner-id', preferredUsername: 'Private Name' }));
     const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
     expect(page.headers['referrer-policy']).toBe('no-referrer');
@@ -176,14 +182,16 @@ describe('Orchestrator browser home', () => {
     const token = path.split('/').pop()!;
     const url = options.publicUrl + path;
     const downloads = [
-      ['/windows', 'ozwell-neb-windows.cmd', 'application/octet-stream'],
+      ['/windows', 'ozwell-neb-windows-x64.exe', 'application/octet-stream'],
+      ['/windows-arm64', 'ozwell-neb-windows-arm64.exe', 'application/octet-stream'],
       ['/macos', 'ozwell-neb-macos.dmg', 'application/x-apple-diskimage'],
-      ['/linux', 'ozwell-neb-linux.sh', 'text/x-shellscript; charset=utf-8'],
+      ['/linux', 'ozwell-neb-linux-x64.sh', 'application/octet-stream'],
+      ['/linux-arm64', 'ozwell-neb-linux-arm64.sh', 'application/octet-stream'],
     ] as const;
     for (const [suffix, filename] of downloads)
       expect(page.body).toContain(`href="${path}${suffix}" download="${filename}"`);
-    expect(page.body.indexOf('ozwell-neb-windows.cmd')).toBeLessThan(page.body.indexOf('id="npx-command"'));
-    expect(page.body).toContain('sh ./ozwell-neb-linux.sh');
+    expect(page.body.indexOf('ozwell-neb-windows-x64.exe')).toBeLessThan(page.body.indexOf('id="npx-command"'));
+    expect(page.body).toContain('sh ./ozwell-neb-linux-x64.sh');
     expect(page.body).not.toMatch(/\.zip|extract the/i);
     expect(page.body).toContain(`npx ozwell neb &#39;${url}&#39;`);
     expect(page.body).toContain(`curl -fsS &#39;${url}&#39; | sh`);
@@ -218,6 +226,20 @@ describe('Orchestrator browser home', () => {
     store.enroll(token, key, 'My device');
     for (const [file] of setupFiles) expect((await app.inject(path + file)).statusCode).toBe(410);
     expect(logs.join('')).not.toContain(token);
+  });
+
+  it('offers only installed binaries and supports a standalone-only server', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'neb-windows-only-'));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(join(dir, 'neb-windows-x64.exe'), 'MZ-test-template');
+    const { app } = await server({ nebInstallerDir: dir, nebNpmPairingAvailable: false });
+    fetchSession.mockImplementation(async () => Response.json({ user: 'owner' }));
+    const page = await app.inject({ method: 'POST', url: '/devices/pair', headers: { cookie, origin: options.publicUrl! } });
+    const path = /href="(\/pair\/[A-Za-z0-9_-]{43})\/windows"/.exec(page.body)![1];
+    expect(page.body).not.toMatch(/macOS \(\.dmg\)|linux-x64\.sh|npx-command/);
+    expect((await app.inject(path + '/windows')).body).toContain(options.publicUrl + path);
+    expect((await app.inject(path + '/linux')).statusCode).toBe(404);
+    expect((await app.inject(path + '/neb.tgz')).statusCode).toBe(404);
   });
 
   it('uses the bundled CLI as the npm source when the public registry lacks pairing support', async () => {

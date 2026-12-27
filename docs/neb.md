@@ -13,7 +13,7 @@ The `ozwell` npm package runs the actual-device agent. The shared
 | `neb` / `nebuchadnezzar` | `dist/neb/cli.js` | Actual-device agent | 2069 |
 | `ozwell-computer` | `dist/cli.js` | Virtual Linux/X11 computer service | 8080 |
 
-Use Node.js 24 or newer. The macOS and Windows desktop backends use the optional
+The downloadable apps include their runtime and dependencies. The npm and checkout workflows use Node.js 24 or newer. The macOS and Windows desktop backends use the
 `@trycua/cua-driver` SDK pinned to `0.38.0`; Linux uses the existing X11 backend.
 See [macOS](#macos), [Windows](#windows) or [Linux](#linux) for platform setup.
 For remote enrollment, human authentication, agent grants and coordination, use
@@ -22,15 +22,17 @@ the [orchestrator guide](orchestrator.md).
 ## Add a device
 
 1. Sign in to Orchestrator and click **Add device**. This creates a private link that can register one device to your account within three minutes.
-2. Download the launcher for your computer and run it with Node.js 24+ and npm installed. Choose which desktop, shell, and files to share when Neb opens.
+2. Download the standalone app for your computer. Choose which desktop, shell, and files to share when Neb opens.
 
    | Download | How to run it |
    | --- | --- |
-   | Windows · `ozwell-neb-windows.cmd` | Double-click the downloaded file. |
-   | macOS · `ozwell-neb-macos.dmg` | Open the disk image, open **Connect Neb**, and confirm the Orchestrator address in Terminal. |
-   | Linux · `ozwell-neb-linux.sh` | Open a terminal in the download folder and run `sh ./ozwell-neb-linux.sh`. |
+   | Windows · `ozwell-neb-windows-x64.exe` or `ozwell-neb-windows-arm64.exe` | Double-click the downloaded file. |
+   | macOS · `ozwell-neb-macos.dmg` | Open the disk image and double-click **Connect Neb**. Review the Orchestrator address and choose what to share in the app before connecting. |
+   | Linux · `ozwell-neb-linux-x64.sh` or `ozwell-neb-linux-arm64.sh` | Open a terminal in the download folder and run `sh ./` followed by the downloaded filename (for example, `sh ./ozwell-neb-linux-x64.sh`). |
 
-   You can also copy the dashboard’s curl command on macOS or Linux, or its npx command on any supported platform.
+   The Windows launcher is currently unsigned. Windows SmartScreen or an organization’s application policy may flag or block it.
+
+   If you already use Node.js 24+ and npm, the dashboard also offers curl and npx commands.
 
 3. Keep Neb running and click **OK** in the browser to see the device list. **Online** means the device has connected. If the link expires before you finish, click **Add device** again.
 
@@ -70,7 +72,7 @@ The local checklist contains:
 | `shell` | Commands, command output and terminal sessions as this OS account |
 | `files` | Dedicated file read/write APIs |
 
-All three boxes are **ON** on a fresh installation. Up/Down moves, Space toggles
+All three boxes are **ON** on a fresh installation. Click the checkboxes in the Mac app. In the terminal checklist, Up/Down moves, Space toggles
 and Enter saves. Esc/Ctrl+C cancels without writing. Reopening setup loads the
 saved selection exactly, including a subset or `none`; it does not add assets.
 The Files label shows its root. `neb configure --fs-root "$HOME/Shared"` opens
@@ -229,12 +231,13 @@ Use macOS 14 or newer. Skip the desktop-helper and consent steps for
 shell/files/status-only operation. Desktop sharing requires OS consent in
 addition to the owner's policy.
 
-Install the signed `/Applications/CuaDriver.app` helper following the
-[Cua Driver quickstart](https://cua.ai/docs/cua-driver/quickstart). Installing
-this repository's npm dependencies alone does not install it. Keep the helper
-compatible with the pinned SDK and report both versions when debugging native
-ABI or daemon errors. The pilot uses that signed helper; it does not bundle or
-launch a private helper with a different permission owner.
+The standalone disk image includes **Connect Neb** and the vendor-signed CuaDriver helper. Open the
+disk image, double-click the app and choose what to share. Selecting **Desktop**
+starts the helper from that disk image. Keep the image mounted while Neb is running. macOS asks the owner to grant Accessibility and Screen
+Recording in System Settings before desktop control is available.
+
+For npm or checkout installations, install the signed `/Applications/CuaDriver.app`
+helper matching SDK 0.38.0. Follow the [Cua Driver quickstart](https://cua.ai/docs/cua-driver/quickstart).
 
 Run in the desktop session Neb will operate:
 
@@ -251,16 +254,14 @@ System Audio Recording** (called **Screen Recording** on some versions) for
 `doctor` warnings even if the command exits successfully. Neb does not grant
 these permissions itself.
 
-The SDK normally connects to or starts CuaDriver.app, which owns those grants.
+In npm and checkout installations the SDK connects to the system CuaDriver.app, which owns those grants.
 Its embedded fallback can attribute permissions to Node or its launching
 application. For this pilot, leave `CUA_DRIVER_EMBEDDED` unset; see the
 [SDK guide](https://cua.ai/docs/cua-driver/guides/use-the-sdk) for those modes.
 The user's Cua connection normally lives below `~/Library/Caches/cua-driver/`;
 do not share another account's socket or helper.
 
-Background commands on macOS require GNU coreutils: install with
-`brew install coreutils` and make `gtimeout` or GNU `timeout` available on Neb's
-PATH.
+The standalone runtime also enforces time limits on background shell jobs.
 
 ### Run from a checkout
 
@@ -358,7 +359,7 @@ X11 display flags apply only to the X11 backend.
 
 ### Requirements and checkout launch
 
-Use Windows 10/11 and Node.js 24 or newer with matching x64 or ARM64 packages.
+The standalone Windows executable includes its runtime. For a checkout or npm installation, use Windows 10/11 and Node.js 24 or newer with matching x64 or ARM64 packages.
 Install dependencies on Windows with optional dependencies enabled; do not copy
 a Mac's `node_modules`. The SDK runs in-process, ships its Windows runtime and
 does not require a separate Visual C++ Redistributable. A separate Cua daemon,
@@ -391,7 +392,9 @@ and task scripts take `-SharingFile`. Shell commands run as this Windows account
 without elevation or user switching. Desktop access still depends on Windows
 session and integrity permissions.
 
-### Install a distributable
+### Package a managed Node installation
+
+For a stock Windows PC, download the standalone executable from **Add device**. Administrators who already manage Node.js on their PCs can also package the following PowerShell deployment.
 
 On a build machine with PowerShell, the checkout and dependencies installed,
 run from the repository root:

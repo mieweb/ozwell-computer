@@ -1,0 +1,35 @@
+{
+  "tag": "neb-standalone-v0.1.5",
+  "files": [
+    {
+      "name": "neb-macos.dmg",
+      "bytes": 205239602,
+      "sha256": "001e2102abbb1a904bc4f4c7e9ef73ce2eb21c4ebae18d1e54da09b4332692b8"
+    },
+    {
+      "name": "neb-macos-layout.json",
+      "bytes": 1323,
+      "sha256": "ee20fd500197671d6c63e46be505aa81b1193eb2c8ed429f0711c367d133734a"
+    },
+    {
+      "name": "neb-windows-x64.exe",
+      "bytes": 73686834,
+      "sha256": "7c74b5b15ea1ba980b0903cd6bba212900bf0e2b7d6c3efc5f5ac8374a5df619"
+    },
+    {
+      "name": "neb-windows-arm64.exe",
+      "bytes": 67898688,
+      "sha256": "d0ff7609e7f89ad81d0b23454121bb4b94e2abd5e06d056ddd7618c18a8f48ce"
+    },
+    {
+      "name": "neb-linux-x64.sh",
+      "bytes": 82166681,
+      "sha256": "ad6e8c0de46dc975940cb6c0653a3f92a3a9beb0395e43cfe4046e8380a5ab87"
+    },
+    {
+      "name": "neb-linux-arm64.sh",
+      "bytes": 81868592,
+      "sha256": "e3d911bcba769610eb72a55ed29608cca7ebb43e722e3b2161561c94ee7be3d8"
+    }
+  ]
+}

@@ -18,9 +18,9 @@ client settings, session lifetime and how to keep existing device ownership
 when moving from oauth2-proxy. [Configure browser sign-in](../docs/orchestrator.md#browser-sign-in-with-openid-connect)
 
 Click **Add device** to generate a three-minute pairing link. On the computer
-you want to share, double-click the Windows `.cmd`, open **Connect Neb** in the
-macOS `.dmg`, or run the Linux `.sh` with `sh`. The dashboard also offers curl
-and npx commands you can copy.
+you want to share, double-click the Windows `.exe`, open **Connect Neb** in the
+macOS `.dmg`, or run the Linux `.sh` with `sh`. The downloads include their runtime. The dashboard also
+offers curl and npx commands for people who already use Node.js.
 Choose what to share, keep Neb running, and click **OK** to see your device.
 [Neb quickstart](../docs/neb.md#add-a-device)
 

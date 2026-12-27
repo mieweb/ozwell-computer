@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import sharp from 'sharp';
 import type {
   ActionResult, CuaDriverLike, GetWindowStateInput, ToolResult, WindowInfo, WindowStateOutput,
@@ -55,7 +56,7 @@ type NativeDriver = CuaDriverLike & { uniffiDestroy?: () => void };
 
 /** No native module is imported until the explicitly selected Mac backend starts. */
 const loadSdk: CuaSdkLoader = () => import('@trycua/cua-driver');
-const SETUP = 'Install CuaDriver.app and run `cua-driver permissions grant`, then enable Accessibility and Screen & System Audio Recording for CuaDriver in System Settings and relaunch it.';
+const SETUP = 'Open the signed CuaDriver helper and grant Accessibility and Screen & System Audio Recording to CuaDriver in System Settings.';
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
@@ -149,8 +150,9 @@ export class SdkCuaClient implements CuaClient {
     if ((this.options.platform ?? process.platform) !== 'darwin') {
       throw unsupported('macos', 'The native macOS backend requires macOS. Use the X11 backend on Linux.');
     }
-    if (!(this.options.appInstalled ?? (() => existsSync('/Applications/CuaDriver.app')))()) {
-      throw unsupported('macos', `CuaDriver.app is not installed in /Applications. ${SETUP}`);
+    const helper = process.env.NEB_CUA_APP ?? '/Applications/CuaDriver.app';
+    if (!(this.options.appInstalled ?? (() => isAbsolute(helper) && existsSync(helper)))()) {
+      throw unsupported('macos', `The signed CuaDriver.app helper is missing. ${SETUP}`);
     }
     let sdk: CuaSdk;
     try { sdk = await (this.options.loadSdk ?? loadSdk)(); }
@@ -160,11 +162,13 @@ export class SdkCuaClient implements CuaClient {
     let driver: NativeDriver | undefined;
     let assigned = false;
     try {
-      driver = sdk.CuaDriver.create() as NativeDriver;
+      const socket = process.env.NEB_CUA_SOCKET;
+      if (socket && !isAbsolute(socket)) throw unsupported('macos', 'Neb requires an absolute CuaDriver socket path.');
+      driver = (socket ? sdk.CuaDriver.connect(socket) : sdk.CuaDriver.create()) as NativeDriver;
       // create() can silently fall back to an embedded runtime. The pilot relies
       // on the signed helper's permissions and must never change their owner.
       if (driver.executionMode() !== sdk.DriverExecutionMode.Daemon || !driver.isAvailable()) {
-        throw unsupported('macos', 'CuaDriver.app is not reachable. Start the signed helper with `cua-driver permissions grant` and relaunch Ozwell; embedded fallback is disabled for this pilot.');
+        throw unsupported('macos', 'CuaDriver.app is not reachable. Open the signed CuaDriver helper, then reconnect Neb.');
       }
       this.sdk = sdk;
       this.driver = driver;

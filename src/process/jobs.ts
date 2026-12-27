@@ -1,22 +1,21 @@
 // Background command jobs: "wait, then hand off".
 //
 // Each job runs detached, with stdout/stderr written straight to files and the exit
-// recorded by a POSIX wrapper or a Windows Node worker, all under <root>/<id>/.
+// recorded by a Linux wrapper or a detached Node worker, all under <root>/<id>/.
 // Timeout/cancel enforcement lives outside the server, so jobs survive its restart.
 //   cmd.sh     the command (sh)          stdout / stderr   output
 //   meta.json  {id, command, cwd, started, timeout_ms, pid}
 //   exit       exit status (written when the command ends; 124/137 = timed out)
 //   cancelled  marker written by cancel()
-// Windows also writes request.json and receipt.json; the worker owns its metadata
+// macOS and Windows also write request.json and receipt.json; the worker owns its metadata
 // and structured outcome, avoiding PowerShell/GNU-timeout dependencies in job control.
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, openSync } from 'node:fs';
-import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { closeSync, openSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile, open } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JobReceipt, WorkerRequest } from './job-worker.js';
-import { promisify } from 'node:util';
 import { ApiError } from '../errors.js';
 import type { DesktopBackend } from '../backend.js';
 import { tracer, type Span } from '../tracing.js';
@@ -79,24 +78,6 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promis
 }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-
-const execFileAsync = promisify(execFile);
-
-/** macOS has no built-in timeout; Homebrew coreutils provides timeout or gtimeout. */
-export async function jobTimeout(platform = process.platform, searchPath = process.env.PATH ?? ''): Promise<string> {
-  if (platform !== 'darwin') return 'timeout';
-  for (const name of ['timeout', 'gtimeout']) {
-    for (const dir of searchPath.split(delimiter)) {
-      const executable = resolve(dir || '.', name);
-      try {
-        await access(executable, constants.X_OK);
-        const { stdout } = await execFileAsync(executable, ['--version'], { encoding: 'utf8', timeout: 1000, maxBuffer: 16 * 1024 });
-        if (stdout.includes('GNU coreutils')) return executable;
-      } catch { /* Try the next executable; incompatible timeout implementations cannot enforce our job limit. */ }
-    }
-  }
-  throw new ApiError('feature_unsupported', 'Background commands on macOS require GNU coreutils. Install it with brew install coreutils and add timeout or gtimeout to the server PATH.', { feature: 'exec.jobs' });
-}
 
 const instances = new WeakMap<object, Jobs>();
 
@@ -192,8 +173,8 @@ export class Jobs {
   }
 
   private async startJob(req: JobStart): Promise<string> {
-    if ((this.options.platform ?? process.platform) === 'win32') return this.startWorkerJob(req);
-    const timeoutCommand = q(await jobTimeout());
+    const platform = this.options.platform ?? process.platform;
+    if (platform === 'win32' || platform === 'darwin') return this.startWorkerJob(req);
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     void this.prune();
     const id = 'j-' + randomBytes(9).toString('base64url').toLowerCase().replace(/[^a-z0-9]/g, '0').slice(0, 12);
@@ -204,7 +185,7 @@ export class Jobs {
     await writeFile(join(dir, 'cmd.sh'), command + '\n');
     if (req.stdin !== undefined) await writeFile(join(dir, 'stdin'), req.stdin);
     // timeout(1) enforces the limit even if this server restarts; it kills the whole group.
-    const wrapper = `${timeoutCommand} --kill-after=5 ${timeoutS} sh ${q(join(dir, 'cmd.sh'))} < ${req.stdin !== undefined ? q(join(dir, 'stdin')) : '/dev/null'}; echo $? > ${q(join(dir, 'exit.tmp'))}; mv ${q(join(dir, 'exit.tmp'))} ${q(join(dir, 'exit'))}`;
+    const wrapper = `timeout --kill-after=5 ${timeoutS} sh ${q(join(dir, 'cmd.sh'))} < ${req.stdin !== undefined ? q(join(dir, 'stdin')) : '/dev/null'}; echo $? > ${q(join(dir, 'exit.tmp'))}; mv ${q(join(dir, 'exit.tmp'))} ${q(join(dir, 'exit'))}`;
     const out = openSync(join(dir, 'stdout'), 'a');
     const err = openSync(join(dir, 'stderr'), 'a');
     let child;
