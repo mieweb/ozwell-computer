@@ -11,6 +11,7 @@ RUN gem install --no-document fpm -v "${FPM_VERSION}"
 WORKDIR /usr/src/ozwell-computer
 # npm deps first, so they're cached until the lockfile changes.
 COPY package.json package-lock.json ./
+COPY vendor/neb-0.2.0.tgz vendor/neb-0.2.0.tgz
 RUN npm ci
 # The whole checkout, including .git: the package version comes from git tags.
 COPY . .

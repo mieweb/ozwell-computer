@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// The package CLI and admin share the same provider, working directory and environment.
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const envFile = fileURLToPath(new URL('../.env', import.meta.url));
+if (existsSync(envFile)) process.loadEnvFile(envFile);
+process.env.ORCHESTRATOR_PROVIDER_MODULE ??= new URL('../../packages/computer-provider/dist/plugin.js', import.meta.url).href;
+process.env.ORCHESTRATOR_PORT ??= '8090';
+// Existing rolling deployments use multiple stateless workers. Device mode uses one persistent router.
+process.env.ORCHESTRATOR_DEVICE_MODE ??= 'false';
+await import('../node_modules/@mieweb/ozwell-orchestrator/bin/ozwell-orchestrator');

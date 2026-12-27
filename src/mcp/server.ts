@@ -1,3 +1,5 @@
+import { applianceSession } from '../appliance-session.js';
+import { localControl, type DesktopAccess } from '../desktop-access.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -59,7 +61,7 @@ export function updateNotice(s: UpdateStatus | null): string | null {
     'You may finish your current task first, but install it before you start your next turn that uses this computer.';
 }
 
-function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
+export function buildMcp(ctx: AppContext, principal: () => Principal, directAccess?: DesktopAccess): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
     instructions:
@@ -81,7 +83,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await wrap(() => localControl(name === 'get_session' ? undefined : directAccess, () => cb(...a)));
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -90,6 +92,9 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+
+  mcp.registerTool('get_session', { description: 'Report the virtual X11 session, its account, and available desktop, shell and files.', inputSchema: {} },
+    async () => text(applianceSession(ctx)));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +
@@ -330,7 +335,7 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
           m.mcpSessions.inc();
         },
       } as any);
-      const mcp = buildMcp(ctx, () => principal);
+      const mcp = buildMcp(ctx, () => principal, ctx.desktopAccess);
       mcp.server.oninitialized = () => {
         const ci = mcp.server.getClientVersion();
         principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';

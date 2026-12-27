@@ -35,6 +35,8 @@ export interface Computer {
 
 export interface CreateOptions {
   owner: Requester;
+  /** One-use, owner-bound device invitation minted by the Orchestrator. */
+  enrollment?: {origin: string; token: string};
   displayName?: string;
   /** Use this id instead of generating one (admin CLI). Must pass validId(); an existing id is an error. */
   id?: string;
@@ -64,6 +66,8 @@ export interface Provider {
   create(opts: CreateOptions): Promise<Computer>;
   /** Start a stopped computer. May return before it is ready to serve. */
   start(id: string): Promise<Computer>;
+  /** Stop without losing storage on providers that implement stop. */
+  stop?(id: string): Promise<Computer>;
   /** Destroy a computer and its storage. */
   destroy(id: string): Promise<void>;
 }
@@ -89,3 +93,16 @@ export function generateId(prefix = 'ozc'): string {
 export const observedUser = (r: Requester): string => r.email || r.id;
 /** The same for a computer's owner. */
 export const observedOwner = (c: Computer): string => c.ownerEmail || c.owner;
+
+
+/** Only device invitations cross this boundary. The management service's credentials stay on the host. */
+export function deviceEnv(opts: CreateOptions, id: string): Record<string, string> {
+  return {
+    OZWELL_COMPUTER_PORT: '8080',
+    ...(opts.enrollment && {
+      OZWELL_COMPUTER_ORCHESTRATOR_URL: opts.enrollment.origin,
+      OZWELL_COMPUTER_ENROLLMENT_TOKEN: opts.enrollment.token,
+      OZWELL_COMPUTER_DEVICE_NAME: id,
+    }),
+  };
+}

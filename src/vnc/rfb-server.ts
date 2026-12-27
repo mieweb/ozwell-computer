@@ -132,7 +132,7 @@ export class RfbSession {
     // Release anything this viewer held down.
     if (this.buttons && !this.s.closed) {
       const ctl = this.desktop.ctl();
-      for (let b = 0; b < 8; b++) if (this.buttons & (1 << b)) void ctl.input.button(b + 1, false).catch(() => undefined);
+      for (let b = 0; b < 8; b++) if (this.buttons & (1 << b)) this.queueInput(() => ctl.input.button(b + 1, false));
     }
     this.t.close(reason);
     this.log.debug({ id: this.id, reason }, 'rfb session closed');
@@ -259,7 +259,7 @@ export class RfbSession {
         if (b.length < 8 + abs) return 0;
         if (len >= 0 && !this.opts.viewOnly) {
           const text = b.subarray(8, 8 + len).toString('latin1');
-          void this.desktop.ctl().clipboard.write({ text }).catch(() => undefined);
+          this.queueInput(() => this.desktop.ctl().clipboard.write({ text }));
         }
         return 8 + abs;
       }
@@ -275,6 +275,9 @@ export class RfbSession {
   }
 
   // ------------------------------------------------------------ input
+
+  /** Wait for input accepted from this connection, including button releases at close. */
+  inputDrained() { return this.inputChain; }
 
   private queueInput(fn: () => Promise<unknown>) {
     this.inputChain = this.inputChain.then(fn).catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'));

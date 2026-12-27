@@ -1,3 +1,4 @@
+import { registerDesktopAccess, type DesktopAccess } from './desktop-access.js';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { logRoutes } from './routes/logs.js';
@@ -33,6 +34,8 @@ const require = createRequire(import.meta.url);
 export const VERSION: string = require('../package.json').version;
 
 export interface AppContext {
+  /** Present on paired appliances. Shared by both ingress paths. */
+  desktopAccess?: DesktopAccess;
   config: Config;
   desktop: Desktop;
   token: string | null;
@@ -143,6 +146,7 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
     reply.code(404).send(new ApiError('target_unavailable', `no route for ${req.method} ${redactUrl(req.url)}`).toBody());
   });
 
+  if (ctx.desktopAccess) registerDesktopAccess(app, ctx.desktopAccess);
   await app.register(fastifyWebsocket, { options: { maxPayload: 16 * 1024 * 1024 } });
   await app.register(fastifySwagger, {
     openapi: {

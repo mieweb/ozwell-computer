@@ -1,7 +1,9 @@
 # Observability plan: orchestrator and instances
 
+The Orchestrator source paths in this plan refer to [mieweb/ozwell](https://github.com/mieweb/ozwell/pull/1). The appliance providers, alert rules, dashboards and rollout scripts are maintained in this repository.
+
 Status: plan with decisions recorded. Phases 0–8 are implemented (`telemetry.ts`, `metrics.ts`, `operations.ts`,
-`instrument-provider.ts`, `internal-server.ts`, `log-puller.ts` in `orchestrator/src/`; `journal.ts`, `routes/logs.ts`,
+`instrument-provider.ts`, `internal-server.ts`, `log-puller.ts` in `packages/orchestrator/src/`; `journal.ts`, `routes/logs.ts`,
 `trace-context.ts` in the instance's `src/`; `orchestrator/Dockerfile` and `orchestrator/deploy/`).
 The "Later" items are not.
 
@@ -42,7 +44,7 @@ The "Later" items are not.
 | Instance tracing | `traceparent` is propagated and `trace_id` added to instance logs. Computers also record spans that continue it into a bounded buffer served at `GET /api/v1/traces` (OTLP JSON); the log puller forwards them to VictoriaTraces tagged `ozwell.instance_id` (workstream 4, #64). No relay: computers never push. |
 | Propagation | `traceparent` HTTP header plus `params._meta.traceparent`. |
 | Sampling | 100%, configurable. |
-| Tool argument capture | Full arguments, except credentials: `set_cookie`'s `value` is replaced with `[REDACTED]` (`observedArgs` in `orchestrator/src/mcp.ts`). Tool results, including `get_cookies` and `delete_cookie` cookie values, are never logged or traced. PHI handling (anonymization) is a later layer. |
+| Tool argument capture | Full arguments, except credentials: `set_cookie`'s `value` is replaced with `[REDACTED]` (`observedArgs` in `packages/orchestrator/src/mcp.ts`). Tool results, including `get_cookies` and `delete_cookie` cookie values, are never logged or traced. PHI handling (anonymization) is a later layer. |
 | Computer metadata | An info metric (`ozwell_orchestrator_computer_info`), not labels on scraped series, so metadata changes never split a computer's series. Dashboards aggregate per `instance_id`, which also merges series split before this change. |
 | User identity | Email (`X-Ozwell-User-Email`, or the computer's stored owner email); the user id only when there is no email. Access is still enforced by user id. |
 | `/internal/*` security | A separate port and listener (`ORCHESTRATOR_INTERNAL_PORT`), not exposed publicly. Off loopback it requires a bearer token (`ORCHESTRATOR_INTERNAL_TOKEN`), which vmagent sends. |
@@ -61,7 +63,7 @@ The "Later" items are not.
 
 ## Current state (summary)
 
-- The orchestrator (`orchestrator/src/cli.ts`, `server.ts`, `mcp.ts`) runs on Fastify 5
+- The orchestrator (`packages/orchestrator/src/cli.ts`, `server.ts`, `mcp.ts`) runs on Fastify 5
   with pino JSON logs to stdout. It has no metrics and no OpenTelemetry, and it is
   deployed as a systemd unit.
 - Per-tool-call logging (`mcp.ts:163`, `:213`) uses `deps.log`, which `cli.ts` never
@@ -123,7 +125,7 @@ whose lifetime is independent of the tool calls that observe it.
 
 ### Implementation
 
-1. **`orchestrator/src/operations.ts`: `OperationTracker`.**
+1. **`packages/orchestrator/src/operations.ts`: `OperationTracker`.**
    - Keeps an in-memory map `instanceId → {op, provider, startedAt, phase, span}`. On
      orchestrator restart, in-flight operations are dropped, by decision.
    - `begin()` opens an `operation.<op>` span **as its own root trace**. The tool-call
@@ -245,7 +247,7 @@ All scrape routes are served **only on the internal listener**.
    - **Conformance test.** An integration test runs the real `systemd-journal-gatewayd`
      in the test container only and compares its responses with the route's for the
      same requests.
-2. **Orchestrator puller: `orchestrator/src/log-puller.ts`.**
+2. **Orchestrator puller: `packages/orchestrator/src/log-puller.ts`.**
    - One loop per running instance (from the same discovery as `/sd`) with a global
      concurrency cap on calls in flight.
    - The first pull for an instance, including after an orchestrator restart, uses
@@ -278,7 +280,7 @@ All scrape routes are served **only on the internal listener**.
 
 ## Workstream 4: Distributed tracing
 
-1. **`orchestrator/src/telemetry.ts`.** Loaded with `node --import` in `npm start`, the
+1. **`packages/orchestrator/src/telemetry.ts`.** Loaded with `node --import` in `npm start`, the
    Dockerfile and the systemd unit.
    - `NodeSDK` with an OTLP HTTP trace exporter and log exporter.
    - Instrumentations: `@fastify/otel`, `instrumentation-undici` (`fetch`),

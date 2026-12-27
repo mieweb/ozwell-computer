@@ -9,6 +9,14 @@ import { URL_, auth, api, exec, fileContent, freshXterm, regionShot, RfbClient, 
 const win = async (id: string) => (await api('GET', `/api/v1/windows/${id}`)).body;
 
 describe('system', () => {
+  it('/session distinguishes desktop state from daemon-account shell access', async () => {
+    const r = await api('GET', '/api/v1/session');
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ state: 'available', backend: 'x11', shell_available: true, user: { name: 'desktop' } });
+    expect(r.body.session_id).toBeTruthy();
+    expect(r.body.session_generation).toBeTruthy();
+  });
+
   it('/displays reports the screen', async () => {
     const r = await api('GET', '/api/v1/displays');
     expect(r.status).toBe(200);

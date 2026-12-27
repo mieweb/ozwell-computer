@@ -18,7 +18,7 @@
 //
 // State is entirely on the containers: environment variables carry the tags and token.
 import type { Computer, CreateOptions, Provider, ProviderFactory } from './types.ts';
-import { computerEnv, createId } from './types.ts';
+import { computerEnv, createId, deviceEnv } from './types.ts';
 
 const T = 'OZWELL_ORCHESTRATOR_';
 const TAG = {
@@ -89,8 +89,10 @@ export class OpensourceServerProvider implements Provider {
     });
     const json: any = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // The Manager may echo invalid fields. Mutating requests can contain enrollment credentials.
+      const message = body === undefined ? json?.error?.message : undefined;
       throw new OpensourceServerError(res.status, json?.error?.code ?? 'error',
-        `opensource-server ${method} ${path}: ${json?.error?.message ?? `HTTP ${res.status}`}`);
+        `opensource-server ${method} ${path}: ${message ?? `HTTP ${res.status}`}`);
     }
     return { status: res.status, data: json?.data as T };
   }
@@ -159,6 +161,7 @@ export class OpensourceServerProvider implements Provider {
     const username = this.ownerMode === 'email' ? await this.usernameFor(opts.owner.email) : undefined;
     const tags: Record<string, string> = {
       ...this.env,
+      ...deviceEnv(opts, hostname),
       [TAG.managed]: 'true',
       [TAG.owner]: opts.owner.id,
       [TAG.ownerEmail]: opts.owner.email ?? '',

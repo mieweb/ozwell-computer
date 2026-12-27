@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { OpensourceServerProvider } from '../src/providers/opensource-server.ts';
-import { providerFromUri } from '../src/providers/index.ts';
+import { OpensourceServerProvider } from '../src/opensource-server.ts';
+import { providerFromUri } from '../src/index.ts';
 
 /** Fake opensource-server API: just enough of /api/v1 for the provider. */
 async function fakeOs() {
@@ -69,8 +69,15 @@ describe('opensource-server provider', () => {
 
   it('creates with a requested id, and refuses a taken or invalid one', async () => {
     const p = make('');
-    const c = await p.create({ owner: { id: 'u-id' }, id: 'admin-box-1' });
+    const c = await p.create({ owner: { id: 'u-id' }, id: 'admin-box-1', enrollment: { origin: 'https://orch.example', token: 'one-use' } });
     expect(c.id).toBe('admin-box-1');
+    expect(os.containers.find(x => x.hostname === c.id)?.environmentVars).toMatchObject({
+      OZWELL_COMPUTER_ORCHESTRATOR_URL: 'https://orch.example',
+      OZWELL_COMPUTER_ENROLLMENT_TOKEN: 'one-use',
+      OZWELL_COMPUTER_DEVICE_NAME: c.id,
+      OZWELL_COMPUTER_PORT: '8080',
+    });
+    expect(JSON.stringify(c)).not.toContain('one-use');
     expect(os.containers.find((x) => x.hostname === 'admin-box-1')).toBeTruthy();
     const before = os.containers.length;
     await expect(p.create({ owner: { id: 'u-id' }, id: 'admin-box-1' })).rejects.toThrow(/already exists/);

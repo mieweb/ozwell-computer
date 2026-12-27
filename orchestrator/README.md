@@ -1,5 +1,7 @@
 # ozwell-computer-orchestrator
 
+This directory deploys the separately released `@mieweb/ozwell-orchestrator` with the X11 lifecycle plugin from [packages/computer-provider](../packages/computer-provider). The existing deployment and rolling-update commands below use provider-only mode. For a combined personal-device and VM deployment, run one device-enabled Orchestrator with a persistent device registry, an HTTPS `ORCHESTRATOR_PUBLIC_URL` reachable from every device, and `ORCHESTRATOR_PROVIDER_MODULE` set to the installed plugin. VM creation issues a one-time invitation scoped to its owner and instance. Existing instances retain their original provider workflow. [Shared Orchestrator](https://github.com/mieweb/ozwell/tree/feature/shared-neb-orchestrator/packages/orchestrator)
+
 One MCP endpoint for a whole Ozwell workspace that gives every user their own
 ozwell-computers. It creates, lists and destroys computers through a pluggable
 provider, and proxies every ozwell-computer tool with an extra `instance_id` argument.
@@ -184,6 +186,8 @@ sequenceDiagram
 ## Run
 
 ```bash
+npm --prefix ../packages/computer-provider ci
+npm --prefix ../packages/computer-provider run build
 npm ci
 cp .env.example .env   # then edit
 npm start
@@ -472,7 +476,7 @@ bin/admin list
 ```
 
 `bin/admin` works from any directory. It loads `orchestrator/.env` when there is one
-(variables already set win; no notice when there isn't), then preloads `src/telemetry.ts`
+(variables already set win; no notice when there isn't), then preloads the shared package’s telemetry module
 so its audit lines and traces are exported like the orchestrator's.
 
 ```
@@ -520,7 +524,7 @@ reported as not found).
 
 ## Providers
 
-`PROVIDER_URI`'s scheme selects a provider (`src/providers/index.ts`). The rest of the
+`PROVIDER_URI`'s scheme selects a provider ([provider plugin](../packages/computer-provider/src/plugin.ts)). The rest of the
 URI, and the environment, are passed to it. A provider implements `list(owner)`, `listAll()`,
 `get(id)`, `create({ owner, displayName })`, `start(id)` and `destroy(id)`. Each computer reports:
 - `id`: provider-generated and DNS-compatible;
@@ -643,3 +647,7 @@ sequenceDiagram
 
 `status` is opensource-server's. The orchestrator polls `/health` on the internal URL
 (`https://ozc-xxxx.<domain>` or `http://<ipv4>:8080`) until the computer answers.
+
+### Release the provider
+
+The X11 plugin and its appliance tool catalog ship together as `@mieweb/ozwell-computer-provider`. Its npm trusted publisher is this repository's `publish-provider.yml`. Tag the main commit `provider-v<version>` and dispatch **Publish X11 lifecycle provider** on that tag. Deploy a matching appliance and scoped Neb release before enabling enrollment for newly provisioned instances. For the existing stateless Compose stack, the wrapper keeps device mode off. A device-enabled deployment needs one router replica, persistent SQLite storage and an externally reachable HTTPS origin.

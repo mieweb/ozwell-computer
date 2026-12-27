@@ -57,11 +57,11 @@ flowchart TB
 ```
 
 1. **Orchestrator** ([orchestrator/](orchestrator/README.md)): the single MCP endpoint
-   most clients use. It is stateless and per user: it adds `list_computers`,
+   most clients use. In provider-only mode, it is stateless and per user: it adds `list_computers`,
    `create_computer`, `get_computer` and `destroy_computer`, and proxies every
    ozwell-computer tool with an extra `instance_id`. It authenticates Ozwell with a
    pre-shared key and scopes every call to `X-Ozwell-User-Id`.
-2. **Provider** ([orchestrator/src/providers/](orchestrator/src/providers/types.ts)): the
+2. **Provider** ([packages/computer-provider/](packages/computer-provider/src/types.ts)): the
    adapter to a computer runtime, selected by `PROVIDER_URI`'s scheme. It implements
    `list(owner)`, `get(id)`, `create({ owner, displayName })` and `destroy(id)`, and keeps
    all state (owner, metadata, URLs, token) on the containers themselves. `docker` and
@@ -74,6 +74,10 @@ flowchart TB
    port serves the noVNC viewer for people, the JSON API and the MCP server for agents,
    all behind one access token. It talks to X directly and runs the VNC server
    in-process.
+
+### Pair this appliance with a shared Orchestrator
+
+The general Orchestrator and Neb are maintained in [mieweb/ozwell](https://github.com/mieweb/ozwell). In device mode, the provisioned appliance’s existing service connects outbound and registers its X11 display as a device. Agents discover a physical or VM desktop with `list_devices`, call `acquire_device`, pass the lease ID and fence to `device_call`, and finish with `release_device`. The appliance enforces the lease across routed calls, its direct APIs and the viewer. A separately shared OS shell runs with the provisioning user’s permissions. Docker supports create, start, stop and destroy. The opensource-server Manager API supports restart and destroy after creation. [Provider deployment and migration](orchestrator/README.md)
 
 ## Run the container
 

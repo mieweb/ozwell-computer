@@ -1,3 +1,4 @@
+import { applianceSession } from '../appliance-session.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
@@ -79,6 +80,21 @@ export function principalOf(req: FastifyRequest) {
 
 export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) {
   const { desktop, config } = ctx;
+
+  app.get('/api/v1/session', {
+    schema: {
+      tags: ['system'], summary: 'Daemon user, OS session, desktop lock state and independent shell access',
+      response: { 200: obj('Current login session', {
+        state: prop('string', 'Desktop availability', { enum: ['available', 'locked', 'inactive', 'unavailable', 'unknown'] }),
+        session_id: prop('string', 'OS session or display identifier'), session_generation: prop('string', 'Login/daemon generation'),
+        reason: prop('string', 'Why desktop use is unavailable'),
+        user: record('Account running this daemon', { id: prop('string', 'OS account identifier'), name: prop('string', 'OS account name') }),
+        backend: prop('string', 'Backend', { enum: ['x11'] }), shell_available: prop('boolean', 'Shell/files are enabled for the daemon account, independently of desktop lock'),
+        desktop_available: prop('boolean', 'A shared desktop is currently available'), files_available: prop('boolean', 'The owner has shared file tools'),
+        shared_assets: prop('array', 'Owner-selected shared asset types', { items: { type: 'string', enum: ['desktop', 'shell', 'files'] } }),
+      }, { required: ['state', 'session_id', 'session_generation', 'user', 'backend', 'shell_available'] }), ...errors },
+    },
+  }, async () => applianceSession(ctx));
 
   // Polled by healthchecks every few seconds: never logged.
   app.get('/health', { schema: { hide: true }, logLevel: 'silent' }, async (_req, reply) => {

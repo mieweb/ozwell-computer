@@ -1,0 +1,22 @@
+{
+  "name": "@mieweb/ozwell-computer-provider",
+  "version": "0.1.0",
+  "description": "Docker and opensource-server providers for Ozwell's X11 appliance",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./dist/plugin.js",
+  "files": ["dist"],
+  "engines": {"node": ">=24"},
+  "publishConfig": {"access": "public"},
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('../../docs/mcp-tools.json','dist/mcp-tools.json')\"",
+    "prepack": "npm run build",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "fastify": "^5.12.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
+  }
+}

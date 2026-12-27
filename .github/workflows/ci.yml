@@ -35,8 +35,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run test:unit
       - run: npm run build
+      - run: npm run test:unit
       - name: MCP tool catalog is up to date
         run: npm run mcp-tools && git diff --exit-code docs/mcp-tools.json
 
@@ -51,10 +51,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-          cache-dependency-path: orchestrator/package-lock.json
+          cache-dependency-path: |
+            orchestrator/package-lock.json
+            packages/computer-provider/package-lock.json
+      - name: Build and test the lifecycle provider
+        working-directory: packages/computer-provider
+        run: npm ci && npm run build && npm test
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: node bin/orchestrator --version
 
   image:
     env:

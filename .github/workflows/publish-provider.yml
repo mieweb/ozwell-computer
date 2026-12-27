@@ -1,0 +1,29 @@
+name: Publish X11 lifecycle provider
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/computer-provider
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Verify provider tag
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$GITHUB_REF" = "refs/tags/provider-v$version"
+          git merge-base --is-ancestor HEAD origin/main
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm publish --access public --provenance

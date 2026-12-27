@@ -1,3 +1,4 @@
+import { localSocket } from '../desktop-access.js';
 import { connect } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
@@ -12,6 +13,7 @@ export function parseExternal(backend: string): { host: string; port: number } |
 /** Proxy a WebSocket to a TCP VNC server (no websockify needed). */
 function bridgeTcp(ws: WebSocket, host: string, port: number) {
   const sock = connect({ host, port });
+  const closed = new Promise<void>(resolve => sock.once('close', () => resolve()));
   sock.on('data', (d) => {
     if (ws.readyState !== 1) return;
     ws.send(d, { binary: true });
@@ -22,6 +24,7 @@ function bridgeTcp(ws: WebSocket, host: string, port: number) {
   sock.on('error', () => { clearInterval(drain); ws.close(1011, 'backend unavailable'); });
   ws.on('message', (d: Buffer) => sock.write(d));
   ws.on('close', () => { clearInterval(drain); sock.destroy(); });
+  return closed;
 }
 
 export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
@@ -30,8 +33,10 @@ export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/websockify', { websocket: true, schema: { hide: true } }, (socket, req) => {
     const ws = socket as unknown as WebSocket;
-    if (external) return bridgeTcp(ws, external.host, external.port);
-    let session: RfbSession;
+    let session: RfbSession | undefined;
+    let backendClosed: Promise<void> | undefined;
+    if (!localSocket(ctx.desktopAccess, ws, () => backendClosed ?? session?.inputDrained())) return;
+    if (external) { backendClosed = bridgeTcp(ws, external.host, external.port); return; }
     try {
       const q = req.query as Record<string, string>;
       const viewOnly = config.viewOnly || q.view_only === '1';
@@ -46,9 +51,9 @@ export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
     }
     ws.on('message', (d: Buffer | ArrayBuffer | Buffer[]) => {
       const buf = Buffer.isBuffer(d) ? d : Array.isArray(d) ? Buffer.concat(d) : Buffer.from(d);
-      session.feed(buf);
+      session?.feed(buf);
     });
-    ws.on('close', () => session.close('client closed'));
-    ws.on('error', () => session.close('socket error'));
+    ws.on('close', () => session?.close('client closed'));
+    ws.on('error', () => session?.close('socket error'));
   });
 }

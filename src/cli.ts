@@ -6,7 +6,8 @@ import { HELP, loadConfig, sessionEnv, type Config } from './config.js';
 import { resolveToken } from './auth/token.js';
 import { redactUrl } from './auth/plugin.js';
 import { Desktop } from './desktop.js';
-import { buildServer, VERSION } from './server.js';
+import { applianceConnector } from './device-connector.js';
+import { buildServer, VERSION, type AppContext } from './server.js';
 import { A11y } from './a11y/atspi.js';
 import { ptyAvailable } from './process/pty.js';
 import { Updater } from './update.js';
@@ -162,6 +163,9 @@ async function main() {
     tokenSource = t.source;
   }
 
+  // Capture the one-time device invitation before starting any child process.
+  const pairingKey = process.env.OZWELL_COMPUTER_ENROLLMENT_TOKEN;
+  delete process.env.OZWELL_COMPUTER_ENROLLMENT_TOKEN;
   const xvfb = offline ? null : await maybeSpawnXvfb(config, log);
   // A fresh Xvfb has no XSETTINGS provider: serve the saved (xfconf) theme on it.
   if (xvfb) await ensureSettingsDaemon(config.display).catch((e) => log.warn({ err: (e as Error).message }, 'cannot serve the desktop theme'));
@@ -171,7 +175,10 @@ async function main() {
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
   // Firefox's extension connects here for the cookie API (exec-gated, like file access).
   const browser = offline || !config.exec ? null : new BrowserBridge(browserSocketPath(), log);
-  const app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
+  const ctx: AppContext = { config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log };
+  const device = offline ? undefined : await applianceConnector(ctx, process.env);
+  ctx.desktopAccess = device?.broker;
+  const app = await buildServer(ctx);
 
   if (args.printMcpTools) {
     // The catalog the orchestrator proxies (orchestrator/ reads docs/mcp-tools.json).
@@ -185,7 +192,10 @@ async function main() {
   await desktop.start();
   void updater?.start();
   if (browser) await browser.listen().catch((e) => log.warn({ err: (e as Error).message, path: browser.path }, 'browser bridge unavailable: cannot listen'));
-  await app.listen({ port: config.port, host: config.host });
+  // Recover the local lease ledger before allowing the first viewer or direct API request.
+  await device?.connector.start(pairingKey);
+  try { await app.listen({ port: config.port, host: config.host }); }
+  catch (error) { await device?.connector.stop(); throw error; }
 
   const addr = app.server.address();
   const port = typeof addr === 'object' && addr ? addr.port : config.port;
@@ -215,7 +225,9 @@ async function main() {
     log.info({ sig }, 'shutting down');
     const t = setTimeout(() => process.exit(1), 5000);
     t.unref();
-    await app.close().catch(() => undefined);
+    const closing = app.close();
+    await device?.connector.stop();
+    await closing.catch(() => undefined);
     updater?.stop();
     await browser?.close();
     await desktop.stop();

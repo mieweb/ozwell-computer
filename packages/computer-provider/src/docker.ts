@@ -15,7 +15,7 @@
 import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { Computer, CreateOptions, Provider, ProviderFactory } from './types.ts';
-import { computerEnv, createId } from './types.ts';
+import { computerEnv, createId, deviceEnv } from './types.ts';
 
 const L = 'org.mieweb.ozwell-computer.';
 const LABEL = {
@@ -146,7 +146,7 @@ export class DockerProvider implements Provider {
       Image: this.image,
       Hostname: id,
       Tty: true,
-      Env: Object.entries({ ...this.env, OZWELL_COMPUTER_TOKEN: token }).map(([k, v]) => `${k}=${v}`),
+      Env: Object.entries({ ...this.env, ...deviceEnv(opts, id), OZWELL_COMPUTER_TOKEN: token }).map(([k, v]) => `${k}=${v}`),
       Labels: {
         [LABEL.managed]: 'true',
         [LABEL.owner]: opts.owner.id,
@@ -173,7 +173,7 @@ export class DockerProvider implements Provider {
       await this.pull();
       r = await this.api.call('POST', path, body);
     }
-    if (r.status >= 300) throw new Error(`docker create: HTTP ${r.status}: ${r.data?.message ?? r.data}`);
+    if (r.status >= 300) throw new Error(`docker create: HTTP ${r.status}`); // Daemon errors may echo environment values.
     await this.api.ok('POST', `/containers/${id}/start`);
     const c = await this.get(id);
     if (!c) throw new Error(`container ${id} vanished after start`);
@@ -181,12 +181,24 @@ export class DockerProvider implements Provider {
   }
 
   async start(id: string): Promise<Computer> {
+    if (!(await this.get(id))) throw new Error(`managed container ${id} not found`);
     const r = await this.api.call('POST', `/containers/${encodeURIComponent(id)}/start`);
     // 304: already running
     if (r.status >= 300 && r.status !== 304) throw new Error(`docker start ${id}: HTTP ${r.status}: ${r.data?.message ?? r.data}`);
     const c = await this.get(id);
     if (!c) throw new Error(`container ${id} vanished after start`);
     return c;
+  }
+
+  async stop(id: string): Promise<Computer> {
+    const current = await this.get(id);
+    if (!current) throw new Error(`managed container ${id} not found`);
+    if (current.stopped) return current;
+    const r = await this.api.call('POST', `/containers/${encodeURIComponent(id)}/stop`);
+    if (r.status >= 300 && r.status !== 304) throw new Error(`docker stop ${id}: HTTP ${r.status}`);
+    const stopped = await this.get(id);
+    if (!stopped) throw new Error(`container ${id} vanished after stop`);
+    return stopped;
   }
 
   private async pull() {
