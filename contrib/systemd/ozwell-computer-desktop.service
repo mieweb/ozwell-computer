@@ -13,8 +13,8 @@ PAMName=ozwell-computer
 Environment=XDG_SESSION_TYPE=x11 XDG_SESSION_CLASS=user DISPLAY=:0
 WorkingDirectory=~
 Environment=OZWELL_COMPUTER_SCREEN=1920x1080x24
-# Apps expose AT-SPI (GNOME_ACCESSIBILITY=1: Firefox and others only do when told an AT
-# is present), as in ozwell-computer.service.
+# Apps expose AT-SPI (GNOME_ACCESSIBILITY=1: GTK apps only do when told an AT is present),
+# as in ozwell-computer.service.
 Environment=GNOME_ACCESSIBILITY=1 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=0 QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
 EnvironmentFile=-/etc/default/ozwell-computer
 # Xsession runs the distribution's session setup (D-Bus, accessibility modules, exporting

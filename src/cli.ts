@@ -13,6 +13,9 @@ import { Updater } from './update.js';
 import { ensureSettingsDaemon } from './theme.js';
 import { BrowserBridge } from './browser/bridge.js';
 import { browserSocketPath } from './browser/protocol.js';
+import { importFirefoxSession } from './browser/firefox-import.js';
+import { launchDetached } from './routes/windows.js';
+import { parseWindowId } from './x11/windows.js';
 
 /**
  * Mirror of our output onto a terminal named by OZWELL_COMPUTER_CONSOLE. The container's
@@ -169,7 +172,7 @@ async function main() {
   const a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, desktop);
   const updater = offline ? null
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
-  // Firefox's extension connects here for the cookie API (exec-gated, like file access).
+  // Chromium's extension connects here for the cookie API (exec-gated, like file access).
   const browser = offline || !config.exec ? null : new BrowserBridge(browserSocketPath(), log);
   const app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
 
@@ -207,6 +210,15 @@ async function main() {
     log.info(`viewer: ${base}?token=<OZWELL_COMPUTER_TOKEN>`);
   }
   if (config.open) openInBrowser(openUrl, log);
+  // Earlier versions drove Firefox: bring its tabs and cookies over to Chromium, once.
+  if (browser && config.firefoxImport) {
+    const windows = {
+      list: () => desktop.ctl().windows.list(),
+      close: (id: string) => desktop.ctl().windows.close(parseWindowId(id)),
+    };
+    void importFirefoxSession({ bridge: browser, log, windows, launch: (command, args) => launchDetached(desktop.x.displayName, command, args) })
+      .catch((e) => log.warn({ err: (e as Error).message }, 'firefox import failed'));
+  }
 
   let stopping = false;
   const stop = async (sig: string) => {

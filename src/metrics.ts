@@ -298,7 +298,7 @@ function commandName(pid: string): string | null {
 
 /**
  * Per command name: PSS (shared pages split between sharers, so sums are meaningful for
- * multi-process apps like Firefox), RSS, and peak RSS (VmHWM), for processes this user can read.
+ * multi-process apps like browsers), RSS, and peak RSS (VmHWM), for processes this user can read.
  */
 function processMemory(): Map<string, { pss: number; rss: number; hwm: number; count: number }> {
   const out = new Map<string, { pss: number; rss: number; hwm: number; count: number }>();

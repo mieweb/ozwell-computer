@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Ozwell Computer",
+  "description": "Lets the ozwell-computer server (and the agents using it) read and set this browser's cookies.",
+  "version": "2.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtx0UDvbaYNeNSKg55DDkheMNoK0ApAWZxTisE6Ug+sWxQRRxshOfuyMV0QD+Y9MdXDwWNfo/3N7LNWvzYsGhFDrC+sVn9a/40X4ImXUkMTQiSNpOZAmeT5V5WtBxLIDI2Ri12rR0gxP/7ALWAMazZsN/HMyfWHyb6cg06/ud5zO373R1Wb3QnMR27UlLVqYs9jmAeUcGIHJm4NO23OD3WCb9O8c8lzkQq2BrptkHDXtyvA2PGuI/71UQSL9EwkyEKVFFN1s45H6dDiDsJ7aloyEdhuBYgPtFkop1/Lb8bg6Ir3tJiQCu/pnuJ+Xc8dE1T+cY79zWBdi9R/NbtEc7awIDAQAB",
+  "permissions": ["alarms", "cookies", "nativeMessaging", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" }
+}
