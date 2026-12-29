@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { buildServer } from '../src/server.ts';
 import { InstanceClient } from '../src/instance-client.ts';
@@ -331,6 +331,40 @@ describe('trusted workers', () => {
       expect(target.calls.map(c => c.sid)).toEqual([shared ? 'sess-1' : 'sess-2']);
       expect(target.ended).toEqual(shared ? [] : ['sess-1']);
     } finally { release(); client.close(); await target.app.close(); }
+  });
+
+  it.each(['cancelled', 'malformed'])('releases the session from headers when the initialize body is %s', async mode => {
+    const client = new InstanceClient();
+    const cancel = new AbortController();
+    const fetcher = vi.spyOn(globalThis, 'fetch');
+    let reading = false;
+    fetcher.mockImplementationOnce(async (_url, opts) => {
+      const res = new Response('{"result":', {
+        headers: { 'mcp-session-id': 'issued', 'x-ozwell-multi-agent': '1' },
+      });
+      if (mode === 'cancelled') {
+        res.text = () => new Promise((_, reject) => {
+          reading = true;
+          opts!.signal!.addEventListener('abort', () => reject(new Error('interrupted')), { once: true });
+        });
+      }
+      return res;
+    }).mockResolvedValue(new Response(null, { status: 204 }));
+    try {
+      const result = client.callTool('key', 'http://fixture.invalid', 'token', 'example', 'click', {}, 'worker', cancel.signal);
+      if (mode === 'cancelled') {
+        await expect.poll(() => reading).toBe(true);
+        cancel.abort();
+      }
+      await expect(result).rejects.toThrow();
+      await expect.poll(() => fetcher.mock.calls.length).toBe(2);
+      expect(fetcher.mock.calls[1]).toMatchObject(['http://fixture.invalid/mcp', {
+        method: 'DELETE', redirect: 'error', headers: {
+          authorization: 'Bearer token', 'mcp-session-id': 'issued',
+          'mcp-protocol-version': '2025-06-18', 'x-ozwell-worker-id': 'worker',
+        },
+      }]);
+    } finally { client.close(); fetcher.mockRestore(); }
   });
 
   it('closes each rejected transport without initializing or forwarding work when isolation is unconfirmed', async () => {

@@ -91,11 +91,15 @@ export class InstanceClient {
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       if (res.status === 503) throw new InstanceError('target_unavailable', 'the computer is unavailable (HTTP 503)', true);
-      return { res, msg: null };
     }
+    return res;
+  }
+
+  private async readMessage(res: Response) {
+    if (!res.ok) return null;
     const text = await res.text();
     const json = text.trimStart().startsWith('{') ? text : text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('');
-    return { res, msg: json ? JSON.parse(json) : null };
+    return json ? JSON.parse(json) : null;
   }
 
   private async open(url: string, token: string, clientName: string, workerId: string | undefined, signal: AbortSignal): Promise<Session> {
@@ -103,21 +107,30 @@ export class InstanceClient {
       jsonrpc: '2.0', id: ++this.seq, method: 'initialize',
       params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: clientName, version: '1' } },
     }, undefined, workerId, signal);
-    if (init.res.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
-    const id = init.res.headers.get('mcp-session-id');
-    if (!init.res.ok || !id) throw new InstanceError('target_unavailable', `MCP initialize failed (HTTP ${init.res.status})`);
-    const s: Session = { id, workerId, active: 0, protocol: init.msg?.result?.protocolVersion ?? PROTOCOL, lastUsed: Date.now(), url, token };
+    if (init.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
+    const id = init.headers.get('mcp-session-id');
+    if (!init.ok || !id) {
+      if (init.ok) await init.body?.cancel().catch(() => undefined);
+      throw new InstanceError('target_unavailable', `MCP initialize failed (HTTP ${init.status})`);
+    }
+    // The server allocates a transport before the body arrives. Keep the
+    // requested protocol for cleanup until the response confirms a version.
+    const s: Session = { id, workerId, active: 0, protocol: PROTOCOL, lastUsed: Date.now(), url, token };
     try {
+      const msg = await this.readMessage(init);
+      if (!msg?.result) throw new InstanceError('target_unavailable', 'MCP initialize returned no result');
+      s.protocol = msg.result.protocolVersion ?? PROTOCOL;
       // A legacy computer may have allocated a transport but ignored the worker header.
-      if (workerId && init.res.headers.get('x-ozwell-multi-agent') !== '1')
+      if (workerId && init.headers.get('x-ozwell-multi-agent') !== '1')
         throw new InstanceError('target_unavailable', 'This computer does not support worker isolation.');
       const ready = await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s, workerId, signal);
-      if (!ready.res.ok) throw new InstanceError('target_unavailable', `MCP initialized notification failed (HTTP ${ready.res.status})`);
+      if (!ready.ok) throw new InstanceError('target_unavailable', `MCP initialized notification failed (HTTP ${ready.status})`);
+      await this.readMessage(ready);
       return s;
     } catch (err) {
       // This transport will never reach the cache or its idle reaper. Only
       // release a session issued by the original endpoint.
-      if (!init.res.redirected) await this.end(s);
+      if (!init.redirected) await this.end(s);
       throw err;
     }
   }
@@ -169,6 +182,7 @@ export class InstanceClient {
       s.active++;
       const current = s;
       const r = await this.post(url, token, { jsonrpc: '2.0', id: ++this.seq, method: 'tools/call', params }, s, workerId, signal)
+        .then(async res => ({ res, msg: await this.readMessage(res) }))
         .finally(() => { current.active--; current.lastUsed = Date.now(); });
       if (r.res.status === 404 || r.res.status === 400) { this.sessions.delete(key); continue; } // session gone: re-init once
       // Token rejected before anything ran (e.g. a different computer now at this address).
