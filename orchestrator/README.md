@@ -28,11 +28,17 @@ computers and use session and leased desktop tools. Keep lifecycle calls
 and login links on the host connection without a worker header. The proxy
 rejects worker calls to older computers that cannot confirm isolation.
 
+Give each in-flight tool call a distinct JSON-RPC ID within the same user and
+worker. Send `notifications/cancelled` with that ID and the same authenticated
+headers to withdraw a desktop wait. With multiple replicas, route a worker's
+calls and cancellations to the same replica. The in-flight request table is
+local to each process.
+
 ## How it works
 
-- **Stateless.** Every MCP request is handled independently. Who owns which computer,
-  their metadata, URLs and access token all live in the provider (for Docker: container
-  labels and env), so restarting or replicating the orchestrator loses nothing.
+- **Computer ownership.** The provider stores ownership, metadata, URLs and
+  access tokens. Docker uses container labels and environment variables.
+  Restarting the orchestrator preserves this information.
 - **Per user.** Ozwell calls with one workspace-wide configuration, plus
   `X-Ozwell-User-Id` (required), `X-Ozwell-User-Email` and `X-Ozwell-User-Name`. Every
   tool is scoped to that user id: other users' computers are reported as not found.

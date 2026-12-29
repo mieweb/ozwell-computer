@@ -69,9 +69,12 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     }
   });
 
+  // Notifications arrive on a different POST from the original tool call.
+  // Share only in-flight cancellation state within this server.
+  const workerCalls = new Map<string, AbortController>();
   const handle = async (req: FastifyRequest, reply: any) => {
     const user = requesterOf(req)!;
-    const server = buildMcpServer(deps, user);
+    const server = buildMcpServer(deps, user, workerCalls);
     // Stateless mode: no MCP session; each request stands alone. Responses are SSE, not
     // buffered JSON, so headers go out immediately: clients such as Ozwell abort if
     // headers take longer than 15 s, and tool calls (run_command, apps) often do.

@@ -3,7 +3,7 @@
 // from Ozwell's headers on that request, and computers are looked up in the provider.
 import { existsSync, readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, CancelledNotificationSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { observedUser, type Computer, type Provider, type Requester } from './providers/types.ts';
 import { INVALID_REQUEST_CODES, InstanceClient, InstanceError } from './instance-client.ts';
 import { SpanStatusCode, trace, type Span } from '@opentelemetry/api';
@@ -223,7 +223,7 @@ function finishToolSpan(span: Span, result: any): { outcome: 'ok' | 'error'; rea
   return reason ? { outcome: 'error', reason } : { outcome: 'ok' };
 }
 
-export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server {
+export function buildMcpServer(deps: OrchestratorDeps, user: Requester, workerCalls: Map<string, AbortController>): Server {
   const { provider, client } = deps;
   const worker = user.workerId;
   const view = (c: Computer) => worker ? { ...describe(c), viewer_url: null } : describe(c);
@@ -302,6 +302,13 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...management, ...proxied] }));
 
+  // Keep numeric and string IDs distinct. Only the authenticated host can
+  // select the user and worker for both the call and its cancellation.
+  const callKey = (id: string | number) => JSON.stringify([user.id, worker, id]);
+  if (worker) server.setNotificationHandler(CancelledNotificationSchema, ({ params }) => {
+    if (params.requestId !== undefined) workerCalls.get(callKey(params.requestId))?.abort();
+  });
+
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
     const args = (req.params.arguments ?? {}) as Record<string, unknown>;
@@ -316,7 +323,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
       const t0 = performance.now();
       let end: { outcome: string; reason?: string } = { outcome: 'error', reason: 'internal' };
       try {
-        const result = await callTool(name, args, extra.signal);
+        const result = await dispatch(name, args, extra.requestId, extra.signal);
         end = finishToolSpan(span, result);
         return result;
       } finally {
@@ -325,6 +332,19 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
       }
     });
   });
+
+  async function dispatch(name: string, args: Record<string, unknown>, id: string | number, signal: AbortSignal) {
+    if (!worker) return callTool(name, args, signal);
+    const key = callKey(id);
+    if (workerCalls.has(key)) return fail('invalid_request', 'Worker request ID already in use.');
+    const controller = new AbortController();
+    workerCalls.set(key, controller);
+    try {
+      return await callTool(name, args, AbortSignal.any([signal, controller.signal]));
+    } finally {
+      workerCalls.delete(key);
+    }
+  }
 
   const callTool = async (name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<any> => {
     if (worker && !proxiedNames.has(name) && !management.some(t => t.name === name)) return fail('invalid_request', 'Tool unavailable to a worker.');

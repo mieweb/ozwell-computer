@@ -21,6 +21,7 @@ const catalog: ToolDef[] = [
 /** Fake ozwell-computer MCP endpoint: records calls, checks its token. */
 async function fakeInstance(token: string, port = 0, multiAgent = true) {
   const workers = new Map<string, string | undefined>();
+  const waiting = new Set<string>();
   const calls: Array<{ name: string; args: any; client: string; worker?: string; sid?: string }> = [];
   const clients = new Map<string, string>();
   const app = Fastify();
@@ -39,6 +40,15 @@ async function fakeInstance(token: string, port = 0, multiAgent = true) {
     if (worker !== workers.get(sid)) return reply.code(403).send();
     if (m.method === 'notifications/initialized') return reply.code(202).send();
     if (m.method === 'tools/call') {
+      if (m.params.name === 'wait_for_computer' && worker) {
+        waiting.add(worker);
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 3000);
+          reply.raw.once('close', () => { clearTimeout(timer); resolve(); });
+        });
+        waiting.delete(worker);
+        if (reply.raw.destroyed) return;
+      }
       if (m.params.name === 'slow') await new Promise((r) => setTimeout(r, 1500));
       calls.push({ name: m.params.name, args: m.params.arguments, client: clients.get(sid) ?? '', ...(worker && { worker, sid }) });
       return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `did ${m.params.name}` }] } });
@@ -48,7 +58,7 @@ async function fakeInstance(token: string, port = 0, multiAgent = true) {
   app.delete('/mcp', async (_r, reply) => reply.code(200).send());
   app.get('/health', async (_r, reply) => reply.code(204).send());
   await app.listen({ port, host: '127.0.0.1' });
-  return { app, calls, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
+  return { app, calls, waiting, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
 }
 
 /** In-memory provider; every computer points at the fake instance. */
@@ -101,7 +111,8 @@ let provider: ReturnType<typeof memoryProvider>;
 let app: FastifyInstance;
 let base: string;
 
-async function rpc(user: string | null, method: string, params: object = {}, auth = PSK, extra: Record<string, string> = {}) {
+let sequence = 0;
+async function rpc(user: string | null, method: string, params: object = {}, auth = PSK, extra: Record<string, string> = {}, id: number | string = ++sequence) {
   const r = await fetch(`${base}/mcp`, {
     method: 'POST',
     headers: {
@@ -110,7 +121,7 @@ async function rpc(user: string | null, method: string, params: object = {}, aut
       ...(user ? { 'x-ozwell-user-id': user, 'x-ozwell-user-name': `Name of ${user}` } : {}),
       ...extra,
     },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: method.startsWith('notifications/') ? undefined : id, method, params }),
   });
   const ct = r.headers.get('content-type') ?? '';
   const raw = await r.text();
@@ -134,6 +145,7 @@ beforeAll(async () => {
     ...catalog.slice(0, 2),
     { name: 'click', inputSchema: { type: 'object', properties: { x: {}, y: {}, lease_id: {} }, required: ['x', 'y', 'lease_id'] } },
     { name: 'create_session', inputSchema: { type: 'object', properties: {} } },
+    { name: 'wait_for_computer', inputSchema: { type: 'object', properties: {} } },
   ];
   app = await buildServer({ provider, catalog, multiAgentCatalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, cache: null });
   await app.listen({ port: 0, host: '127.0.0.1' });
@@ -228,7 +240,7 @@ describe('trusted workers', () => {
     const { instance_id } = (await tool(user, 'create_computer')).data;
     const a = identity('a'), b = identity('b');
     const listed = (await rpc(user, 'tools/list', {}, PSK, a)).body.result.tools;
-    expect(listed.map((t: any) => t.name)).toEqual(['list_computers', 'get_computer', 'screenshot', 'slow', 'click', 'create_session']);
+    expect(listed.map((t: any) => t.name)).toEqual(['list_computers', 'get_computer', 'screenshot', 'slow', 'click', 'create_session', 'wait_for_computer']);
     expect(listed.find((t: any) => t.name === 'click').inputSchema.required).toContain('lease_id');
     for (const name of ['get_computer', 'list_computers']) {
       const r = await tool(user, name, { instance_id }, a);
@@ -254,6 +266,29 @@ describe('trusted workers', () => {
     expect((await tool('someone-else', 'create_session', { instance_id }, a)).isError).toBe(true);
     expect((await rpc(user, 'tools/list', {}, PSK, identity('a/b'))).status).toBe(400);
     expect((await rpc(user, 'tools/list', {}, 'wrong', a)).status).toBe(401);
+  });
+
+  it('cancels a desktop wait from a separate POST only for the matching user, worker and request ID', async () => {
+    const user = 'cancel-owner';
+    const { instance_id } = (await tool(user, 'create_computer')).data;
+    const worker = identity('queued');
+    const wait = () => rpc(user, 'tools/call', { name: 'wait_for_computer', arguments: { instance_id } }, PSK, worker, 0);
+    const cancel = (owner: string, id: string, requestId: string | number) =>
+      rpc(owner, 'notifications/cancelled', { requestId }, PSK, identity(id));
+    const pending = wait();
+    await expect.poll(() => instance.waiting.has('queued')).toBe(true);
+    for (const response of await Promise.all([
+      cancel('different-user', 'queued', 0), cancel(user, 'other', 0), cancel(user, 'queued', '0'),
+    ])) expect(response.status).toBe(202);
+    expect(instance.waiting.has('queued')).toBe(true);
+    const duplicate = await rpc(user, 'tools/call', { name: 'screenshot', arguments: { instance_id } }, PSK, worker, 0);
+    expect(duplicate.body.result.isError).toBe(true);
+    expect((await cancel(user, 'queued', 0)).status).toBe(202);
+    await expect.poll(() => instance.waiting.has('queued')).toBe(false);
+    expect((await pending).body.result.isError).toBe(true);
+    // A completed request must leave no cancellation state behind.
+    const next = await rpc(user, 'tools/call', { name: 'screenshot', arguments: { instance_id } }, PSK, worker, 0);
+    expect(next.body.result.content[0].text).toBe('did screenshot');
   });
 
   it('refuses to forward work to an instance that ignores isolation headers', async () => {
