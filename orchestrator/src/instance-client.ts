@@ -17,6 +17,7 @@ const IDLE_MS = 5 * 60_000;
 // Longer than any tool's own limit (run_command allows timeout_ms up to 10 min).
 const CALL_TIMEOUT_MS = 11 * 60_000;
 
+interface Opening { promise: Promise<Session>; controller: AbortController; waiters: number }
 interface Session { id: string; protocol: string; lastUsed: number; active: number; url: string; token: string; workerId?: string }
 
 /** JSON-RPC codes for a malformed request (invalid request, unknown method, invalid params). */
@@ -33,9 +34,24 @@ export class InstanceError extends Error {
   constructor(reason: string, message: string, unreachable = false) { super(message); this.reason = reason; this.unreachable = unreachable; }
 }
 
+const cancelled = () => new InstanceError('target_unavailable', 'Tool call cancelled.');
+
+/** Each caller may stop waiting independently of the shared initialization. */
+async function waitForOpen(pending: Promise<Session>, signal?: AbortSignal) {
+  if (!signal) return pending;
+  if (signal.aborted) throw cancelled();
+  let abort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(cancelled());
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try { return await Promise.race([pending, stopped]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
 export class InstanceClient {
   private sessions = new Map<string, Session>();
-  private opening = new Map<string, Promise<Session>>();
+  private opening = new Map<string, Opening>();
   private seq = 0;
   private reaper: NodeJS.Timeout;
 
@@ -49,6 +65,8 @@ export class InstanceClient {
 
   close() {
     clearInterval(this.reaper);
+    for (const entry of this.opening.values()) entry.controller.abort();
+    this.opening.clear();
     for (const s of this.sessions.values()) void this.end(s);
     this.sessions.clear();
   }
@@ -80,11 +98,11 @@ export class InstanceClient {
     return { res, msg: json ? JSON.parse(json) : null };
   }
 
-  private async open(url: string, token: string, clientName: string, workerId?: string): Promise<Session> {
+  private async open(url: string, token: string, clientName: string, workerId: string | undefined, signal: AbortSignal): Promise<Session> {
     const init = await this.post(url, token, {
       jsonrpc: '2.0', id: ++this.seq, method: 'initialize',
       params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: clientName, version: '1' } },
-    }, undefined, workerId);
+    }, undefined, workerId, signal);
     if (init.res.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
     const id = init.res.headers.get('mcp-session-id');
     if (!init.res.ok || !id) throw new InstanceError('target_unavailable', `MCP initialize failed (HTTP ${init.res.status})`);
@@ -93,7 +111,7 @@ export class InstanceClient {
       // A legacy computer may have allocated a transport but ignored the worker header.
       if (workerId && init.res.headers.get('x-ozwell-multi-agent') !== '1')
         throw new InstanceError('target_unavailable', 'This computer does not support worker isolation.');
-      const ready = await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s);
+      const ready = await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s, workerId, signal);
       if (!ready.res.ok) throw new InstanceError('target_unavailable', `MCP initialized notification failed (HTTP ${ready.res.status})`);
       return s;
     } catch (err) {
@@ -114,18 +132,34 @@ export class InstanceClient {
   /** Call a tool on an instance; returns the MCP CallToolResult. */
   async callTool(key: string, url: string, token: string, clientName: string, name: string, args: Record<string, unknown>, workerId?: string, signal?: AbortSignal): Promise<any> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal?.aborted) throw cancelled();
       let s = this.sessions.get(key);
       if (!s || s.url !== url || s.token !== token || s.workerId !== workerId) {
         // Parallel first calls from one worker must share a single transport.
         // Otherwise a discarded connection can hold a lease until the idle reaper runs.
         let pending = this.opening.get(key);
         if (!pending) {
-          pending = this.open(url, token, clientName, workerId).finally(() => this.opening.delete(key));
+          const controller = new AbortController();
+          const promise = this.open(url, token, clientName, workerId, controller.signal).then(session => {
+            // Own the completed transport here, even if the last caller just left.
+            if (controller.signal.aborted) void this.end(session);
+            else this.sessions.set(key, session);
+            return session;
+          }).finally(() => {
+            if (this.opening.get(key) === pending) this.opening.delete(key);
+          });
+          pending = { promise, controller, waiters: 0 };
           this.opening.set(key, pending);
         }
-        s = await pending;
+        pending.waiters++;
+        try { s = await waitForOpen(pending.promise, signal); }
+        finally {
+          if (--pending.waiters === 0 && this.opening.get(key) === pending) {
+            this.opening.delete(key);
+            pending.controller.abort();
+          }
+        }
         if (s.url !== url || s.token !== token || s.workerId !== workerId) continue;
-        this.sessions.set(key, s);
       }
       s.lastUsed = Date.now();
       // Also in _meta: the instance can correlate even if a proxy drops the header.

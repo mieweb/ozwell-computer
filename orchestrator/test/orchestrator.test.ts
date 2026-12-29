@@ -19,7 +19,7 @@ const catalog: ToolDef[] = [
 ];
 
 /** Fake ozwell-computer MCP endpoint: records calls, checks its token. */
-async function fakeInstance(token: string, port = 0, multiAgent = true) {
+async function fakeInstance(token: string, port = 0, multiAgent = true, ready?: Promise<void>) {
   const workers = new Map<string, string | undefined>();
   const waiting = new Set<string>();
   const initialized: string[] = [], ended: string[] = [];
@@ -42,6 +42,7 @@ async function fakeInstance(token: string, port = 0, multiAgent = true) {
     if (worker !== workers.get(sid)) return reply.code(403).send();
     if (m.method === 'notifications/initialized') {
       initialized.push(sid);
+      await ready;
       return reply.code(status.initialized).send();
     }
     if (m.method === 'tools/call') {
@@ -301,6 +302,35 @@ describe('trusted workers', () => {
     // A completed request must leave no cancellation state behind.
     const next = await rpc(user, 'tools/call', { name: 'screenshot', arguments: { instance_id } }, PSK, worker, 0);
     expect(next.body.result.content[0].text).toBe('did screenshot');
+  });
+
+  it.each([true, false])('cancels a call during handshake (another caller waiting: %s)', async (shared) => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const target = await fakeInstance('token', 0, true, gate);
+    const client = new InstanceClient();
+    const call = (signal?: AbortSignal) => client.callTool('key', target.url, 'token', 'example', 'screenshot', {}, 'a', signal);
+    const cancel = new AbortController();
+    try {
+      let error: Error | undefined;
+      const first = call(cancel.signal).catch(e => { error = e; });
+      await expect.poll(() => target.initialized.length).toBe(1);
+      const other = call(shared ? undefined : cancel.signal).catch(e => e);
+      cancel.abort();
+      // The cancelled caller should return while the instance is still blocked.
+      await expect.poll(() => error?.message).toMatch(/cancel/i);
+      expect(target.calls).toHaveLength(0);
+      if (!shared) await expect.poll(() => target.ended).toEqual(['sess-1']);
+      release();
+      await first;
+      if (shared) expect((await other).content[0].text).toBe('did screenshot');
+      else {
+        expect((await other).message).toMatch(/cancel/i);
+        await call();
+      }
+      expect(target.calls.map(c => c.sid)).toEqual([shared ? 'sess-1' : 'sess-2']);
+      expect(target.ended).toEqual(shared ? [] : ['sess-1']);
+    } finally { release(); client.close(); await target.app.close(); }
   });
 
   it('closes each rejected transport without initializing or forwarding work when isolation is unconfirmed', async () => {
