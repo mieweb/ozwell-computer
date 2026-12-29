@@ -131,8 +131,11 @@ basic shell settings. Commands cannot create network sockets or connect to
 X11, D-Bus or the browser bridge. Use `cwd` and `env` per job. For persistent
 state, start `sh -i` with `pty: true`, then send `input` with a job ID and
 `text`. Use `list` and poll `output` with the returned byte offsets. Pass
-`cancel: true` to stop the job's process group. Limits include eight running
-jobs, 32 retained jobs, 512 KiB per output stream, one CPU, 512 MiB memory,
+`cancel: true` to stop the job's initial process group and its PTY launcher.
+An interactive shell can start other process groups. To stop every process in
+the private shell, call `close_session`. This also ends the session’s other
+jobs and discards its workspace. Limits include eight running jobs, 32
+retained jobs, 512 KiB per output stream, one CPU, 512 MiB memory,
 64 tasks and a 24-hour maximum unit lifetime.
 
 **Files.** Use `read_file` and `write_file` actions within the shell workspace
