@@ -72,6 +72,9 @@ export class DesktopLease {
 
   private disconnected = () => {
     for (const waiter of this.waiting) waiter.finish(stale());
+    // XManager reconnects automatically. Fence old input without treating a
+    // temporary display outage as the viewer explicitly returning control.
+    if (!this.closed && this.driver?.human) return this.viewerDisconnected(this.driver.owner);
     this.drop();
   };
 

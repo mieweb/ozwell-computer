@@ -3,7 +3,7 @@ import { setImmediate } from 'node:timers/promises';
 import pino from 'pino';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Desktop, type Controllers } from '../../src/desktop.js';
-import { DesktopLease, checkObservation, recordObservation } from '../../src/sessions/lease.js';
+import { DesktopLease, checkObservation, inputDelay, recordObservation } from '../../src/sessions/lease.js';
 import { RfbSession } from '../../src/vnc/rfb-server.js';
 import type { XSession } from '../../src/x11/connection.js';
 import { InputController } from '../../src/x11/input.js';
@@ -166,6 +166,38 @@ describe('exclusive shared desktop control', () => {
     await timed;
     expect(lease.status().waiting).toBe(0);
     lease.dispose();
+  });
+
+  it('keeps human control through an X11 disconnect but rejects input from the old display', async () => {
+    const { lease, desktop, input, typed } = fixture();
+    lease.takeover('viewer');
+    const before = lease.viewerGeneration('viewer');
+    const queued = lease.withViewer('viewer', () => input.run(() => input.keyRaw(65, true)));
+    const waiting = lease.wait('worker', 500);
+    desktop.x.emit('down');
+    await expect(waiting).rejects.toMatchObject({ reason: 'stale_lease' });
+    await expect(queued).rejects.toMatchObject({ reason: 'stale_lease' });
+    expect(typed).toEqual([]);
+    expect(lease.status()).toMatchObject({ human: true, driver: 'human', waiting: 0 });
+    expect(lease.viewerGeneration('viewer')).not.toBe(before);
+    expect(() => lease.acquire('worker')).toThrow(/driver/);
+    expect(() => lease.giveBack('other')).toThrow(/control changed/);
+    const retry = lease.wait('worker', 500);
+    expect(lease.status().waiting).toBe(1);
+    lease.giveBack('viewer');
+    expect((await retry).driver).toBe('worker');
+    lease.dispose();
+  });
+
+  it('ends the human reservation on disposal even after an X11 disconnect', async () => {
+    const { lease, desktop } = fixture();
+    lease.takeover('viewer');
+    desktop.x.emit('down');
+    const pending = lease.withViewer('viewer', () => inputDelay(500));
+    lease.dispose();
+    await expect(pending).rejects.toMatchObject({ reason: 'stale_lease' });
+    expect(lease.viewerControls('viewer')).toBe(false);
+    expect(() => lease.takeover('viewer')).toThrow(/control changed/);
   });
 
   it('revokes pending work on disconnect and rejects a lease from a previous process', async () => {
