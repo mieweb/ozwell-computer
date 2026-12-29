@@ -56,6 +56,23 @@ describe('private shell jobs', () => {
     }
   });
 
+  it('evicts completed output only when a replacement job is accepted', async () => {
+    const shell = await workspace();
+    const first = await run(shell, 'printf oldest');
+    for (let i = 1; i < 32; i++) await run(shell, 'true');
+    const before = await shell.execute({ action: 'list' });
+    for (const invalid of [{ cwd: '..' }, { command: '' }, { timeout_ms: 0 }, { env: { 'bad-key': 'value' } }]) {
+      await expect(shell.execute({ action: 'run', command: 'true', ...invalid }))
+        .rejects.toMatchObject({ reason: 'invalid_request' });
+    }
+    expect(await shell.execute({ action: 'list' })).toEqual(before);
+    const read = () => shell.execute({ action: 'output', job_id: first.job_id });
+    expect(await read()).toMatchObject({ stdout: 'oldest' });
+    expect(await run(shell, 'printf newest')).toMatchObject({ stdout: 'newest' });
+    await expect(read()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(await shell.execute({ action: 'list' })).toHaveProperty('jobs.length', 32);
+  });
+
   it('cancels process groups and enforces a per-job deadline', async () => {
     const a = await workspace();
     const job = await run(a, 'sleep 30 & wait', 0);

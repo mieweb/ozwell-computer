@@ -194,8 +194,9 @@ export class ShellJobs {
         number(args.stderr_offset, 0);
         const jobs = [...this.jobs.values()];
         if (jobs.filter((j) => j.state === 'running').length >= 8) throw new Fault('rate_limited', 'Shell has eight active jobs.');
-        if (jobs.length >= 32) this.jobs.delete(jobs.find((j) => j.state !== 'running')!.id);
         const job = new Job(args, this.path(args.cwd ?? '.'));
+        // A rejected cwd, command, timeout or environment must not evict output.
+        if (jobs.length >= 32) this.jobs.delete(jobs.find((j) => j.state !== 'running')!.id);
         this.jobs.set(job.id, job);
         return job.view(args, wait);
       }
