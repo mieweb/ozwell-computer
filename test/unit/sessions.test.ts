@@ -94,6 +94,38 @@ describe('multi-agent computer', () => {
     } finally { await registry.dispose(); }
   });
 
+  it('refreshes idle time for owner activity including artifacts and cached retries, but not passive access', async () => {
+    vi.useFakeTimers();
+    const registry = new SessionRegistry(fake);
+    const minute = 60_000;
+    try {
+      const open = async (owner: string) => (await registry.create(owner, 'shell', 'create')).session_id;
+      const [sender, reader, retryCreate, retryRun, idle] = await Promise.all(
+        ['sender', 'reader', 'create', 'run', 'idle'].map(open));
+      const run = () => registry.execute('run', retryRun, 'shell', { action: 'run', command: 'echo once' }, 'job');
+      const result = await run();
+      const { artifact_id } = registry.share('sender', sender, reader, 'copy');
+
+      await vi.advanceTimersByTimeAsync(29 * minute);
+      expect(registry.artifact('reader', reader, artifact_id).content).toBe('copy');
+      const unsolicited = registry.share('sender', sender, idle, 'another copy');
+      expect(await open('create')).toBe(retryCreate);
+      expect(await run()).toEqual(result);
+      expect(() => registry.artifact('sender', idle, unsolicited.artifact_id)).toThrow(/No such private session/);
+      await registry.preview(idle, {});
+      registry.list('idle');
+      registry.list(null);
+
+      await vi.advanceTimersByTimeAsync(minute);
+      expect(registry.list(null).sessions.map(s => s.session_id)).toEqual([sender, reader, retryCreate, retryRun]);
+      await vi.advanceTimersByTimeAsync(29 * minute);
+      expect(registry.list(null).sessions).toHaveLength(0);
+    } finally {
+      await registry.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('reserves slots during teardown, clears crashed workers, and expires unattended sessions', async () => {
     const closing = barrier();
     const backends: Backend[] = [];

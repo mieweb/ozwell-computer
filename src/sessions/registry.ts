@@ -47,6 +47,9 @@ export class SessionRegistry {
   private owned(owner: string, id: string) {
     const s = this.sessions.get(id);
     if (!s || s.owner !== owner || s.status === 'closing') throw unavailable();
+    // Owner access includes cached retries. Previews, listings and delivery
+    // to another worker's inbox deliberately bypass this check.
+    s.lastUsed = Date.now();
     return s;
   }
 
@@ -88,7 +91,6 @@ export class SessionRegistry {
   async inspect(owner: string, id: string) {
     const s = this.owned(owner, id);
     await s.ready;
-    s.lastUsed = Date.now();
     return describe(this.owned(owner, id));
   }
 
@@ -111,7 +113,6 @@ export class SessionRegistry {
     }
     if (s.pending >= 16) throw new ApiError('rate_limited', 'Too many concurrent session operations');
     s.pending++;
-    s.lastUsed = Date.now();
     const result = s.backend.execute(args).finally(() => {
       s.lastUsed = Date.now();
       s.pending--;

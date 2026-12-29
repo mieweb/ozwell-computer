@@ -161,8 +161,10 @@ sign-in data with the user's explicit authorization. The shared browser cookie
 tools remain separate and retain their ambiguous-profile errors.
 
 **Cleanup.** A computer admits eight private sessions. An idle session is
-reaped after 30 minutes, including unattended jobs. Poll ongoing work and
-call `close_session` when done. Closing the transport allows reconnection.
+reaped after 30 minutes, including unattended jobs. Owner access resets the
+timer, including artifact reads, sends and cached retries. Listing sessions,
+viewer previews and incoming artifacts leave the timer unchanged. Poll ongoing
+work and call `close_session` when done. Closing the transport allows reconnection.
 Closing the session, losing its backend or restarting the server discards
 its state. On `target_unavailable`, check `list_sessions` before creating a
 replacement. On `rate_limited`, finish existing work or close unused sessions.
