@@ -40,7 +40,6 @@ export interface AppContext {
   config: Config;
   lease?: DesktopLease;
   sessions?: SessionRegistry;
-  catalogOnly?: boolean;
   desktop: Desktop;
   token: string | null;
   version: string;

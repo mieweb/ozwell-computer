@@ -1,7 +1,7 @@
 // The orchestrator's MCP server: management tools plus every ozwell-computer tool with an
 // added instance_id. Stateless: a fresh MCP server per HTTP request, the requester comes
 // from Ozwell's headers on that request, and computers are looked up in the provider.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { observedUser, type Computer, type Provider, type Requester } from './providers/types.ts';
@@ -17,6 +17,14 @@ export interface ToolDef { name: string; description?: string; inputSchema: { ty
 
 export function loadCatalog(path: string | URL): ToolDef[] {
   return JSON.parse(readFileSync(path, 'utf8')).tools;
+}
+
+/** A custom legacy catalog may be an allowlist. Never supplement it with bundled worker tools. */
+export function loadCatalogs(env: NodeJS.ProcessEnv, docs = new URL('../../docs/', import.meta.url)) {
+  const catalog = loadCatalog(env.TOOL_CATALOG || new URL('mcp-tools.json', docs));
+  const bundled = new URL('mcp-tools.multi-agent.json', docs);
+  const workers = env.MULTI_AGENT_TOOL_CATALOG || (!env.TOOL_CATALOG && existsSync(bundled) ? bundled : undefined);
+  return { catalog, multiAgentCatalog: workers ? loadCatalog(workers) : undefined };
 }
 
 const text = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v === 'string' ? v : JSON.stringify(v, null, 2) }] });
@@ -48,10 +56,11 @@ export function describe(c: Computer) {
   };
 }
 
-const managementTools = (maxInstances: number | undefined): ToolDef[] => [
+const managementTools = (maxInstances: number | undefined, worker = false): ToolDef[] => [
   {
     name: 'list_computers',
-    description: 'List your ozwell-computers (virtual Linux desktops) with their current status. Use an instance_id with the other tools; a computer with stopped: true must be started with start_computer first.',
+    description: worker ? 'List the user’s computers and their status.'
+      : 'List your ozwell-computers (virtual Linux desktops) with their current status. Use an instance_id with the other tools; a computer with stopped: true must be started with start_computer first.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -62,7 +71,8 @@ const managementTools = (maxInstances: number | undefined): ToolDef[] => [
   },
   {
     name: 'get_computer',
-    description: 'Status, readiness and viewer_url of one of your computers. If it is still starting, waits up to ~40 s for it. If it is stopped, call start_computer.',
+    description: worker ? 'Check the status and readiness of a computer.'
+      : 'Status, readiness and viewer_url of one of your computers. If it is still starting, waits up to ~40 s for it. If it is stopped, call start_computer.',
     inputSchema: { type: 'object', properties: { instance_id: { type: 'string' } }, required: ['instance_id'] },
   },
   {
@@ -78,10 +88,11 @@ const managementTools = (maxInstances: number | undefined): ToolDef[] => [
 ];
 
 /** Computer tools with an instance_id parameter added. */
-export function proxiedTools(catalog: ToolDef[]): ToolDef[] {
+export function proxiedTools(catalog: ToolDef[], worker = false): ToolDef[] {
+  const lookup = worker ? 'list_computers' : 'list_computers / create_computer';
   return catalog.map((t) => ({
     ...t,
-    description: `${t.description ?? ''} (Runs on the computer given by instance_id; see list_computers / create_computer.)`.trim(),
+    description: `${t.description ?? ''} (Runs on the computer given by instance_id; see ${lookup}.)`.trim(),
     inputSchema: {
       ...t.inputSchema,
       properties: { instance_id: { type: 'string', description: 'Which of your computers to use' }, ...(t.inputSchema.properties ?? {}) },
@@ -93,6 +104,8 @@ export function proxiedTools(catalog: ToolDef[]): ToolDef[] {
 export interface OrchestratorDeps {
   provider: Provider;
   catalog: ToolDef[];
+  /** A separately generated worker catalog. Omit to disable worker requests. */
+  multiAgentCatalog?: ToolDef[];
   client: InstanceClient;
   version: string;
   readyTimeoutMs?: number;
@@ -155,7 +168,16 @@ const sessionTools = new Set([
   'share_artifact', 'read_artifact', 'acquire_computer', 'renew_computer_lease', 'release_computer',
   'computer_status', 'wait_for_computer',
 ]);
-const legacyTools = new Set(['run_command', 'command_output', 'read_file', 'write_file', 'update_computer']);
+const unavailableToWorkers = new Set([
+  'run_command', 'command_output', 'read_file', 'write_file', 'update_computer',
+  ...managementTools(undefined).map(t => t.name),
+]);
+
+/** Never let a custom worker catalog reintroduce privileged tools or shadow lifecycle calls. */
+export function checkWorkerCatalog(catalog: ToolDef[]) {
+  const conflict = catalog.find(t => unavailableToWorkers.has(t.name));
+  if (conflict) throw new Error(`Invalid worker catalog: ${conflict.name} is reserved.`);
+}
 
 /** Arguments that are credentials, per tool: kept out of logs and spans. */
 const SECRET_ARGS = new Map<string, string[]>([['set_cookie', ['value']]]);
@@ -205,19 +227,9 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   const { provider, client } = deps;
   const worker = user.workerId;
   const view = (c: Computer) => worker ? { ...describe(c), viewer_url: null } : describe(c);
-  const management = managementTools(deps.maxInstances).filter(t => !worker || ['list_computers', 'get_computer'].includes(t.name));
-  if (worker) for (const t of management) {
-    t.description = t.name === 'list_computers' ? 'List the user’s computers and their status.' : 'Check the status and readiness of a computer.';
-  }
-  const proxied = proxiedTools(deps.catalog.filter(t => worker ? !legacyTools.has(t.name) : !sessionTools.has(t.name)));
-  for (const tool of proxied) {
-    if (worker && tool.name === 'launch_app') tool.description = 'Launch chromium or thunar without arguments on the shared desktop.';
-    if (worker) tool.description = tool.description?.replace('list_computers / create_computer', 'list_computers');
-    if (!worker && tool.inputSchema.properties?.lease_id) {
-      delete tool.inputSchema.properties.lease_id;
-      tool.inputSchema.required = tool.inputSchema.required?.filter(k => k !== 'lease_id');
-    }
-  }
+  const management = managementTools(deps.maxInstances, !!worker)
+    .filter(t => !worker || ['list_computers', 'get_computer'].includes(t.name));
+  const proxied = proxiedTools(worker ? deps.multiAgentCatalog ?? [] : deps.catalog, !!worker);
   const proxiedNames = new Set(proxied.map((t) => t.name));
   const server = new Server({ name: 'ozwell-computer-orchestrator', version: deps.version }, {
     capabilities: { tools: {} },

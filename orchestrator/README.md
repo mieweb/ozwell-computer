@@ -6,6 +6,12 @@ provider, and proxies every ozwell-computer tool with an extra `instance_id` arg
 
 ## Concurrent workers
 
+For a compatible upgrade, leave the computer mode and client headers unchanged.
+Clients without a worker header keep their existing tools and schemas. Upgrade
+the orchestrator and computer before enabling workers. Keep legacy clients on
+single-user computers. A worker request requires an opted-in computer, and a
+computer in multi-agent mode requires a trusted worker identity for MCP calls.
+
 Set `COMPUTER_MULTI_AGENT=true` to enable [multi-agent mode](../docs/multi-agent.md)
 on newly provisioned computers. Existing instances keep their configuration.
 For Docker, run `node scripts/browser-seccomp.mjs` from the repository root
@@ -49,9 +55,17 @@ rejects worker calls to older computers that cannot confirm isolation.
     telling the agent to call `start_computer`. When a call gets a 503 (from a proxy) or
     a refused connection, the orchestrator asks the provider whether the computer is
     stopped; if the provider says it is running, the original error is returned.
-  - Proxied: every tool in `../docs/mcp-tools.json` with `instance_id` added. That
-    catalog is generated from the computer (`npm run mcp-tools` at the repo root), so
-    the orchestrator knows the tools without a running instance.
+  - The orchestrator adds `instance_id` to each proxied tool. It uses
+    [the legacy catalog](../docs/mcp-tools.json) by default and selects
+    [the worker catalog](../docs/mcp-tools.multi-agent.json) for authenticated
+    requests with `X-Ozwell-Worker-Id`. Run `npm run mcp-tools` at the repository
+    root to regenerate both files.
+  - Setting `TOOL_CATALOG` alone preserves your custom allowlist and disables
+    worker requests. Set `MULTI_AGENT_TOOL_CATALOG` to supply a separate worker
+    allowlist. A missing bundled worker file leaves legacy calls available and
+    returns HTTP 403 for workers. Explicit catalog paths must be readable.
+    The orchestrator rejects worker catalogs that include lifecycle tools,
+    unrestricted execution, host file access or updates.
 
 ## Computer lifecycle
 
@@ -216,7 +230,8 @@ the environment take precedence.
 | `ORCHESTRATOR_TOKEN` | (required) | pre-shared key; Ozwell sends `Authorization: Bearer <psk>` |
 | `ORCHESTRATOR_AUTH_DISABLED` | `false` | development only: no PSK, so any caller can claim any user |
 | `ORCHESTRATOR_HOST` / `ORCHESTRATOR_PORT` | `127.0.0.1` / `8090` | listen address |
-| `TOOL_CATALOG` | `../docs/mcp-tools.json` | proxied tool definitions |
+| `TOOL_CATALOG` | `../docs/mcp-tools.json` | Legacy tool definitions |
+| `MULTI_AGENT_TOOL_CATALOG` | `../docs/mcp-tools.multi-agent.json` when `TOOL_CATALOG` is unset | Worker tool definitions |
 | `ORCHESTRATOR_MAX_INSTANCES` | unlimited | computers each user may have |
 | `COMPUTER_FRAME_ANCESTORS` | none | origins (e.g. `https://app.ozwell.ai`) allowed to embed the viewer in an iframe; passed to computers when they are created as `OZWELL_COMPUTER_FRAME_ANCESTORS`, so existing computers keep their value |
 | `LOG_LEVEL` | `info` | |

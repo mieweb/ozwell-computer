@@ -73,7 +73,7 @@ const legacyTools = new Set(['run_command', 'command_output', 'read_file', 'writ
 function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
-    instructions: ctx.lease
+    instructions: config.multiAgent
       ? 'Use create_session for independent shell and browser work. For the shared GUI, acquire_computer, inspect the current screen, pass lease_id with each mutation and release_computer when done.'
       : 'Controls a Linux X11 desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ' +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
@@ -82,13 +82,13 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
-  (mcp as any).registerTool = (name: string, config: any, cb: (...a: any[]) => Promise<ToolResult>) => {
-    if (ctx.lease && legacyTools.has(name)) return;
+  (mcp as any).registerTool = (name: string, definition: any, cb: (...a: any[]) => Promise<ToolResult>) => {
+    if (config.multiAgent && legacyTools.has(name)) return;
     const controlled = !isOperation(name) && !observeTools.has(name) && !legacyTools.has(name);
-    if (controlled && (ctx.lease || ctx.catalogOnly)) {
-      config.inputSchema = { ...config.inputSchema, lease_id: z.uuid().describe('Current grant from acquire_computer') };
+    if (controlled && config.multiAgent) {
+      definition.inputSchema = { ...definition.inputSchema, lease_id: z.uuid().describe('Current grant from acquire_computer') };
     }
-    return register(name, config, async (...a: any[]) => {
+    return register(name, definition, async (...a: any[]) => {
       const p = principal();
       const httpSignal = connectionSignal.getStore();
       if (httpSignal && owner) {
@@ -105,7 +105,8 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
         const res = await wrap(async () => {
           const lease = ctx.lease;
-          if (!lease || !owner || isOperation(name)) return cb(...a);
+          if (!config.multiAgent || isOperation(name)) return cb(...a);
+          if (!lease || !owner) throw new ApiError('permission_denied', 'Missing desktop lease authority.');
           if (controlled) {
             const { lease_id, ...input } = a[0];
             if (name === 'launch_app') checkLauncher(input);
@@ -126,7 +127,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
     });
   };
 
-  if (ctx.lease || ctx.catalogOnly) {
+  if (config.multiAgent) {
     for (const name of operationNames) {
       if (!config.exec && !leaseOperations.has(name)) continue;
       const [description, inputSchema] = operations[name];
@@ -202,7 +203,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
       return text({ ok: true });
     }));
   mcp.registerTool('launch_app', {
-    description: ctx.lease ? 'Launch chromium or thunar without arguments on the shared desktop.'
+    description: config.multiAgent ? 'Launch chromium or thunar without arguments on the shared desktop.'
       : 'Launch a GUI application on the desktop (e.g. "xterm", "chromium").',
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
@@ -339,6 +340,28 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
     }, async (a) => wrap(async () => text({ deleted: await deleteCookies(bridge(), a) })));
   }
   return mcp;
+}
+
+/** Discover the same definitions as a live client without opening a listening
+ * socket, creating a session registry, or touching the user's desktop. */
+export async function listMcpTools(ctx: AppContext) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const server = buildMcp(ctx, () => ({ kind: 'agent', name: 'catalog' }));
+  const client = new Client({ name: 'catalog', version: '1' });
+  try {
+    await server.connect(remote);
+    await client.connect(local);
+    const { tools } = await client.listTools();
+    // The SDK moves unknown schema keys to the end. Preserve the original
+    // catalog's byte order for existing consumers and reproducible builds.
+    return tools.map(({ name, description, inputSchema }) => ({
+      name, description, inputSchema: { $schema: inputSchema.$schema, ...inputSchema },
+    }));
+  } finally {
+    await Promise.all([client.close(), server.close()]);
+  }
 }
 
 const SESSION_IDLE_MS = 30 * 60_000;

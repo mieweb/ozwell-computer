@@ -223,5 +223,5 @@ Usage: ozwell-computer [flags]
   --open                  OZWELL_COMPUTER_OPEN=true: open the viewer in the default browser
   --frame-ancestors <o>   OZWELL_COMPUTER_FRAME_ANCESTORS: origins (space/comma separated) allowed to embed the viewer
   --cpus <n>              OZWELL_COMPUTER_CPUS: CPU capacity for the CPU % readout when a limit isn't visible in the container
-  --print-mcp-tools       Print the MCP tool catalog (name, description, input schema) and exit
+  --print-mcp-tools       Print the legacy MCP catalog and exit (add --multi-agent for worker tools)
 `;

@@ -7,6 +7,7 @@ import { resolveToken } from './auth/token.js';
 import { redactUrl } from './auth/plugin.js';
 import { Desktop } from './desktop.js';
 import { buildServer, VERSION } from './server.js';
+import { listMcpTools } from './mcp/server.js';
 import { A11y } from './a11y/atspi.js';
 import { ptyAvailable } from './process/pty.js';
 import { Updater } from './update.js';
@@ -124,23 +125,6 @@ function openInBrowser(url: string, log: pino.Logger) {
   }
 }
 
-/** tools/list over plain JSON-RPC against an MCP endpoint (auth disabled). */
-async function listOwnMcpTools(url: string) {
-  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
-  const rpc = async (body: object) => {
-    const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-    const text = await r.text();
-    const json = text.trimStart().startsWith('{') ? text : text.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5)).join('');
-    return { res: r, msg: json ? JSON.parse(json) : null };
-  };
-  const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'catalog', version: '1' } } });
-  headers['mcp-session-id'] = init.res.headers.get('mcp-session-id') ?? '';
-  await rpc({ jsonrpc: '2.0', method: 'notifications/initialized' });
-  const list = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
-  await fetch(url, { method: 'DELETE', headers }).catch(() => undefined);
-  return (list.msg?.result?.tools ?? []).map((t: any) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
-}
-
 async function main() {
   let loaded;
   try {
@@ -155,36 +139,38 @@ async function main() {
   // Before anything connects to the bus or spawns: children inherit process.env.
   Object.assign(process.env, sessionEnv(process.env));
 
-  const offline = args.printMcpTools;
-  if (offline) config.multiAgent = false;
-  const log = createLogger(offline ? 'silent' : config.logLevel);
+  if (args.printMcpTools) {
+    // Keep the historical export stable even on hosts running in multi-agent mode.
+    // The worker catalog requires an explicit --multi-agent on this command.
+    config.multiAgent = args.overrides.multiAgent === true;
+    const log = createLogger('silent');
+    const tools = await listMcpTools({
+      config, desktop: new Desktop(config.display, log), log, version: VERSION,
+      token: null, a11y: null, ptyAvailable: false, updater: null, browser: null,
+    });
+    process.stdout.write(JSON.stringify({ tools }, null, 2) + '\n');
+    return;
+  }
+
+  const log = createLogger(config.logLevel);
   let token: string | null = null;
   let tokenSource: 'config' | 'file' | 'generated' | null = null;
-  if (!config.authDisabled && !offline) {
+  if (!config.authDisabled) {
     const t = await resolveToken(config.token, config.tokenFile);
     token = t.token;
     tokenSource = t.source;
   }
 
-  const xvfb = offline ? null : await maybeSpawnXvfb(config, log);
+  const xvfb = await maybeSpawnXvfb(config, log);
   // A fresh Xvfb has no XSETTINGS provider: serve the saved (xfconf) theme on it.
   if (xvfb) await ensureSettingsDaemon(config.display).catch((e) => log.warn({ err: (e as Error).message }, 'cannot serve the desktop theme'));
   const desktop = new Desktop(config.display, log);
   const a11y = config.a11y === 'off' ? null : new A11y(config.a11y, log, desktop);
-  const updater = offline || config.multiAgent ? null
+  const updater = config.multiAgent ? null
     : new Updater(config.updateUrl === 'off' ? null : config.updateUrl, log, (s) => desktop.bus.publish('update.status', s));
   // Chromium's extension connects here for the cookie API (exec-gated, like file access).
-  const browser = offline || !config.exec ? null : new BrowserBridge(browserSocketPath(), log);
-  const app = await buildServer({ config, desktop, token, catalogOnly: offline, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
-
-  if (args.printMcpTools) {
-    // The catalog the orchestrator proxies (orchestrator/ reads docs/mcp-tools.json).
-    await app.listen({ port: 0, host: '127.0.0.1' });
-    const port = (app.server.address() as { port: number }).port;
-    process.stdout.write(JSON.stringify({ tools: await listOwnMcpTools(`http://127.0.0.1:${port}/mcp`) }, null, 2) + '\n');
-    await app.close();
-    return;
-  }
+  const browser = !config.exec ? null : new BrowserBridge(browserSocketPath(), log);
+  const app = await buildServer({ config, desktop, token, version: VERSION, a11y, ptyAvailable: await ptyAvailable(), updater, browser, log });
 
   await desktop.start();
   void updater?.start();

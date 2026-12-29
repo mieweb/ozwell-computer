@@ -70,9 +70,27 @@ mutually untrusted users, independent full desktops or separate trust domains.
 Workers can still change the same record on a remote site. Coordinate those
 writes in the application.
 
+## Upgrade existing clients
+
+Upgrade the computer and orchestrator in either order. Keep the existing
+mode and headers for legacy clients. They continue to use the
+[legacy catalog](mcp-tools.json) without a worker ID or desktop lease.
+The default `--print-mcp-tools` export keeps that contract even when the
+deployment has `OZWELL_COMPUTER_MULTI_AGENT=true`.
+
+Enable worker requests only after both components support them. Send them
+to an opted-in computer. The [worker catalog](mcp-tools.multi-agent.json)
+is available with `--print-mcp-tools --multi-agent`. The orchestrator selects
+a catalog per request using the trusted worker header. Cache tool lists
+separately by mode. A legacy client cannot drive a computer switched to
+multi-agent mode, even if it has a cached copy of the old tools.
+
+Run `make build && npm run mcp-tools` to regenerate both exports. See the
+[orchestrator settings](../orchestrator/README.md#how-it-works) for custom
+allowlists.
+
 ## Start and resume work
 
-The [tool catalog](mcp-tools.json) includes the MCP schemas for both modes.
 For direct HTTP, POST the same argument object to
 `/api/v1/sessions/<tool_name>` with the host headers and JSON content type.
 These are example direct calls from a trusted host.
@@ -188,3 +206,24 @@ a local fixture origin and a synchronization barrier so neither navigation can
 complete until both have started. It also exercises a stuck shell supervisor,
 PTY cancellation and cleanup. The script accepts `--shell-only` for hosts
 without Chromium.
+
+### Check rolling upgrades
+
+CI runs the public MCP SDK against the single-user baseline and the current
+code. It tests both computers directly and all four combinations of computer
+and orchestrator versions. The servers use loopback, a temporary filesystem,
+a simulated provider and a pointer handler that never touches a real display.
+
+To reproduce it, use a separate checkout of commit `4833997` as `$BASELINE`.
+In both checkouts, run `npm ci`, `npm ci --prefix orchestrator` and
+`npm run build`. Then run the following in the current checkout.
+
+```sh
+npm run test:mcp-compat -- "$BASELINE"
+```
+
+To test a host's own MCP client and tool registry, append its trusted local
+checkout as a second argument. Install its locked dependencies first. The
+runner imports `connectMcpServer` and `assembleTools` from its `src/index.js`
+and uses that checkout as the working directory for SDK resolution. Run
+each client version separately.

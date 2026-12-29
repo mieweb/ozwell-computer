@@ -1,4 +1,4 @@
-# ozwell-computer orchestrator. Build from the repo root (it needs docs/mcp-tools.json):
+# ozwell-computer orchestrator. Build from the repo root (it needs both MCP catalogs):
 #   docker build -f orchestrator/Dockerfile -t ozwell-computer-orchestrator .
 # Usually run through orchestrator/compose.yml.
 FROM node:26-trixie-slim
@@ -8,8 +8,8 @@ COPY orchestrator/package.json orchestrator/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
 COPY orchestrator/src ./src
 COPY orchestrator/bin ./bin
-# The default TOOL_CATALOG: ../../docs/mcp-tools.json relative to src/.
-COPY docs/mcp-tools.json /app/docs/mcp-tools.json
+# Keep the legacy and multi-agent catalogs paired with the proxy.
+COPY docs/mcp-tools.json docs/mcp-tools.multi-agent.json /app/docs/
 USER node
 EXPOSE 8090 8091
 # telemetry.ts first, so its instrumentations see fastify, pino, undici and http load.

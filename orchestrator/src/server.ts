@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
-import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
+import { buildMcpServer, checkWorkerCatalog, type OrchestratorDeps } from './mcp.ts';
 import { ComputerCache } from './computer-cache.ts';
 import type { Requester } from './providers/types.ts';
 
@@ -37,6 +37,7 @@ export interface ServerOptions extends OrchestratorDeps {
 }
 
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
+  if (opts.multiAgentCatalog) checkWorkerCatalog(opts.multiAgentCatalog);
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
   // Tool-call logging goes to the app's logger unless the caller supplied one.
   const deps: OrchestratorDeps = {
@@ -60,6 +61,8 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     const worker = req.headers['x-ozwell-worker-id'];
     if (worker !== undefined && (!opts.psk || typeof worker !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(worker)))
       return reply.code(400).send({ error: { reason: 'invalid_request', message: 'Invalid worker identity or missing host authentication.' } });
+    if (worker && !opts.multiAgentCatalog?.length)
+      return reply.code(403).send({ error: { reason: 'permission_denied', message: 'No worker tool catalog is configured.' } });
     // Only meaningful once authenticated: the user headers are trusted from Ozwell.
     if (req.url.startsWith('/mcp') && !requesterOf(req)) {
       return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });

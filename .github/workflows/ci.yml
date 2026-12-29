@@ -1,12 +1,12 @@
 name: CI
 
 on:
-  # Fast checks (typecheck, unit tests, build) on changes; docs-only changes skip CI.
+  # Fast checks (typecheck, unit tests, build) on changes including generated MCP catalogs.
   push:
     branches: [main]
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.gitignore']
+    paths-ignore: ['**.md', 'docs/screenshots/**', 'LICENSE', '.gitignore']
   pull_request:
-    paths-ignore: ['**.md', 'docs/**', 'LICENSE', '.gitignore']
+    paths-ignore: ['**.md', 'docs/screenshots/**', 'LICENSE', '.gitignore']
   # The slow job (image, full integration suite, .deb, publish) runs only for these.
   # Publishing a GitHub release (tag vX.Y.Z) builds ozwell-computer_X.Y.Z_<arch>.deb
   # and the X.Y.Z image; the nightly run refreshes :latest.
@@ -37,8 +37,21 @@ jobs:
       - run: npm run typecheck
       - run: npm run test:unit
       - run: npm run build
-      - name: MCP tool catalog is up to date
-        run: npm run mcp-tools && git diff --exit-code docs/mcp-tools.json
+      - name: Both MCP catalogs are up to date
+        run: npm run mcp-tools && git diff --exit-code -- docs/mcp-tools.json docs/mcp-tools.multi-agent.json
+      - name: Check out the last single-user implementation
+        uses: actions/checkout@v7
+        with:
+          ref: 4833997983e0bda82d1e5c9ff274082b52d2778b
+          path: .pkg/mcp-baseline
+          persist-credentials: false
+      - name: Check legacy clients across computer and orchestrator versions
+        run: |
+          npm ci --prefix orchestrator --ignore-scripts
+          npm ci --prefix .pkg/mcp-baseline --ignore-scripts
+          npm ci --prefix .pkg/mcp-baseline/orchestrator --ignore-scripts
+          npm run build --prefix .pkg/mcp-baseline
+          npm run test:mcp-compat -- .pkg/mcp-baseline
 
   orchestrator:
     runs-on: ubuntu-latest

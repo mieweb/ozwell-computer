@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { buildServer } from '../src/server.ts';
 import { InstanceClient } from '../src/instance-client.ts';
 import { Metrics } from '../src/metrics.ts';
-import { observedArgs, proxiedTools, type ToolDef } from '../src/mcp.ts';
+import { loadCatalogs, observedArgs, proxiedTools, type ToolDef } from '../src/mcp.ts';
 import { providerFromUri, registerProvider } from '../src/providers/index.ts';
 import { generateId, type Computer, type Provider } from '../src/providers/types.ts';
 
@@ -126,12 +130,12 @@ beforeAll(async () => {
   provider = memoryProvider(instance.url, 'inst-token');
   // No cache: these tests edit the provider's records directly while the old address keeps
   // answering, which a real stopped or moved computer can't (the cache is tested below).
-  const combined: ToolDef[] = [
+  const multiAgentCatalog: ToolDef[] = [
     ...catalog.slice(0, 2),
     { name: 'click', inputSchema: { type: 'object', properties: { x: {}, y: {}, lease_id: {} }, required: ['x', 'y', 'lease_id'] } },
     { name: 'create_session', inputSchema: { type: 'object', properties: {} } },
   ];
-  app = await buildServer({ provider, catalog: combined, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, cache: null });
+  app = await buildServer({ provider, catalog, multiAgentCatalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, cache: null });
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.server.address() as any).port}`;
 });
@@ -143,6 +147,77 @@ describe('auth and headers', () => {
     expect((await rpc('alice', 'tools/list', {}, 'wrong')).status).toBe(401);
     expect((await rpc(null, 'tools/list')).status).toBe(400);
     expect((await fetch(`${base}/health`)).status).toBe(204);
+  });
+});
+
+describe('legacy and multi-agent catalogs', () => {
+  const headers = { 'x-ozwell-worker-id': 'a' };
+  const list = async (extra: Record<string, string> = {}): Promise<ToolDef[]> =>
+    (await rpc('catalogs', 'tools/list', {}, PSK, extra)).body.result.tools;
+
+  async function withCatalogs(files: ReturnType<typeof loadCatalogs>, fn: () => Promise<void>) {
+    const server = await buildServer({ provider, ...files, client: new InstanceClient(), version: 't', psk: PSK });
+    const previous = base;
+    base = await server.listen({ port: 0, host: '127.0.0.1' });
+    try { await fn(); } finally { base = previous; await server.close(); }
+  }
+
+  it('serves each bundled schema unchanged apart from instance routing, even with interleaved requests', async () => {
+    const files = loadCatalogs({});
+    const before = structuredClone(files);
+    await withCatalogs(files, async () => {
+      const [legacy, workers] = await Promise.all([list(), list(headers)]);
+      expect(legacy.slice(5)).toEqual(proxiedTools(before.catalog));
+      expect(workers.slice(2)).toEqual(proxiedTools(before.multiAgentCatalog!, true));
+      expect(legacy.find(t => t.name === 'click')!.inputSchema.properties).not.toHaveProperty('lease_id');
+      expect(workers.find(t => t.name === 'click')!.inputSchema.required).toContain('lease_id');
+      expect(legacy.map(t => t.name)).toContain('run_command');
+      expect(legacy.map(t => t.name)).not.toContain('create_session');
+      expect(workers.map(t => t.name)).toContain('create_session');
+      expect(workers.map(t => t.name)).not.toContain('run_command');
+      const { instance_id } = (await tool('catalogs', 'create_computer')).data;
+      const count = instance.calls.length;
+      expect((await tool('catalogs', 'create_session', { instance_id })).isError).toBe(true);
+      expect((await tool('catalogs', 'run_command', { instance_id }, headers)).isError).toBe(true);
+      expect(instance.calls).toHaveLength(count);
+      expect(await list()).toEqual(legacy);
+      expect(files).toEqual(before);
+    });
+  });
+
+  it('keeps a custom allowlist intact and requires a separate opt-in worker catalog', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oz-catalog-'));
+    const legacy = join(dir, 'mcp-tools.json');
+    const workers = join(dir, 'workers.json');
+    const custom: ToolDef = { name: 'custom', inputSchema: { type: 'object', properties: { lease_id: { type: 'string' } }, required: ['lease_id'] } };
+    try {
+      writeFileSync(legacy, JSON.stringify({ tools: [custom] }));
+      // An older installation may have only the bundled legacy file.
+      expect(loadCatalogs({}, pathToFileURL(dir + sep)).multiAgentCatalog).toBeUndefined();
+      await withCatalogs(loadCatalogs({ TOOL_CATALOG: legacy }), async () => {
+        expect((await list()).slice(5)).toEqual(proxiedTools([custom]));
+        for (const method of ['tools/list', 'tools/call']) {
+          expect((await rpc('catalogs', method, { name: 'custom' }, PSK, headers)).status).toBe(403);
+        }
+      });
+      writeFileSync(workers, JSON.stringify({ tools: [catalog[0]] }));
+      await withCatalogs(loadCatalogs({ TOOL_CATALOG: legacy, MULTI_AGENT_TOOL_CATALOG: workers }), async () => {
+        expect((await list(headers)).slice(2)).toEqual(proxiedTools([catalog[0]], true));
+        expect((await list()).slice(5)).toEqual(proxiedTools([custom]));
+        expect((await tool('catalogs', 'custom', {}, headers)).data.error.reason).toBe('invalid_request');
+      });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects worker catalogs that would expose unrestricted or lifecycle tools', async () => {
+    for (const name of ['run_command', 'destroy_computer']) {
+      const client = new InstanceClient();
+      try {
+        const multiAgentCatalog = [{ ...catalog[0], name }];
+        await expect(buildServer({ provider, catalog, multiAgentCatalog, client, version: 't', psk: PSK }))
+          .rejects.toThrow(/Invalid worker catalog/);
+      } finally { client.close(); }
+    }
   });
 });
 

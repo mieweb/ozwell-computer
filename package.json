@@ -22,11 +22,12 @@
     "test": "vitest run",
     "test:integration": "vitest run --project integration",
     "pretest": "npm run build && playwright-core install chromium firefox",
+    "test:mcp-compat": "node scripts/test-mcp-compat.mjs",
     "test:unit": "vitest run --project unit",
     "pretest:integration": "npm run build && playwright-core install chromium firefox",
     "watch": "node scripts/watch.mjs",
     "prestart": "npm run build",
-    "mcp-tools": "node dist/cli.js --print-mcp-tools > docs/mcp-tools.json"
+    "mcp-tools": "node dist/cli.js --print-mcp-tools --exec > docs/mcp-tools.json && node dist/cli.js --print-mcp-tools --exec --multi-agent > docs/mcp-tools.multi-agent.json"
   },
   "devDependencies": {
     "@mieweb/ui": "^0.11.0",

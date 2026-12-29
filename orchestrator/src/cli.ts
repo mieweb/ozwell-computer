@@ -5,7 +5,9 @@
 //                        ORCHESTRATOR_AUTH_DISABLED=true, for local development only)
 //   ORCHESTRATOR_HOST    listen address (default 127.0.0.1)
 //   ORCHESTRATOR_PORT    listen port (default 8090)
-//   TOOL_CATALOG         path to the ozwell-computer tool catalog (default ../docs/mcp-tools.json)
+//   TOOL_CATALOG         legacy catalog (default ../docs/mcp-tools.json)
+//   MULTI_AGENT_TOOL_CATALOG  worker catalog (default ../docs/mcp-tools.multi-agent.json
+//                        unless TOOL_CATALOG is customized)
 //   ORCHESTRATOR_MAX_INSTANCES  computers each user may have (default unlimited)
 //   COMPUTER_FRAME_ANCESTORS  origins allowed to embed new computers' viewers in an iframe
 //                        (passed to them as OZWELL_COMPUTER_FRAME_ANCESTORS)
@@ -29,7 +31,7 @@
 import { readFileSync } from 'node:fs';
 import { providerFromUri } from './providers/index.ts';
 import { InstanceClient } from './instance-client.ts';
-import { isReady, loadCatalog } from './mcp.ts';
+import { isReady, loadCatalogs } from './mcp.ts';
 import { buildServer } from './server.ts';
 import { instrumentProvider } from './instrument-provider.ts';
 import { shutdownTelemetry } from './telemetry.ts';
@@ -74,11 +76,11 @@ const operations = observed
   })
   : undefined;
 operations?.start();
-const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
+const { catalog, multiAgentCatalog } = loadCatalogs(env);
 const app = await buildServer({
-  provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger,
+  provider, catalog, multiAgentCatalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger,
 });
-app.log.info({ provider: provider.scheme, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
+app.log.info({ provider: provider.scheme, tools: catalog.length, workerTools: multiAgentCatalog?.length ?? 0, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
 await app.listen({ host: env.ORCHESTRATOR_HOST || '127.0.0.1', port: Number(env.ORCHESTRATOR_PORT || 8090) });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
