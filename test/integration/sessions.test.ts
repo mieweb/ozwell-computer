@@ -54,6 +54,27 @@ async function viewer(action: string, args: Record<string, unknown> = {}) {
   return r.body;
 }
 
+it('applies the file size limit to UTF-8 content before JSON escaping', async ({ skip }) => {
+  if (!enabled) return skip('requires compose.sessions.yml');
+  const agent = await worker();
+  try {
+    const { session_id } = await agent.call('create_session', { type: 'shell', request_id: 'file' });
+    try {
+      const path = 'quoted.txt';
+      const content = '\u0001"\\\n'.repeat(128 * 1024);
+      const write = (value: string) => agent.call('shell_session', { session_id, path, action: 'write_file', content: value });
+      expect(await write(content)).toEqual({ bytes: 512 * 1024 });
+      await expect(write(content + 'a')).rejects.toThrow(/limit_exceeded/);
+      const read = await agent.call('shell_session', { session_id, path, action: 'read_file' });
+      expect(read.content === content).toBe(true);
+    } finally {
+      await agent.call('close_session', { session_id });
+    }
+  } finally {
+    await agent.close();
+  }
+});
+
 it('keeps private work running during a desktop wait and shares only the selected artifact', async ({ skip }) => {
   if (!enabled) return skip('requires compose.sessions.yml');
   const [a, b] = await Promise.all([worker(), worker()]);

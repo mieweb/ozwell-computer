@@ -248,8 +248,9 @@ async function main() {
   const input = createInterface({ input: process.stdin });
   input.on('close', () => process.exit(0)); // EOF includes the parent server exiting.
   input.on('line', async (line) => {
-    const { id, args } = JSON.parse(line);
+    const { id, args, file } = JSON.parse(line);
     try {
+      if (args.action === 'write_file' && typeof file === 'string') args.content = Buffer.from(file, 'base64').toString('utf8');
       const value = args.action === 'ready' ? true : await jobs.execute(args);
       process.stdout.write(JSON.stringify({ id, value }) + '\n');
     } catch (e) {

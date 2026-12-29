@@ -130,7 +130,12 @@ export class PrivateShell {
     if (this.closing || !worker?.stdin.writable) throw unavailable();
     if (this.pending.size >= 32) throw new ApiError('rate_limited', 'Too many outstanding shell requests.');
     const id = ++this.serial;
-    const line = JSON.stringify({ id, args }) + '\n';
+    // JSON escaping can expand each byte to six characters. Base64 keeps any
+    // valid 512 KiB UTF-8 write inside the existing 1 MiB private pipe limit.
+    const message = args.action === 'write_file' && typeof args.content === 'string'
+      ? { id, args: { action: args.action, path: args.path }, file: Buffer.from(args.content).toString('base64') }
+      : { id, args };
+    const line = JSON.stringify(message) + '\n';
     if (Buffer.byteLength(line) > 1024 * 1024) throw new ApiError('limit_exceeded', 'Shell request exceeds 1 MiB.');
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
