@@ -52,6 +52,7 @@ export class PrivateBrowser {
   private pages = new Map<string, Page>();
   private downloads = new Map<string, SavedDownload>();
   private quotaTimer?: NodeJS.Timeout;
+  private stopped = false;
   private closing?: Promise<void>;
   private mutating = false;
   private observers = 0;
@@ -60,7 +61,7 @@ export class PrivateBrowser {
   constructor(private readonly network = new BrowserNetwork()) {}
 
   async start() {
-    if (this.home || this.closing) throw new ApiError('stale_handle', 'Browser already started or closed.');
+    if (this.home || this.stopped) throw new ApiError('stale_handle', 'Browser already started or closed.');
     try {
       const home = this.home = await mkdtemp(join(browserRoot(), 'ozwell-browser-' + process.pid + '-'));
       await writeFile(join(home, '.owned-by-ozwell'), '', { flag: 'wx', mode: 0o600 });
@@ -82,12 +83,12 @@ export class PrivateBrowser {
         viewport: VIEWPORT, acceptDownloads: true, serviceWorkers: 'block',
       });
       this.browser = this.context.browser()!;
-      this.browser.once('disconnected', () => { void this.close(); });
+      this.browser.once('disconnected', () => this.stop());
       this.context.setDefaultTimeout(10_000);
       this.context.on('page', (page) => this.register(page));
       for (const page of this.context.pages()) this.register(page);
       if (!this.pages.size) await this.context.newPage();
-      if (!this.browser.isConnected()) throw new Error('Chromium disconnected');
+      if (this.stopped || !this.browser.isConnected()) throw new Error('Chromium disconnected');
       // Also check partial files. download.path() alone waits for completion.
       this.quotaTimer = setInterval(() => {
         if (this.downloads.size) void this.checkQuota(downloadsPath);
@@ -99,7 +100,7 @@ export class PrivateBrowser {
   }
 
   private async checkQuota(path: string) {
-    if (this.checkingQuota || this.closing) return;
+    if (this.checkingQuota || this.stopped) return;
     this.checkingQuota = true;
     try {
       let bytes = 0;
@@ -109,14 +110,14 @@ export class PrivateBrowser {
           if (err.code !== 'ENOENT') throw err;
         });
         bytes += file?.size ?? 0;
-        if (bytes > MAX_DOWNLOAD_BYTES) return void this.close();
+        if (bytes > MAX_DOWNLOAD_BYTES) return this.stop();
       }
-    } catch { void this.close(); }
+    } catch { this.stop(); }
     finally { this.checkingQuota = false; }
   }
 
   private register(page: Page) {
-    if (this.closing || this.pages.size >= MAX_PAGES) {
+    if (this.stopped || this.pages.size >= MAX_PAGES) {
       void page.close().catch(() => {});
       return;
     }
@@ -124,7 +125,7 @@ export class PrivateBrowser {
     this.pages.set(page_id, page);
     page.on('close', () => this.pages.delete(page_id));
     page.on('download', (download) => {
-      if (this.closing || this.downloads.size >= MAX_DOWNLOADS) {
+      if (this.stopped || this.downloads.size >= MAX_DOWNLOADS) {
         void download.cancel().then(() => download.delete()).catch(() => {});
         return;
       }
@@ -132,21 +133,39 @@ export class PrivateBrowser {
     });
   }
 
+  private stop() {
+    // Background shutdown has no waiting caller. onExit notifies the registry,
+    // which keeps the slot and retries if the shared close promise rejects.
+    void this.close().catch(() => {});
+  }
+
   close(): Promise<void> {
-    return this.closing ??= this.dispose().finally(() => { this.onExit?.(); });
+    if (this.closing) return this.closing;
+    const notify = !this.stopped;
+    this.stopped = true;
+    // Publish the promise before Chromium can emit a disconnect. A failed
+    // attempt may be retried, but must never reopen the browser for commands.
+    this.closing = Promise.resolve().then(() => this.dispose()).catch(() => {
+      this.closing = undefined;
+      throw new ApiError('internal', 'Private browser cleanup failed. Retry closing the session.');
+    });
+    if (notify) this.onExit?.();
+    return this.closing;
   }
 
   private async dispose() {
     clearInterval(this.quotaTimer);
     this.network.close();
-    await this.browser?.close().catch(() => {});
+    await this.browser?.close();
+    this.browser = undefined;
+    this.context = undefined;
     this.pages.clear();
     this.downloads.clear();
-    if (this.home) await rm(this.home, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+    if (this.home) await rm(this.home, { recursive: true, force: true, maxRetries: 3 });
   }
 
   async execute(args: Record<string, unknown>): Promise<any> {
-    if (this.closing || !this.context || !this.browser?.isConnected())
+    if (this.stopped || !this.context || !this.browser?.isConnected())
       throw new ApiError('stale_handle', 'This private browser is unavailable.');
     // Viewer polls must not interrupt a worker's navigation or claim its turn.
     const observe = args.action === 'pages' || args.action === 'screenshot';
@@ -165,7 +184,7 @@ export class PrivateBrowser {
           timer = setTimeout(() => {
             if (observe) return reject(new ApiError('target_unavailable', 'Browser preview timed out. Try again.'));
             reject(new ApiError('target_unavailable', 'Browser stopped responding. Create a new session.'));
-            void this.close();
+            this.stop();
           }, 20_000);
         }),
       ]);
