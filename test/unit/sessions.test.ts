@@ -6,6 +6,7 @@ import pino from 'pino';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../../src/config.js';
 import { Desktop } from '../../src/desktop.js';
+import { ApiError } from '../../src/errors.js';
 import { buildServer, type AppContext } from '../../src/server.js';
 import { SessionRegistry, type Backend } from '../../src/sessions/registry.js';
 import { checkDesktopLease } from '../../src/sessions/lease.js';
@@ -73,6 +74,24 @@ describe('multi-agent computer', () => {
     await call('a', 'close_session', { session_id: first });
     expect((await call('a', 'get_session', { session_id: first })).statusCode).toBe(404);
     expect((await call('b', 'get_session', { session_id: second })).statusCode).toBe(200);
+  });
+
+  it('retries a throttled operation with the same key but never replays an uncertain side effect', async () => {
+    const execute = vi.fn()
+      .mockRejectedValueOnce(new ApiError('rate_limited', 'Busy'))
+      .mockResolvedValueOnce({ job_id: 'started' })
+      .mockRejectedValueOnce(new ApiError('target_unavailable', 'Lost connection'));
+    const registry = new SessionRegistry(() => ({ ...fake(), execute }));
+    try {
+      const { session_id } = await registry.create('owner', 'shell', 'create');
+      const run = (key: string) => registry.execute('owner', session_id, 'shell', { action: 'run', command: 'test' }, key);
+      await expect(run('one')).rejects.toMatchObject({ reason: 'rate_limited' });
+      const retry = await Promise.all([run('one'), run('one')]);
+      expect(retry).toEqual([{ job_id: 'started' }, { job_id: 'started' }]);
+      expect(await run('one')).toEqual(retry[0]);
+      for (let i = 0; i < 2; i++) await expect(run('two')).rejects.toMatchObject({ reason: 'target_unavailable' });
+      expect(execute).toHaveBeenCalledTimes(3);
+    } finally { await registry.dispose(); }
   });
 
   it('reserves slots during teardown, clears crashed workers, and expires unattended sessions', async () => {

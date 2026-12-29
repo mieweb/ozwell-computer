@@ -125,8 +125,12 @@ export class SessionRegistry {
       }
       const entry = { hash, result, settled: false };
       s.requests.set(requestId, entry);
-      const settle = () => { entry.settled = true; };
-      void result.then(settle, settle);
+      void result.then(() => { entry.settled = true; }, error => {
+        // Backends reject capacity checks before doing any work. Preserve other
+        // failures because retrying an uncertain operation could repeat it.
+        if (error instanceof ApiError && error.reason === 'rate_limited') s.requests.delete(requestId);
+        else entry.settled = true;
+      });
     }
     return result;
   }
