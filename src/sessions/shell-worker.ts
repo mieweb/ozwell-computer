@@ -49,6 +49,7 @@ class Job {
   private readonly done: Promise<void>;
   private readonly attached: Promise<void>;
   private terminalGroup?: number;
+  private stopping?: 'cancelled' | 'timed_out';
   private stdout = 0;
   private stderr = 0;
   private truncated = false;
@@ -96,7 +97,8 @@ class Job {
           const pid = Number(header.toString('ascii', 0, Math.max(0, end)).trim());
           if (!Number.isSafeInteger(pid) || pid < 2 || pid > 4194304) {
             header = undefined;
-            this.stop('cancelled');
+            ready();
+            void this.stop('cancelled');
             return;
           }
           this.terminalGroup = pid;
@@ -113,7 +115,7 @@ class Job {
       proc.on('error', () => { this.stderr = append(this.err, this.stderr, Buffer.from('Command could not start.')); });
       proc.once('close', (code) => {
         clearTimeout(timer);
-        if (this.state === 'running') this.state = 'exited';
+        if (this.state === 'running') this.state = this.stopping ?? 'exited';
         this.finished = Date.now();
         this.code = code;
         finish();
@@ -121,9 +123,16 @@ class Job {
     });
   }
 
-  private stop(state: State) {
+  private async stop(state: 'cancelled' | 'timed_out') {
     if (this.state !== 'running' || !this.child.pid) return;
-    this.state = state;
+    this.stopping ??= state;
+    // Killing script before consuming its PID line can strand a terminal
+    // command that ignores SIGHUP. Keep the job active until we can kill both
+    // groups. A wedged launcher must still close its pipe and unblock us.
+    const fallback = setTimeout(() => this.child.kill('SIGKILL'), 1000);
+    try { await this.attached; } finally { clearTimeout(fallback); }
+    if (this.state !== 'running') return;
+    this.state = this.stopping;
     for (const pid of [this.terminalGroup, this.child.pid]) {
       if (pid) try { process.kill(-pid, 'SIGKILL'); } catch { /* already exited */ }
     }
@@ -131,7 +140,7 @@ class Job {
 
   async input(data: string) {
     await this.attached;
-    if (!this.child.stdin.writable || this.child.stdin.writableNeedDrain) invalid('This terminal is closed or busy.');
+    if (this.stopping || !this.child.stdin.writable || this.child.stdin.writableNeedDrain) invalid('This terminal is closed or busy.');
     this.child.stdin.write(data);
   }
 
@@ -146,7 +155,7 @@ class Job {
   async view(args: Request, wait: number) {
     const out = number(args.stdout_offset, 0);
     const err = number(args.stderr_offset, 0);
-    if (args.cancel === true) this.stop('cancelled');
+    if (args.cancel === true) await this.stop('cancelled');
     if (wait && this.state === 'running') {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([this.done, new Promise((finish) => { timer = setTimeout(finish, wait); })]);
