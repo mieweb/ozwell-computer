@@ -185,7 +185,15 @@ export class PrivateBrowser {
 
   private async action(ctx: BrowserContext, a: Record<string, unknown>) {
     switch (a.action) {
-      case 'pages': return { pages: await Promise.all([...this.pages].map(([id, p]) => this.describe(id, p))) };
+      case 'pages': {
+        // A disappearing page must not free a preview slot while title reads
+        // on other pages are still pending.
+        const titles = await Promise.allSettled([...this.pages].map(([id, p]) => this.describe(id, p)));
+        return { pages: titles.map(title => {
+          if (title.status === 'rejected') throw title.reason;
+          return title.value;
+        }) };
+      }
       case 'downloads':
         return { downloads: [...this.downloads].map(([download_id, { page_id, download }]) =>
           ({ download_id, page_id, filename: download.suggestedFilename() })) };

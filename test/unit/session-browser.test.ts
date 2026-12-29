@@ -91,19 +91,26 @@ it('times out passive previews without closing the browser or accumulating stall
   const close = vi.fn(async () => {});
   let finish!: (value: string) => void;
   const stalled = new Promise<string>(resolve => { finish = resolve; });
+  // A second page can disappear while the first page's title is still pending.
+  const page = { url: () => 'about:blank', evaluate: () => stalled, screenshot: () => stalled };
+  const pages = new Map([['id', page]]);
+  pages.set('closing', { ...page, evaluate: async () => { throw new Error('Page closed'); } });
   Object.assign(browser, {
     browser: { isConnected: () => true, close },
     context: { cookies: async () => [], newPage: () => new Promise(() => {}) },
-    pages: new Map([['id', { url: () => 'about:blank', evaluate: () => stalled, screenshot: () => stalled }]]),
+    pages,
   });
   try {
-    const preview = (action: string) => browser.execute({ action });
+    const preview = (action: string) => browser.execute({ action, page_id: 'id' });
     const pending = ['pages', 'screenshot'].map(action =>
       expect(preview(action)).rejects.toMatchObject({ reason: 'target_unavailable' }));
     await vi.advanceTimersByTimeAsync(20_000);
     await Promise.all(pending);
     expect(close).not.toHaveBeenCalled();
-    await expect(preview('pages')).rejects.toMatchObject({ reason: 'rate_limited' });
+    pages.delete('closing');
+    const retry = expect(preview('pages')).rejects.toMatchObject({ reason: 'rate_limited' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await retry;
     expect(await browser.execute({ action: 'get_cookies' })).toEqual({ cookies: [] });
     finish('ready');
     await vi.advanceTimersByTimeAsync(0);
