@@ -91,12 +91,17 @@ export class PrivateShell {
   }
 
   close(): Promise<void> {
-    return this.closing ??= this.shutdown();
+    return this.closing ??= this.shutdown().catch(error => {
+      // A timed-out stop can be retried against the same unit and exit signal.
+      this.closing = undefined;
+      throw error;
+    });
   }
 
   private async shutdown() {
     if (!this.worker || !this.stopped) return;
-    this.worker.stdin.end(); // EOF exits the supervisor and systemd reaps its entire cgroup.
+    // EOF exits the supervisor and systemd reaps its entire cgroup.
+    if (this.worker.stdin.writable) this.worker.stdin.end();
     // A stopped or unresponsive supervisor cannot process EOF. Ask the service
     // manager to tear down this specific unit even if the worker never answers.
     const force = setTimeout(() => {

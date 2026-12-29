@@ -170,9 +170,13 @@ export class SessionRegistry {
     // concurrent create/close or a backend crash during startup.
     if (s.closing) return s.closing;
     s.status = 'closing';
-    s.closing = s.ready.catch(() => undefined).then(() => s.backend.close()).finally(() => {
+    s.closing = s.ready.catch(() => undefined).then(() => s.backend.close()).then(() => {
       this.sessions.delete(s.id);
       for (const [key, session] of this.creates) if (session === s) this.creates.delete(key);
+    }, error => {
+      // Keep the slot and request key reserved. The owner or reaper can retry.
+      s.closing = undefined;
+      throw error;
     });
     return s.closing;
   }
@@ -186,12 +190,16 @@ export class SessionRegistry {
 
   private reap() {
     for (const s of this.sessions.values()) {
-      if (!s.pending && Date.now() - s.lastUsed >= this.idleMs) void this.remove(s).catch(() => undefined);
+      if (s.closing) continue;
+      if (s.status === 'closing' || (!s.pending && Date.now() - s.lastUsed >= this.idleMs))
+        void this.remove(s).catch(() => undefined);
     }
   }
 
   async dispose() {
     clearInterval(this.timer);
-    await Promise.allSettled([...this.sessions.values()].map(s => this.remove(s)));
+    const results = await Promise.allSettled([...this.sessions.values()].map(s => this.remove(s)));
+    const failed = results.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 }
