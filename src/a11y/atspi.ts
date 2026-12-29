@@ -159,6 +159,9 @@ export class A11y {
     if (this.inflight >= A11y.MAX_INFLIGHT) await new Promise<void>((r) => this.waiting.push(r));
     this.inflight++;
     try {
+      // Control can change while waiting for a slot. Only the Get* queries
+      // used for passive AT-SPI observations can proceed across a takeover.
+      if (!member.startsWith('Get')) checkDesktopLease();
       const msg = new Message({ destination: dest, path, interface: iface, member, ...(signature ? { signature, body } : {}) });
       let timer: NodeJS.Timeout | undefined;
       const reply = await Promise.race([

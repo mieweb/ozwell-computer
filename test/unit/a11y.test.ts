@@ -7,6 +7,7 @@ import { A11y, type A11yNode, type FindOptions } from '../../src/a11y/atspi.js';
 import { defaults } from '../../src/config.js';
 import { Desktop } from '../../src/desktop.js';
 import { buildServer } from '../../src/server.js';
+import { DesktopLease } from '../../src/sessions/lease.js';
 
 const log = pino({ level: 'silent' });
 const auth = { authorization: 'Bearer a11y-test-token' };
@@ -26,6 +27,30 @@ function fixture() {
   }));
   return { a11y, walk };
 }
+
+it('checks the original lease after an AT-SPI action waits for a D-Bus slot', async () => {
+  const a11y = new A11y('on', log);
+  const lease = new DesktopLease(new Desktop(':fake', log));
+  const bus = { call: vi.fn(async (_msg: { member: string }) => ({ body: [true] })) };
+  const read = () => a11y['call'](bus, 'org.test.App', '/node', 'org.a11y.atspi.Accessible', 'GetRoleName');
+  try {
+    const { lease_id } = lease.acquire('worker');
+    lease.markObserved('worker', lease_id);
+    // Occupy every slot until the first microtask runs. The worker still owns
+    // the lease at admission, but loses it before D-Bus can dispatch the write.
+    const reads = Array.from({ length: A11y['MAX_INFLIGHT'] }, read);
+    const write = lease.run('worker', lease_id, () =>
+      a11y['call'](bus, 'org.test.App', '/node', 'org.a11y.atspi.Component', 'GrabFocus'));
+    expect(a11y['waiting']).toHaveLength(1);
+    lease.takeover('viewer');
+    const passive = lease.withViewer('viewer', read);
+    lease.takeover('another-viewer');
+    await expect(write).rejects.toMatchObject({ reason: 'stale_lease' });
+    await Promise.all([...reads, passive]);
+    expect(bus.call.mock.calls.every(([msg]) => msg.member === 'GetRoleName')).toBe(true);
+    expect(a11y['inflight']).toBe(0);
+  } finally { lease.dispose(); }
+});
 
 describe('accessibility search', () => {
   it.each([
