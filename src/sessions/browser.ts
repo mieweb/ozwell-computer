@@ -247,7 +247,7 @@ export class PrivateBrowser {
         if (url) await p.goto(url.href, { waitUntil: 'domcontentloaded' });
         const id = [...this.pages].find(([, current]) => current === p)?.[0];
         if (!id) throw new ApiError('stale_handle', 'Browser page unavailable.');
-        return this.describe(id, p);
+        return await this.describe(id, p);
       } catch (e) { await p.close().catch(() => {}); throw e; }
     }
     if (page_id === undefined && this.pages.size === 1) page_id = this.pages.keys().next().value;

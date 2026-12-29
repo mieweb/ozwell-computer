@@ -115,6 +115,25 @@ it('retries a refused new_page with the same request ID once a tab is closed', a
   } finally { await registry.dispose(); }
 });
 
+it('closes a new tab if reading its title fails after navigation', async () => {
+  const browser = new PrivateBrowser();
+  const original = { url: () => 'about:blank', evaluate: async () => 'original' };
+  const pages = new Map([['original', original]]);
+  const tab = {
+    ...original, goto: async () => {},
+    evaluate: async () => { throw new Error('Execution context was destroyed'); },
+    close: vi.fn(async () => { pages.delete('new'); }),
+  };
+  Object.assign(browser, {
+    browser: { isConnected: () => true }, pages,
+    context: { newPage: async () => { pages.set('new', tab); return tab; } },
+  });
+  await expect(browser.execute({ action: 'new_page', url: 'https://fixture.invalid/' }))
+    .rejects.toMatchObject({ reason: 'target_unavailable' });
+  expect(tab.close).toHaveBeenCalledOnce();
+  expect(await browser.execute({ action: 'pages' })).toMatchObject({ pages: [{ page_id: 'original' }] });
+});
+
 it('times out passive previews without closing the browser or accumulating stalled requests', async () => {
   vi.useFakeTimers();
   const browser = new PrivateBrowser();
