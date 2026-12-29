@@ -76,6 +76,18 @@ describe('multi-agent computer', () => {
     expect((await call('b', 'get_session', { session_id: second })).statusCode).toBe(200);
   });
 
+  it('deduplicates reordered shell environment keys while rejecting changed values', async () => {
+    const { session_id } = (await call('a', 'create_session', create)).json();
+    const run = (env: Record<string, string>) => call('a', 'shell_session', {
+      session_id, request_id: 'once', action: 'run', command: 'echo "$A $B"', env,
+    });
+    const [first, retry] = await Promise.all([run({ A: 'a', B: 'b' }), run({ B: 'b', A: 'a' })]);
+    expect(first.json().ref).toBeTruthy();
+    expect(retry.json()).toEqual(first.json());
+    expect((await run({ B: 'changed', A: 'a' })).statusCode).toBe(400);
+    expect((await run({ B: 'b', A: 'a' })).json()).toEqual(first.json());
+  });
+
   it('retries a throttled operation with the same key but never replays an uncertain side effect', async () => {
     const execute = vi.fn()
       .mockRejectedValueOnce(new ApiError('rate_limited', 'Busy'))

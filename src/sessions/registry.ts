@@ -32,6 +32,16 @@ const describe = (s: Session) => ({
   viewer_url: '/#session=' + s.id,
 });
 
+function operationHash(args: Args) {
+  // JSON object order (including shell env) can change on a transport retry.
+  // Normalize only the cache key. Preserve array order and the original input.
+  const json = JSON.stringify(args, (_, value) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+  });
+  return createHash('sha256').update(json).digest('hex');
+}
+
 /** Owned by a single computer. Never key a session by a transport connection or agent display name. */
 export class SessionRegistry {
   private sessions = new Map<string, Session>();
@@ -103,7 +113,7 @@ export class SessionRegistry {
     // cookies, file contents or output pages, even when a caller supplies a key.
     if (['list', 'read_file', 'pages', 'screenshot', 'text', 'downloads', 'download', 'get_cookies'].includes(String(args.action)) ||
         (args.action === 'output' && !args.cancel)) requestId = undefined;
-    const hash = requestId && createHash('sha256').update(JSON.stringify(args)).digest('hex');
+    const hash = requestId && operationHash(args);
     if (requestId) {
       const previous = s.requests.get(requestId);
       if (previous) {
