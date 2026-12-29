@@ -30,8 +30,9 @@ export class Clipboard extends EventEmitter {
     const X = s.X;
     this.win = s.allocId();
     X.CreateWindow(this.win, s.root, -10, -10, 1, 1, 0, 0, 0, 0, { eventMask: x11.eventMask.PropertyChange });
-    s.on('xevent', (ev: any) => void this.onEvent(ev));
-    void this.init();
+    const report = (err: unknown) => s.emit('xerror', err);
+    s.on('xevent', (ev: any) => void this.onEvent(ev).catch(report));
+    void this.init().catch(report);
   }
 
   get available() { return true; }

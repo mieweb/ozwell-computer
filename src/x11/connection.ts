@@ -3,12 +3,25 @@ import x11 from 'x11';
 import type { Logger } from 'pino';
 import { ApiError } from '../errors.js';
 
+// node-x11 does not complete outstanding callbacks on transport failure.
+// Use one close listener per session even with many concurrent image reads.
+const pending = new WeakMap<object, Set<(err: Error) => void> | null>();
+const disconnected = () => new ApiError('target_unavailable', 'X display disconnected');
+
 /** Promisify a node-x11 request whose last argument is `cb(err, result)`. */
 export function call<T = any>(X: any, method: string, ...args: unknown[]): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const requests = pending.get(X);
+    if (requests === null) return reject(disconnected());
+    requests?.add(reject);
     try {
-      X[method](...args, (err: unknown, res: T) => (err ? reject(xError(err, method)) : resolve(res)));
+      X[method](...args, (err: unknown, res: T) => {
+        requests?.delete(reject);
+        if (err) reject(xError(err, method));
+        else resolve(res);
+      });
     } catch (e) {
+      requests?.delete(reject);
       reject(e);
     }
   });
@@ -88,15 +101,24 @@ export class XSession extends EventEmitter {
       bigEndian: display.image_byte_order === 1,
     };
     this.maxRequestBytes = (display.max_request_length ?? 65535) * 4;
+    pending.set(X, new Set());
     X.on('event', (ev: any) => this.emit('xevent', ev));
     X.on('error', (err: any) => this.emit('xerror', err));
     X.on('end', () => this.markClosed());
     X.on('close', () => this.markClosed());
+    // A write racing shutdown can fail with EPIPE and skip the client's 'end'.
+    X.stream?.once('close', () => this.markClosed());
   }
 
   private markClosed() {
     if (this.closed) return;
     this.closed = true;
+    const requests = pending.get(this.X);
+    pending.set(this.X, null);
+    if (requests) {
+      for (const reject of requests) reject(disconnected());
+      requests.clear();
+    }
     this.emit('close');
   }
 
@@ -113,21 +135,17 @@ export class XSession extends EventEmitter {
         if (!settled) { settled = true; reject(err); }
       });
     });
-    const load = (name: string) =>
-      new Promise<any | null>((resolve) => {
-        X.require(name, (err: unknown, ext: any) => {
-          if (err) { log?.debug({ ext: name }, 'X extension unavailable'); resolve(null); }
-          else resolve(ext);
-        });
-      });
-    const ext: Extensions = {
-      xtest: await load('xtest'),
-      damage: await load('damage'),
-      fixes: await load('fixes'),
-      randr: await load('randr'),
-      composite: null,
-    };
-    const s = new XSession(displayName, X, display, ext);
+    // Watch the socket before the first extension request. A disconnect here
+    // must also return control to XManager's retry loop.
+    const s = new XSession(displayName, X, display, { xtest: null, damage: null, fixes: null, randr: null, composite: null });
+    for (const name of ['xtest', 'damage', 'fixes', 'randr'] as const) {
+      try { s.ext[name] = await call(X, 'require', name); }
+      catch (err) {
+        if (s.closed) throw err;
+        log?.debug({ ext: name }, 'X extension unavailable');
+      }
+    }
+    if (s.closed) throw disconnected();
     await s.watchRoot();
     return s;
   }
@@ -144,7 +162,7 @@ export class XSession extends EventEmitter {
       if (ev.name === 'ConfigureNotify' && ev.wid1 === this.root) {
         if (ev.width !== this.width || ev.height !== this.height) this.setGeometry(ev.width, ev.height);
       } else if (typeof ev.name === 'string' && ev.name.startsWith('RRScreenChangeNotify')) {
-        void this.refreshGeometry();
+        void this.refreshGeometry().catch(err => this.emit('xerror', err));
       }
     });
   }
