@@ -187,6 +187,7 @@ function createClipboardSync(target: HTMLElement, getRfb: () => RFB | null, toas
 
   // Copies done without a shortcut (menus, select-to-copy) sync on the next gesture.
   function maybeSyncPending() {
+    if (getRfb()?.viewOnly) return;
     if (lastRemoteGen <= syncedGen || lastRemoteGen <= pushedGen) return;
     syncedGen = lastRemoteGen;
     writeLocal(api<RemoteClipboard>('/api/v1/clipboard').then((c) => c.text ?? null), 'Desktop clipboard copied to yours');

@@ -1,3 +1,4 @@
+import { checkDesktopLease, checkObservation, recordObservation } from '../sessions/lease.js';
 import dbus from 'dbus-next';
 import type { Logger } from 'pino';
 import { ApiError, unsupported } from '../errors.js';
@@ -318,6 +319,7 @@ export class A11y {
         description: v.l.description, bounds: d.bounds, states: v.l.states, actions: d.actions, app: v.app,
       };
     }));
+    recordObservation(snap);
     this.snapshots.push(snap);
     while (this.snapshots.length > 8) this.snapshots.shift();
     return { snapshot_id: snap.id, truncated, nodes };
@@ -369,11 +371,13 @@ export class A11y {
     const bus = await this.connect();
     const snap = this.snapshots.find((s) => s.id === snapshotId);
     if (!snap) throw new ApiError('stale_snapshot', `snapshot ${snapshotId} expired; fetch the tree again`);
+    checkObservation(snap, 'stale_snapshot');
     const ref = snap.refs.get(elementId);
     if (!ref) throw new ApiError('target_unavailable', `element ${elementId} is not in snapshot ${snapshotId}`);
     let d;
     try { d = await this.describe(bus, ref); } catch { throw new ApiError('stale_snapshot', 'the element no longer exists'); }
     if (d.states.includes('defunct')) throw new ApiError('stale_snapshot', 'the element no longer exists');
+    checkDesktopLease();
     switch (action) {
       case 'focus': {
         const [ok] = await this.call(bus, ref[0], ref[1], 'org.a11y.atspi.Component', 'GrabFocus');

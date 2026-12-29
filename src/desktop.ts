@@ -1,3 +1,4 @@
+import { inputDelay } from './sessions/lease.js';
 import type { Logger } from 'pino';
 import { XManager, type XSession } from './x11/connection.js';
 import { InputController, BUTTONS, type ButtonName } from './x11/input.js';
@@ -13,8 +14,6 @@ import { ApiError, unsupported } from './errors.js';
 import { EventBus, Presence, type Principal } from './presence/index.js';
 import { m } from './metrics.js';
 import { withSpan } from './tracing.js';
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface Controllers {
   s: XSession;
@@ -201,7 +200,7 @@ export class Desktop {
     const steps = Math.max(1, Math.min(120, Math.round(durationMs / 16)));
     for (let i = 1; i <= steps; i++) {
       await ctl.input.moveTo(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
-      if (durationMs) await sleep(durationMs / steps);
+      if (durationMs) await inputDelay(durationMs / steps);
     }
   }
 
@@ -214,7 +213,7 @@ export class Desktop {
   }
 
   private async finish(ctl: Controllers, before: { active: number; x: number; y: number }, principal: Principal | null): Promise<InputResult> {
-    await sleep(20);
+    await inputDelay(20);
     const p = await ctl.input.pointer();
     const active = await ctl.windows.activeId().catch(() => before.active);
     this.publishAgentCursor(principal, p.x, p.y, ctl);
@@ -332,7 +331,7 @@ export class Desktop {
           const ks = this.keysym(req.key);
           for (let i = 0; i < repeat; i++) {
             await ctl.input.tap(ks, { modifiers: mods });
-            if (req.delay_ms) await sleep(req.delay_ms);
+            if (req.delay_ms) await inputDelay(req.delay_ms);
           }
           break;
         }
@@ -351,7 +350,7 @@ export class Desktop {
             } finally {
               for (const ks of held.reverse()) await ctl.input.keyRaw(ks, false);
             }
-            if (req.delay_ms) await sleep(req.delay_ms);
+            if (req.delay_ms) await inputDelay(req.delay_ms);
           }
           break;
         }
@@ -371,9 +370,9 @@ export class Desktop {
   private async paste(ctl: Controllers, text: string) {
     const prev = await ctl.clipboard.read().catch(() => null);
     await ctl.clipboard.write({ text });
-    await sleep(30);
+    await inputDelay(30);
     await ctl.input.tap(this.keysym('v'), { modifiers: ['ctrl'] });
-    await sleep(200);
+    await inputDelay(200);
     if (prev && (prev.text !== undefined || prev.image_png_base64)) {
       await ctl.clipboard.write({ text: prev.text, image_png_base64: prev.image_png_base64 });
     }

@@ -1,3 +1,4 @@
+import { checkDesktopLease, inputDelay } from '../sessions/lease.js';
 import { call, type XSession } from './connection.js';
 import { charToKeysym, isModifierKeysym, keysymCasePair, MODIFIER_KEYSYM, type Modifier, XK } from './keymap.js';
 import { unsupported } from '../errors.js';
@@ -6,8 +7,6 @@ const KeyPress = 2, KeyRelease = 3, ButtonPress = 4, ButtonRelease = 5, MotionNo
 
 export type ButtonName = 'left' | 'middle' | 'right' | 'back' | 'forward';
 export const BUTTONS: Record<ButtonName, number> = { left: 1, middle: 2, right: 3, back: 8, forward: 9 };
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 interface KeyLoc { keycode: number; level: number }
 
@@ -49,7 +48,11 @@ export class InputController {
 
   /** Serialize all input so that concurrent API calls don't interleave key sequences. */
   run<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(fn, fn);
+    const guarded = () => {
+      checkDesktopLease();
+      return fn();
+    };
+    const next = this.queue.then(guarded, guarded);
     this.queue = next.catch(() => undefined);
     return next;
   }
@@ -106,6 +109,7 @@ export class InputController {
     if (syms.length > 1) syms[1] = keysym;
     this.remapping = true;
     try {
+      checkDesktopLease();
       this.s.X.ChangeKeyboardMapping(kc, syms.length, syms);
       await this.s.sync();
     } finally {
@@ -114,7 +118,7 @@ export class InputController {
     if (this.rows[kc - this.minKeycode]) this.rows[kc - this.minKeycode] = syms;
     this.spareUse.set(kc, keysym);
     // Give clients a moment to process MappingNotify before the key event.
-    await sleep(5);
+    await inputDelay(5);
     return { keycode: kc, level: 0 };
   }
 
@@ -126,6 +130,8 @@ export class InputController {
   }
 
   private fake(type: number, detail: number, x = 0, y = 0) {
+    // A takeover can happen mid-drag or between two characters.
+    checkDesktopLease();
     this.xtest.FakeInput(type, detail, 0, type === MotionNotify ? this.s.root : 0, x, y);
   }
 
@@ -135,12 +141,12 @@ export class InputController {
   async keyRaw(keysym: number, down: boolean): Promise<void> {
     if (down) {
       const loc = await this.locate(keysym);
-      this.pressedKeys.set(keysym, loc.keycode);
       this.fake(KeyPress, loc.keycode);
+      this.pressedKeys.set(keysym, loc.keycode);
     } else {
       const kc = this.pressedKeys.get(keysym) ?? (await this.locate(keysym)).keycode;
-      this.pressedKeys.delete(keysym);
       this.fake(KeyRelease, kc);
+      this.pressedKeys.delete(keysym);
     }
     await this.s.sync();
   }
@@ -178,8 +184,13 @@ export class InputController {
     if (needShift) mods.push('shift');
     await this.modifiersDown(mods);
     this.fake(KeyPress, loc.keycode);
-    if (opts.holdMs) { await this.s.sync(); await sleep(opts.holdMs); }
+    if (opts.holdMs) {
+      this.pressedKeys.set(keysym, loc.keycode);
+      await this.s.sync();
+      await inputDelay(opts.holdMs);
+    }
     this.fake(KeyRelease, loc.keycode);
+    if (opts.holdMs) this.pressedKeys.delete(keysym);
     await this.s.sync();
     await this.modifiersUp(mods);
   }
@@ -188,7 +199,7 @@ export class InputController {
     for (const ch of text) {
       if (ch === '\r') continue;
       await this.tap(charToKeysym(ch));
-      if (delayMs) await sleep(delayMs);
+      if (delayMs) await inputDelay(delayMs);
     }
   }
 
@@ -198,8 +209,8 @@ export class InputController {
   }
 
   async button(button: number, down: boolean): Promise<void> {
-    if (down) this.pressedButtons.add(button); else this.pressedButtons.delete(button);
     this.fake(down ? ButtonPress : ButtonRelease, button);
+    if (down) this.pressedButtons.add(button); else this.pressedButtons.delete(button);
     await this.s.sync();
   }
 
@@ -207,7 +218,7 @@ export class InputController {
     for (let i = 0; i < count; i++) {
       await this.button(button, true);
       await this.button(button, false);
-      if (i + 1 < count) await sleep(intervalMs);
+      if (i + 1 < count) await inputDelay(intervalMs);
     }
   }
 
@@ -225,13 +236,19 @@ export class InputController {
     return { x: p.rootX, y: p.rootY, child: p.child, mask: p.keyMask };
   }
 
-  /** Release anything still held and restore remapped keycodes. */
-  async releaseAll(): Promise<void> {
+  /** Clear pressed state at a controller handoff without disturbing the shared keymap. */
+  async releaseHeld(): Promise<void> {
     if (!this.s.ext.xtest || this.s.closed) return;
     for (const [, kc] of this.pressedKeys) this.fake(KeyRelease, kc);
     this.pressedKeys.clear();
     for (const b of this.pressedButtons) this.fake(ButtonRelease, b);
     this.pressedButtons.clear();
+    await this.s.sync();
+  }
+
+  async releaseAll() {
+    if (!this.s.ext.xtest || this.s.closed) return;
+    await this.releaseHeld().catch(() => undefined);
     for (const [kc, syms] of this.spareOriginal) {
       const row = syms.length ? syms : new Array(this.perKeycode).fill(0);
       this.s.X.ChangeKeyboardMapping(kc, row.length, row);

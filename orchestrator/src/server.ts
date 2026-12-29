@@ -26,6 +26,7 @@ export function requesterOf(req: FastifyRequest): Requester | null {
     email: header(req, 'x-ozwell-user-email')?.slice(0, 256),
     name: header(req, 'x-ozwell-user-name')?.slice(0, 128),
     agentName: header(req, 'x-ozwell-agent-name')?.slice(0, 64),
+    workerId: header(req, 'x-ozwell-worker-id'),
   };
 }
 
@@ -56,6 +57,9 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
         return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
       }
     }
+    const worker = req.headers['x-ozwell-worker-id'];
+    if (worker !== undefined && (!opts.psk || typeof worker !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(worker)))
+      return reply.code(400).send({ error: { reason: 'invalid_request', message: 'Invalid worker identity or missing host authentication.' } });
     // Only meaningful once authenticated: the user headers are trusted from Ozwell.
     if (req.url.startsWith('/mcp') && !requesterOf(req)) {
       return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });

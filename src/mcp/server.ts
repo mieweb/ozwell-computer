@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -17,6 +18,8 @@ import { m } from '../metrics.js';
 import { upgrading, type UpdateStatus } from '../update.js';
 import { traceIdsOf } from '../trace-context.js';
 import { tracer } from '../tracing.js';
+import { hostWorker } from '../sessions/routes.js';
+import { checkLauncher, isOperation, leaseOperations, operate, operationNames, operations } from '../sessions/tools.js';
 
 type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 interface ToolResult { content: Content[]; isError?: boolean; [k: string]: unknown }
@@ -31,7 +34,10 @@ async function wrap(fn: () => Promise<ToolResult>): Promise<ToolResult> {
     const hint: Record<string, string> = {
       stale_geometry: 'Take a new screenshot and use its screenshot_id.',
       stale_snapshot: 'Call get_ui_tree or find_element again.',
-      stale_handle: 'Call list_windows again.',
+      stale_handle: 'Refresh the relevant window, session or page list.',
+      stale_lease: 'Acquire desktop control and inspect the desktop again.',
+      desktop_busy: 'Use a private session or call wait_for_computer.',
+      observation_required: 'Call screenshot, list_windows, get_ui_tree or find_element.',
     };
     return { content: [{ type: 'text', text: JSON.stringify({ ...err.toBody(), ...(hint[err.reason] ? { hint: hint[err.reason] } : {}) }) }], isError: true };
   }
@@ -59,20 +65,36 @@ export function updateNotice(s: UpdateStatus | null): string | null {
     'You may finish your current task first, but install it before you start your next turn that uses this computer.';
 }
 
-function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
+// HTTP disconnects do not necessarily send an MCP cancellation notification.
+const connectionSignal = new AsyncLocalStorage<AbortSignal>();
+const observeTools = new Set(['screenshot', 'list_windows', 'get_ui_tree', 'find_element']);
+const legacyTools = new Set(['run_command', 'command_output', 'read_file', 'write_file', 'update_computer']);
+
+function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): McpServer {
   const { desktop, config } = ctx;
   const mcp = new McpServer({ name: 'ozwell-computer', version: ctx.version }, {
-    instructions:
-      'Controls a Linux X11 desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ' +
+    instructions: ctx.lease
+      ? 'Use create_session for independent shell and browser work. For the shared GUI, acquire_computer, inspect the current screen, pass lease_id with each mutation and release_computer when done.'
+      : 'Controls a Linux X11 desktop. Typical loop: screenshot → act using coordinates from that screenshot (pass its screenshot_id) → screenshot to verify. ' +
       'Prefer find_element/ui_action for apps that expose accessibility. Errors carry a "reason"; on stale_geometry take a new screenshot. ' +
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
-  (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
-    register(name, config, async (...a: any[]) => {
+  (mcp as any).registerTool = (name: string, config: any, cb: (...a: any[]) => Promise<ToolResult>) => {
+    if (ctx.lease && legacyTools.has(name)) return;
+    const controlled = !isOperation(name) && !observeTools.has(name) && !legacyTools.has(name);
+    if (controlled && (ctx.lease || ctx.catalogOnly)) {
+      config.inputSchema = { ...config.inputSchema, lease_id: z.uuid().describe('Current grant from acquire_computer') };
+    }
+    return register(name, config, async (...a: any[]) => {
       const p = principal();
+      const httpSignal = connectionSignal.getStore();
+      if (httpSignal && owner) {
+        const request = a.at(-1);
+        a[a.length - 1] = { ...request, signal: AbortSignal.any([httpSignal, request.signal]) };
+      }
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
       const ids = traceIdsOf(extra?._meta, extra?.requestInfo?.headers);
@@ -81,15 +103,41 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        const res = await wrap(async () => {
+          const lease = ctx.lease;
+          if (!lease || !owner || isOperation(name)) return cb(...a);
+          if (controlled) {
+            const { lease_id, ...input } = a[0];
+            if (name === 'launch_app') checkLauncher(input);
+            return lease.run(owner, lease_id, () => cb(input, ...a.slice(1)), a.at(-1).signal);
+          }
+          const generation = lease.generation(owner);
+          const result = await lease.observeContext(owner, () => cb(...a));
+          if (!result.isError) lease.markObserved(owner, generation);
+          return result;
+        });
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
       }, { traceparent: meta?.traceparent ?? extra?.requestInfo?.headers?.traceparent });
       m.mcpToolCalls.inc({ tool: name, outcome: r.isError ? 'error' : 'ok' });
-      const notice = updateNotice(ctx.updater?.cached() ?? null);
+      const notice = ctx.lease ? null : updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+  };
+
+  if (ctx.lease || ctx.catalogOnly) {
+    for (const name of operationNames) {
+      if (!config.exec && !leaseOperations.has(name)) continue;
+      const [description, inputSchema] = operations[name];
+      mcp.registerTool(name, { description, inputSchema }, async (args: Record<string, unknown>, extra: { signal: AbortSignal }) => {
+        const result = await operate(ctx, owner!, name, args, extra.signal);
+        if (name === 'browser_session' && result?.mime_type === 'image/png')
+          return { content: [{ type: 'image' as const, mimeType: 'image/png', data: result.data }] };
+        return text(result);
+      });
+    }
+  }
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +
@@ -154,7 +202,8 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       return text({ ok: true });
     }));
   mcp.registerTool('launch_app', {
-    description: 'Launch a GUI application on the desktop (e.g. "xterm", "chromium").',
+    description: ctx.lease ? 'Launch chromium or thunar without arguments on the shared desktop.'
+      : 'Launch a GUI application on the desktop (e.g. "xterm", "chromium").',
     inputSchema: { command: z.string(), args: z.array(z.string()).optional() },
   }, async (a) => wrap(async () => {
     if (!config.exec) throw new ApiError('permission_denied', 'launching apps is disabled');
@@ -295,11 +344,13 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
 const SESSION_IDLE_MS = 30 * 60_000;
 
 export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; principal: Principal; lastUsed: number }>();
+  type Connection = { transport: StreamableHTTPServerTransport; principal: Principal; lastUsed: number; owner?: string };
+  const sessions = new Map<string, Connection>();
   const drop = (id: string) => {
     const e = sessions.get(id);
     if (!e) return;
     sessions.delete(id);
+    if (e.owner && ![...sessions.values()].some(s => s.owner === e.owner)) ctx.lease?.releaseFor(e.owner);
     m.mcpSessions.dec();
     ctx.desktop.presence.leaveByKey(`mcp:${id}`);
     void e.transport.close().catch(() => undefined);
@@ -312,8 +363,12 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
   reaper.unref();
 
   const handler = async (req: any, reply: any) => {
+    if (!ctx.lease && req.headers['x-ozwell-worker-id'])
+      throw new ApiError('permission_denied', 'This computer has multi-agent mode disabled.');
+    const owner = ctx.lease ? hostWorker(req) : undefined;
     const sid = req.headers['mcp-session-id'] as string | undefined;
     let entry = sid ? sessions.get(sid) : undefined;
+    if (entry && entry.owner !== owner) throw new ApiError('permission_denied', 'MCP session belongs to another worker.');
     if (!entry) {
       if (sid) {
         return reply.code(404).send({ jsonrpc: '2.0', error: { code: -32001, message: 'unknown MCP session' }, id: null });
@@ -326,11 +381,11 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id: string) => {
           principal.id = `mcp:${id}`;
-          sessions.set(id, { transport, principal, lastUsed: Date.now() });
+          sessions.set(id, { transport, principal, lastUsed: Date.now(), owner });
           m.mcpSessions.inc();
         },
       } as any);
-      const mcp = buildMcp(ctx, () => principal);
+      const mcp = buildMcp(ctx, () => principal, owner);
       mcp.server.oninitialized = () => {
         const ci = mcp.server.getClientVersion();
         principal.name = ci?.name ? String(ci.name).slice(0, 64) : 'agent';
@@ -341,11 +396,18 @@ export default async function mcpRoutes(app: FastifyInstance, ctx: AppContext) {
         if (id && sessions.has(id)) drop(id);
       };
       await mcp.connect(transport);
-      entry = { transport, principal, lastUsed: Date.now() };
+      entry = { transport, principal, lastUsed: Date.now(), owner };
     }
     entry.lastUsed = Date.now();
+    if (owner) reply.raw.setHeader('X-Ozwell-Multi-Agent', '1');
     reply.hijack();
-    await entry.transport.handleRequest(req.raw, reply.raw, req.body);
+    const { transport } = entry;
+    const handle = () => transport.handleRequest(req.raw, reply.raw, req.body);
+    if (owner && req.method === 'POST') {
+      const controller = new AbortController();
+      reply.raw.once('close', () => { if (!reply.raw.writableFinished) controller.abort(); });
+      await connectionSignal.run(controller.signal, handle);
+    } else await handle();
     if (req.method === 'DELETE' && sid) drop(sid);
   };
 

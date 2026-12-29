@@ -6,7 +6,8 @@ import { Checkbox } from '@mieweb/ui/components/Checkbox';
 import { Select } from '@mieweb/ui/components/Select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@mieweb/ui/components/Tabs';
 import { Textarea } from '@mieweb/ui/components/Textarea';
-import { api } from './api';
+import { api, viewerId } from './api';
+import { DesktopControl, linkedSession, SessionsPanel, useDesktopControl } from './sessions';
 import { clipboardSupported, useClipboardSync } from './clipboard';
 import { openServerEvents, useServerEvent } from './events';
 import { JobsPanel, useJobs } from './jobs';
@@ -34,7 +35,7 @@ function canvasBox(screen: HTMLElement | null, overlay: HTMLElement | null) {
   return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height };
 }
 
-export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec: boolean }) {
+export function Viewer({ serverViewOnly, exec, multiAgent }: { serverViewOnly: boolean; exec: boolean; multiAgent: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const releaseTo = useRef<HTMLElement | null>(null);
   // The shortcut hint shows while the panel is focused, and for a few seconds after focus enters the desktop.
@@ -47,12 +48,21 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
   const toastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   const [status, setStatus] = useState({ text: 'connecting…', cls: '' });
-  const [viewOnly, setViewOnly] = useState(serverViewOnly);
+  const control = useDesktopControl(multiAgent);
+  const [passive, setPassive] = useState(serverViewOnly);
+  const viewOnly = multiAgent ? serverViewOnly || !control.status?.controlling || control.busy : passive;
+  const hasTabs = exec || multiAgent;
   const [scale, setScale] = useState('fit');
   const prefs = useRef({ viewOnly, fit: scale === 'fit' });
   const [clipOpen, setClipOpen] = useState(false);
   const [clipText, setClipText] = useState('');
-  const [tab, setTab] = useState('desktop');
+  const [tab, setTab] = useState(multiAgent && linkedSession() ? 'sessions' : 'desktop');
+  useEffect(() => {
+    if (!multiAgent) return;
+    const change = () => setTab(linkedSession() ? 'sessions' : 'desktop');
+    window.addEventListener('hashchange', change);
+    return () => window.removeEventListener('hashchange', change);
+  }, [multiAgent]);
   const { jobs, refresh: refreshJobs } = useJobs(exec);
   const running = jobs.filter((j) => j.state === 'running').length;
   const [toast, setToast] = useState({ text: '', shown: false });
@@ -78,6 +88,7 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         .catch(() => null);
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const qs = new URLSearchParams(meRef.current ? { participant: meRef.current.participant_id } : {});
+      if (multiAgent) qs.set('viewer_id', viewerId);
       setStatus({ text: 'connecting…', cls: '' });
       const rfb = new RFB(screenRef.current!, `${proto}//${location.host}/websockify?${qs}`, { shared: true });
       rfb.scaleViewport = prefs.current.fit;
@@ -232,7 +243,10 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
   );
 
   return (
-    <Tabs value={tab} onValueChange={setTab} variant="pills" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <Tabs value={tab} onValueChange={value => {
+      if (multiAgent && value === 'desktop' && linkedSession()) history.replaceState(null, '', location.pathname + location.search);
+      setTab(value);
+    }} variant="pills" className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Below lg the secondary controls move into the More panel; at lg it is display: contents, so they sit inline as before. */}
       <div id="toolbar" ref={toolbarRef}
         className="relative flex flex-none items-center gap-1 border-b border-border bg-card px-1.5 py-1 max-lg:[&_button]:min-h-10 sm:gap-1.5 sm:px-2 lg:flex-wrap"
@@ -242,12 +256,13 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
           setMore(false);
           moreRef.current?.focus();
         }}>
-        {exec && (
+        {hasTabs && (
           <TabsList aria-label="View" className="shrink-0 p-0.5">
             <TabsTrigger value="desktop" className="px-2 py-0.5">Desktop</TabsTrigger>
-            <TabsTrigger value="jobs" className="px-2 py-0.5" title="Background commands started through the API or MCP">
+            {multiAgent && <TabsTrigger value="sessions" className="px-2 py-0.5">Sessions</TabsTrigger>}
+            {exec && <TabsTrigger value="jobs" className="px-2 py-0.5" title="Background commands started through the API or MCP">
               {running ? `Jobs (${running})` : 'Jobs'}
-            </TabsTrigger>
+            </TabsTrigger>}
           </TabsList>
         )}
         <span id="status" className={`min-w-0 truncate ${status.cls}`}>{status.text}</span>
@@ -270,23 +285,23 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         <div id="toolbar-more"
           className={`${more ? 'flex' : 'hidden'} absolute top-full right-1 z-20 mt-1 w-max max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-4rem)] overflow-y-auto overscroll-contain flex-col items-stretch gap-1.5 rounded-md border border-border bg-card p-2 shadow-lg max-lg:[&_button]:w-full lg:contents`}>
           <Perf />
-          <UpdateControls toast={showToast} />
+          {!multiAgent && <UpdateControls toast={showToast} />}
           <span className="hidden flex-1 lg:block" />
-          <Button id="btn-cad" size="sm" variant="outline" title="Send Ctrl+Alt+Del" onClick={() => rfbRef.current?.sendCtrlAltDel()}>Ctrl+Alt+Del</Button>
-          <Button id="btn-super" size="sm" variant="outline" title="Send Super" onClick={() => rfbRef.current?.sendKey(0xffeb, 'MetaLeft')}>Super</Button>
-          <Button id="btn-alttab" size="sm" variant="outline" title="Send Alt+Tab" onClick={altTab}>Alt+Tab</Button>
+          <Button disabled={multiAgent && viewOnly} id="btn-cad" size="sm" variant="outline" title="Send Ctrl+Alt+Del" onClick={() => rfbRef.current?.sendCtrlAltDel()}>Ctrl+Alt+Del</Button>
+          <Button disabled={multiAgent && viewOnly} id="btn-super" size="sm" variant="outline" title="Send Super" onClick={() => rfbRef.current?.sendKey(0xffeb, 'MetaLeft')}>Super</Button>
+          <Button disabled={multiAgent && viewOnly} id="btn-alttab" size="sm" variant="outline" title="Send Alt+Tab" onClick={altTab}>Alt+Tab</Button>
           {/* With the Clipboard API, copy/paste shortcuts just work; the panel is a fallback for insecure origins. */}
           {!clipboardSupported && (
-            <Button id="btn-clip" size="sm" variant="outline" onClick={toggleClip}
+            <Button disabled={multiAgent && viewOnly} id="btn-clip" size="sm" variant="outline" onClick={toggleClip}
               title="Clipboard sharing needs HTTPS (or localhost); edit the desktop clipboard here instead">Clipboard</Button>
           )}
-          <Checkbox id="chk-viewonly" size="sm" label="view only" title="Ignore my input"
-            checked={viewOnly} disabled={serverViewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
+          {!multiAgent && <Checkbox id="chk-viewonly" size="sm" label="view only" title="Ignore my input"
+            checked={viewOnly} disabled={serverViewOnly} onChange={(e) => setPassive(e.target.checked)} />}
           <div className="lg:w-24">
             <Select id="sel-scale" size="sm" aria-label="Scaling" value={scale} onValueChange={setScale}
               options={[{ value: 'fit', label: 'fit' }, { value: 'remote', label: '1:1' }]} />
           </div>
-          <span className="flex lg:order-2"><ThemeToggle viewOnly={serverViewOnly} toast={showToast} /></span>
+          <span className="flex lg:order-2"><ThemeToggle viewOnly={multiAgent ? viewOnly : serverViewOnly} toast={showToast} /></span>
           <span id="roster" className="flex flex-wrap gap-1 lg:order-2">
             {[...roster.values()].map((p) => (
               <Badge key={p.participant_id} data-participant={p.participant_id} className="text-neutral-950" size="sm" title={p.kind} style={{ background: p.color }}>
@@ -296,7 +311,8 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
           </span>
         </div>
       </div>
-      {clipOpen && (
+      {multiAgent && <DesktopControl state={control} viewOnly={serverViewOnly} />}
+      {clipOpen && !(multiAgent && viewOnly) && (
         <div id="clip-panel" className="flex flex-none items-start gap-1.5 bg-muted px-2 py-1.5">
           <div className="min-w-0 flex-1">
             <Textarea id="clip-text" rows={4} label="Remote clipboard" hideLabel placeholder="Remote clipboard (edit and press Send)"
@@ -306,13 +322,17 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
           <Button id="clip-refresh" size="sm" variant="outline" onClick={refreshClip}>Refresh</Button>
         </div>
       )}
-      {/* Without exec there is only the desktop, so no tab semantics. */}
-      {!exec && <div className="group flex min-h-0 flex-1 flex-col" {...desktopFocus}>{desktop}</div>}
+      {!hasTabs && <div className="group flex min-h-0 flex-1 flex-col" {...desktopFocus}>{desktop}</div>}
       {/* Kept mounted while hidden so the VNC session stays connected; noVNC rescales when it is shown again. */}
-      {exec && (
+      {hasTabs && (
         <TabsContent value="desktop" forceMount {...desktopFocus}
           className={`group mt-0 min-h-0 flex-1 flex-col rounded-none ${tab === 'desktop' ? 'flex' : 'hidden'}`}>
           {desktop}
+        </TabsContent>
+      )}
+      {multiAgent && tab === 'sessions' && (
+        <TabsContent value="sessions" tabIndex={0} className="mt-0 flex min-h-0 min-w-0 flex-1 flex-col rounded-none">
+          <SessionsPanel sessions={control.status?.sessions ?? []} />
         </TabsContent>
       )}
       {exec && (

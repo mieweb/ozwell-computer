@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { checkDesktopLease } from './sessions/lease.js';
 import { unsupported } from './errors.js';
 
 export type ColorScheme = 'light' | 'dark';
@@ -55,6 +56,7 @@ export async function ensureSettingsDaemon(display: string) {
   const running = await daemonsOn(display);
   if (running.includes('xfsettingsd') && !running.includes('xsettingsd')) return;
   // Ignored stdio: the forked daemon would otherwise hold our pipes open forever.
+  checkDesktopLease();
   const child = spawn('xfsettingsd', ['--replace', '--daemon', '--disable-wm-check', '--sm-client-disable'], { ...onDisplay(display), stdio: 'ignore' });
   const exit = once(child, 'exit').then(([code]) => code as number | null, () => null);
   await once(child, 'spawn').catch(missing('xfsettingsd'));
@@ -81,6 +83,7 @@ export function setTheme(scheme: ColorScheme, display: string, onlyIfUnset = fal
     const current = await getTheme();
     if (onlyIfUnset && current.set) return current;
     await ensureSettingsDaemon(display);
+    checkDesktopLease();
     await apply(scheme, display);
     await mkdir(dirname(MARKER), { recursive: true });
     await writeFile(MARKER, `${scheme}\n`);

@@ -27,6 +27,10 @@ import type { A11y } from './a11y/atspi.js';
 import type { BrowserBridge } from './browser/bridge.js';
 import type { Updater } from './update.js';
 import { m, render as renderMetrics, setCpus, setVersion } from './metrics.js';
+import { reapBrowserProfiles } from './sessions/browser.js';
+import { SessionRegistry } from './sessions/registry.js';
+import { DesktopLease } from './sessions/lease.js';
+import { sessionRoutes } from './sessions/routes.js';
 import { errors, media } from './routes/schemas.js';
 
 const require = createRequire(import.meta.url);
@@ -34,6 +38,9 @@ export const VERSION: string = require('../package.json').version;
 
 export interface AppContext {
   config: Config;
+  lease?: DesktopLease;
+  sessions?: SessionRegistry;
+  catalogOnly?: boolean;
   desktop: Desktop;
   token: string | null;
   version: string;
@@ -162,6 +169,18 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   registerAuth(app, { token: ctx.token });
+  if (ctx.config.multiAgent) {
+    if (!ctx.token || ctx.config.vncBackend !== 'builtin')
+      throw new Error('Multi-agent mode requires authentication and built-in VNC.');
+    await reapBrowserProfiles();
+    ctx.lease = new DesktopLease(ctx.desktop);
+    ctx.sessions ??= new SessionRegistry();
+    sessionRoutes(app, ctx);
+    app.addHook('onClose', async () => {
+      ctx.lease!.dispose();
+      await ctx.sessions!.dispose();
+    });
+  }
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
   await app.register(fastifyStatic, { root: novncDir, prefix: '/novnc/', decorateReply: false, index: false });
@@ -193,7 +212,8 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(async (s) => coreRoutes(s, ctx));
   // Read per hello, so a viewer rebuilt under a running server (dev compose) reports its new id.
   await app.register(async (s) => windowRoutes(s, ctx, () => webBuild(staticDir)));
-  await app.register(async (s) => execRoutes(s, ctx));
+  // Never give workers the desktop user's shell, filesystem, signed URLs or PTY.
+  if (!ctx.lease) await app.register(async (s) => execRoutes(s, ctx));
   await app.register(async (s) => a11yRoutes(s, ctx));
   await app.register(async (s) => browserRoutes(s, ctx));
   await app.register(async (s) => vncRoutes(s, ctx));

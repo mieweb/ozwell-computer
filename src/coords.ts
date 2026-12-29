@@ -1,3 +1,4 @@
+import { checkObservation, recordObservation } from './sessions/lease.js';
 import { ulid } from 'ulid';
 import { ApiError } from './errors.js';
 import type { Bounds } from './x11/windows.js';
@@ -24,6 +25,7 @@ export class ScreenshotRegistry {
 
   add(e: Omit<ScreenshotEntry, 'id' | 'createdAt'>, now = Date.now()): ScreenshotEntry {
     const entry: ScreenshotEntry = { ...e, id: ulid(now), createdAt: now };
+    recordObservation(entry);
     this.map.set(entry.id, entry);
     while (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
     return entry;
@@ -36,6 +38,7 @@ export class ScreenshotRegistry {
       this.map.delete(id);
       throw new ApiError('stale_geometry', `screenshot ${id} expired; take a new screenshot`);
     }
+    checkObservation(e, 'stale_geometry');
     // LRU touch
     this.map.delete(id);
     this.map.set(id, e);

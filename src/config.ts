@@ -44,6 +44,7 @@ export const ConfigSchema = z.object({
   spawnXvfb: bool,
   screen: z.string().regex(/^\d+x\d+(x\d+)?$/),
   viewOnly: bool,
+  multiAgent: bool,
   a11y: z.enum(['auto', 'on', 'off']),
   exec: bool,
   vncBackend: z.string().regex(/^(builtin|external:(?:[\w.-]+:)?\d+)$/),
@@ -83,6 +84,7 @@ export function defaults(): Config {
     spawnXvfb: false,
     screen: '1920x1080x24',
     viewOnly: false,
+    multiAgent: false,
     a11y: 'auto',
     exec: true,
     vncBackend: 'builtin',
@@ -108,6 +110,7 @@ const ENV_MAP: Record<string, keyof Config> = {
   OZWELL_COMPUTER_SPAWN_XVFB: 'spawnXvfb',
   OZWELL_COMPUTER_SCREEN: 'screen',
   OZWELL_COMPUTER_VIEW_ONLY: 'viewOnly',
+  OZWELL_COMPUTER_MULTI_AGENT: 'multiAgent',
   OZWELL_COMPUTER_A11Y: 'a11y',
   OZWELL_COMPUTER_EXEC: 'exec',
   OZWELL_COMPUTER_VNC_BACKEND: 'vncBackend',
@@ -133,6 +136,7 @@ const FLAG_MAP: Record<string, keyof Config> = {
   'spawn-xvfb': 'spawnXvfb',
   screen: 'screen',
   'view-only': 'viewOnly',
+  'multi-agent': 'multiAgent',
   a11y: 'a11y',
   exec: 'exec',
   'no-exec': 'exec',
@@ -146,7 +150,7 @@ const FLAG_MAP: Record<string, keyof Config> = {
   cpus: 'cpus',
 };
 
-const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-only', 'exec', 'no-exec', 'open']);
+const BOOLEAN_FLAGS = new Set(['auth-disabled', 'no-auth', 'spawn-xvfb', 'view-only', 'multi-agent', 'exec', 'no-exec', 'open']);
 
 export interface ParsedArgs {
   overrides: Partial<Record<keyof Config, unknown>>;
@@ -208,6 +212,7 @@ Usage: ozwell-computer [flags]
   --spawn-xvfb            OZWELL_COMPUTER_SPAWN_XVFB=true (development)
   --screen <WxHxD>        OZWELL_COMPUTER_SCREEN (1920x1080x24)
   --view-only             OZWELL_COMPUTER_VIEW_ONLY=true
+  --multi-agent           OZWELL_COMPUTER_MULTI_AGENT=true (requires authentication)
   --a11y <auto|on|off>    OZWELL_COMPUTER_A11Y
   --no-exec               OZWELL_COMPUTER_EXEC=false
   --vnc-backend <b>       OZWELL_COMPUTER_VNC_BACKEND (builtin | external:[host:]port)

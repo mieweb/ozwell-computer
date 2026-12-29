@@ -1,3 +1,4 @@
+import { checkDesktopLease } from '../sessions/lease.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
@@ -178,6 +179,7 @@ export class BrowserBridge {
       }
     }
     if (!conn) throw new ApiError('target_unavailable', NOT_CONNECTED);
+    checkDesktopLease();
     return this.send<T>(conn, method, params);
   }
 

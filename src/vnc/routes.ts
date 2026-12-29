@@ -30,16 +30,20 @@ export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.get('/websockify', { websocket: true, schema: { hide: true } }, (socket, req) => {
     const ws = socket as unknown as WebSocket;
+    // A raw TCP proxy cannot distinguish input from framebuffer requests.
+    if (external && ctx.lease) return ws.close(1008, 'Leased desktops require the built-in VNC server');
     if (external) return bridgeTcp(ws, external.host, external.port);
     let session: RfbSession;
     try {
       const q = req.query as Record<string, string>;
-      const viewOnly = config.viewOnly || q.view_only === '1';
+      const viewerId = req.authSource === 'cookie' && typeof q.viewer_id === 'string' ? q.viewer_id : '';
+      const viewOnly = config.viewOnly || q.view_only === '1' || (!!ctx.lease && !viewerId);
+      const control = ctx.lease ? { lease: ctx.lease, viewerId } : undefined;
       session = new RfbSession(desktop, {
         send: (b) => { if (ws.readyState === 1) ws.send(b, { binary: true }); },
         close: (reason) => { if (ws.readyState === 1) ws.close(1000, reason?.slice(0, 120)); },
         buffered: () => ws.bufferedAmount,
-      }, { viewOnly, name: `ozwell-computer ${desktop.x.displayName}`, participantName: q.name?.slice(0, 64), participantId: q.participant }, log);
+      }, { viewOnly, control, name: `ozwell-computer ${desktop.x.displayName}`, participantName: q.name?.slice(0, 64), participantId: q.participant }, log);
     } catch (e) {
       ws.close(1011, (e as Error).message.slice(0, 120));
       return;

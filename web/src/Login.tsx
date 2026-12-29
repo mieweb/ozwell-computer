@@ -9,7 +9,7 @@ export function Login() {
   return (
     <main className="flex flex-1 items-center justify-center">
       <Card className="w-80">
-        <form method="get" action="/">
+        <form method="get" action={/^#session=[a-f0-9-]{36}$/i.test(location.hash) ? '/' + location.hash : '/'}>
           <CardHeader>
             <CardTitle>ozwell-computer</CardTitle>
             <CardDescription>Enter the access token to view this desktop.</CardDescription>

@@ -9,6 +9,8 @@ export interface Requester {
   name?: string;
   /** The calling agent's name (X-Ozwell-Agent-Name), if Ozwell sends one. */
   agentName?: string;
+  /** Authenticated host's stable run/worker identity, independent of the display name. */
+  workerId?: string;
 }
 
 export interface Computer {
@@ -73,7 +75,10 @@ export type ProviderFactory = (uri: URL, env: NodeJS.ProcessEnv) => Provider | P
 
 /** Settings from the orchestrator's environment that every new computer gets. */
 export function computerEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  return env.COMPUTER_FRAME_ANCESTORS ? { OZWELL_COMPUTER_FRAME_ANCESTORS: env.COMPUTER_FRAME_ANCESTORS } : {};
+  return {
+    ...(env.COMPUTER_FRAME_ANCESTORS && { OZWELL_COMPUTER_FRAME_ANCESTORS: env.COMPUTER_FRAME_ANCESTORS }),
+    ...(env.COMPUTER_MULTI_AGENT === 'true' && { OZWELL_COMPUTER_MULTI_AGENT: 'true' }),
+  };
 }
 
 /** DNS-label-safe id: prefix plus random lowercase base32 (no repeats needed per provider). */

@@ -11,6 +11,13 @@ The VNC server is written in TypeScript and runs in-process; it talks to X throu
 xdotool. The design takes ideas from [CUA](https://github.com/trycua/cua) but is not
 wire-compatible with it.
 
+## Concurrent workers
+
+[Multi-agent mode](docs/multi-agent.md) lets workers use private shells and
+headless browsers at the same time on one computer. Only the shared desktop
+has an exclusive driver. The viewer can watch individual sessions and take
+over desktop control. This mode is opt-in and requires authentication.
+
 ## Architecture
 
 The suite has four layers. The orchestrator manages a computer's lifecycle (create,

@@ -17,7 +17,7 @@ const IDLE_MS = 5 * 60_000;
 // Longer than any tool's own limit (run_command allows timeout_ms up to 10 min).
 const CALL_TIMEOUT_MS = 11 * 60_000;
 
-interface Session { id: string; protocol: string; lastUsed: number; url: string; token: string }
+interface Session { id: string; protocol: string; lastUsed: number; active: number; url: string; token: string; workerId?: string }
 
 /** JSON-RPC codes for a malformed request (invalid request, unknown method, invalid params). */
 export const INVALID_REQUEST_CODES = new Set([-32600, -32601, -32602]);
@@ -35,13 +35,14 @@ export class InstanceError extends Error {
 
 export class InstanceClient {
   private sessions = new Map<string, Session>();
+  private opening = new Map<string, Promise<Session>>();
   private seq = 0;
   private reaper: NodeJS.Timeout;
 
   constructor() {
     this.reaper = setInterval(() => {
       const now = Date.now();
-      for (const [k, s] of this.sessions) if (now - s.lastUsed > IDLE_MS) { this.sessions.delete(k); void this.end(s); }
+      for (const [k, s] of this.sessions) if (!s.active && now - s.lastUsed > IDLE_MS) { this.sessions.delete(k); void this.end(s); }
     }, 60_000);
     this.reaper.unref();
   }
@@ -52,9 +53,10 @@ export class InstanceClient {
     this.sessions.clear();
   }
 
-  private async post(url: string, token: string, body: object, session?: Session) {
+  private async post(url: string, token: string, body: object, session?: Session, workerId = session?.workerId, signal?: AbortSignal) {
     const headers: Record<string, string> = {
       authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+      ...(workerId && { 'x-ozwell-worker-id': workerId }),
       ...(session ? { 'mcp-session-id': session.id, 'mcp-protocol-version': session.protocol } : {}),
     };
     // No traceparent header here: the undici instrumentation (telemetry.ts) injects the one
@@ -62,7 +64,7 @@ export class InstanceClient {
     // Setting it too sent two values ("a, b"), which the computer couldn't parse (#64).
     let res: Response;
     try {
-      res = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) });
+      res = await fetch(`${url}/mcp`, { method: 'POST', headers, body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]) : AbortSignal.timeout(CALL_TIMEOUT_MS) });
     } catch (e) {
       // Connection-phase failures: the request never reached the computer.
       throw new InstanceError('target_unavailable', `cannot reach the computer: ${(e as Error).message}`, NOT_SENT.has((e as any).cause?.code));
@@ -78,31 +80,42 @@ export class InstanceClient {
     return { res, msg: json ? JSON.parse(json) : null };
   }
 
-  private async open(url: string, token: string, clientName: string): Promise<Session> {
+  private async open(url: string, token: string, clientName: string, workerId?: string): Promise<Session> {
     const init = await this.post(url, token, {
       jsonrpc: '2.0', id: ++this.seq, method: 'initialize',
       params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: clientName, version: '1' } },
-    });
+    }, undefined, workerId);
     if (init.res.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
     const id = init.res.headers.get('mcp-session-id');
     if (!init.res.ok || !id) throw new InstanceError('target_unavailable', `MCP initialize failed (HTTP ${init.res.status})`);
-    const s: Session = { id, protocol: init.msg?.result?.protocolVersion ?? PROTOCOL, lastUsed: Date.now(), url, token };
+    // A legacy computer might ignore the worker header and run an unguarded desktop command.
+    if (workerId && init.res.headers.get('x-ozwell-multi-agent') !== '1')
+      throw new InstanceError('target_unavailable', 'This computer does not support worker isolation.');
+    const s: Session = { id, workerId, active: 0, protocol: init.msg?.result?.protocolVersion ?? PROTOCOL, lastUsed: Date.now(), url, token };
     await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s);
     return s;
   }
 
   private async end(s: Session) {
     await fetch(`${s.url}/mcp`, {
-      method: 'DELETE', headers: { authorization: `Bearer ${s.token}`, 'mcp-session-id': s.id, 'mcp-protocol-version': s.protocol },
+      method: 'DELETE', headers: { ...(s.workerId && { 'x-ozwell-worker-id': s.workerId }), authorization: `Bearer ${s.token}`, 'mcp-session-id': s.id, 'mcp-protocol-version': s.protocol },
     }).catch(() => undefined);
   }
 
   /** Call a tool on an instance; returns the MCP CallToolResult. */
-  async callTool(key: string, url: string, token: string, clientName: string, name: string, args: Record<string, unknown>): Promise<any> {
+  async callTool(key: string, url: string, token: string, clientName: string, name: string, args: Record<string, unknown>, workerId?: string, signal?: AbortSignal): Promise<any> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let s = this.sessions.get(key);
-      if (!s || s.url !== url || s.token !== token) {
-        s = await this.open(url, token, clientName);
+      if (!s || s.url !== url || s.token !== token || s.workerId !== workerId) {
+        // Parallel first calls from one worker must share a single transport.
+        // Otherwise a discarded connection can hold a lease until the idle reaper runs.
+        let pending = this.opening.get(key);
+        if (!pending) {
+          pending = this.open(url, token, clientName, workerId).finally(() => this.opening.delete(key));
+          this.opening.set(key, pending);
+        }
+        s = await pending;
+        if (s.url !== url || s.token !== token || s.workerId !== workerId) continue;
         this.sessions.set(key, s);
       }
       s.lastUsed = Date.now();
@@ -110,7 +123,10 @@ export class InstanceClient {
       const { traceparent, tracestate } = traceCarrier();
       const _meta = traceparent ? { traceparent, ...(tracestate ? { tracestate } : {}) } : undefined;
       const params = { name, arguments: args, ...(_meta ? { _meta } : {}) };
-      const r = await this.post(url, token, { jsonrpc: '2.0', id: ++this.seq, method: 'tools/call', params }, s);
+      s.active++;
+      const current = s;
+      const r = await this.post(url, token, { jsonrpc: '2.0', id: ++this.seq, method: 'tools/call', params }, s, workerId, signal)
+        .finally(() => { current.active--; current.lastUsed = Date.now(); });
       if (r.res.status === 404 || r.res.status === 400) { this.sessions.delete(key); continue; } // session gone: re-init once
       // Token rejected before anything ran (e.g. a different computer now at this address).
       if (r.res.status === 401) { this.sessions.delete(key); throw new InstanceError('unauthenticated', 'the computer rejected its token'); }

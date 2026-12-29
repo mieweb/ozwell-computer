@@ -26,7 +26,7 @@ const capabilities = record('What this server can do right now', {
   }, { required: ['name', 'connected'] }),
   extensions: prop('array', 'X extensions available on the display', { items: { type: 'string' } }),
   features: record('Per-feature availability', {
-    screenshot: feature, input: feature, damage: feature, clipboard: feature, clipboard_events: feature, windows: feature,
+    multi_agent: feature, screenshot: feature, input: feature, damage: feature, clipboard: feature, clipboard_events: feature, windows: feature,
     a11y: feature, exec: feature, pty: feature,
     browser: { ...feature, description: 'Chromium cookie API: available while Chromium runs with its ozwell-computer extension connected' },
     vnc: record('Built-in VNC (always available)', {
@@ -106,6 +106,7 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
         : { name: config.display, connected: false, error: desktop.x.lastError },
       extensions: s?.extensionNames() ?? [],
       features: {
+        multi_agent: feat(config.multiAgent, 'disabled by default'),
         screenshot: feat(!!s, 'X display not connected'),
         input: feat(!!s?.ext.xtest, s ? 'XTEST extension missing' : 'X display not connected'),
         damage: feat(!!s?.ext.damage, 'DAMAGE missing; VNC falls back to polling'),
@@ -113,8 +114,8 @@ export default async function coreRoutes(app: FastifyInstance, ctx: AppContext) 
         clipboard_events: feat(!!s?.ext.fixes, 'XFIXES missing; clipboard generation only tracks our own writes'),
         windows: feat(!!s, 'X display not connected'),
         a11y: ctx.a11y ? await ctx.a11y.capability() : feat(false, 'accessibility disabled'),
-        exec: feat(config.exec, 'disabled by OZWELL_COMPUTER_EXEC=false'),
-        pty: feat(config.exec && ctx.ptyAvailable, config.exec ? 'node-pty not installed' : 'disabled by OZWELL_COMPUTER_EXEC=false'),
+        exec: feat(config.exec && !config.multiAgent, config.multiAgent ? 'use a private session' : 'disabled by OZWELL_COMPUTER_EXEC=false'),
+        pty: feat(config.exec && !config.multiAgent && ctx.ptyAvailable, config.multiAgent ? 'use a private session' : config.exec ? 'node-pty not installed' : 'disabled by OZWELL_COMPUTER_EXEC=false'),
         browser: !config.exec ? feat(false, 'disabled by OZWELL_COMPUTER_EXEC=false')
           : feat(!!ctx.browser?.info(), !ctx.browser ? 'the browser bridge is not running'
             : ctx.browser.ambiguous() ? 'Chromium is running with more than one profile' : 'Chromium is not running, or its ozwell-computer extension is not connected'),

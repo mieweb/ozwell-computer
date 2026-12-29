@@ -1,3 +1,4 @@
+import { checkDesktopLease } from '../sessions/lease.js';
 import { EventEmitter } from 'node:events';
 import x11 from 'x11';
 import type { XSession } from './connection.js';
@@ -111,16 +112,17 @@ export class Clipboard extends EventEmitter {
   }
 
   async write(content: ClipboardContent): Promise<number> {
-    this.owned = {
+    const owned = {
       text: content.text,
       png: content.image_png_base64 ? Buffer.from(content.image_png_base64, 'base64') : undefined,
     };
-    const owned = this.owned;
-    for (const sel of ['CLIPBOARD', 'PRIMARY']) {
-      if (sel === 'PRIMARY' && owned.text === undefined) continue;
-      this.s.X.SetSelectionOwner(this.win, await this.s.atom(sel), 0);
-    }
+    const selections = owned.text === undefined ? ['CLIPBOARD'] : ['CLIPBOARD', 'PRIMARY'];
+    const atoms = await Promise.all(selections.map((sel) => this.s.atom(sel)));
+    checkDesktopLease();
+    this.owned = owned;
+    for (const atom of atoms) this.s.X.SetSelectionOwner(this.win, atom, 0);
     await this.s.sync();
+    checkDesktopLease();
     this.owned = owned; // XFIXES event for our own ownership must not clear it
     if (!this.s.ext.fixes) {
       this.generation++;

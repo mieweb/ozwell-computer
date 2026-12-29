@@ -12,6 +12,7 @@
 //   publish_host=localhost                       host name for published ports
 //
 // All state is on the containers: labels (owner, metadata) and the token in the env.
+import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { Computer, CreateOptions, Provider, ProviderFactory } from './types.ts';
@@ -68,6 +69,7 @@ export class DockerProvider implements Provider {
   readonly publish: boolean;
   readonly publishHost: string;
   readonly env: Record<string, string>;
+  private readonly seccomp?: string;
 
   constructor(uri: URL, env: NodeJS.ProcessEnv = {}) {
     const q = uri.searchParams;
@@ -79,6 +81,13 @@ export class DockerProvider implements Provider {
     this.publish = ['1', 'true', 'yes'].includes((q.get('publish') ?? '').toLowerCase());
     this.publishHost = q.get('publish_host') ?? (uri.hostname || 'localhost');
     this.env = computerEnv(env);
+    if (this.env.OZWELL_COMPUTER_MULTI_AGENT) {
+      this.env.OZWELL_BROWSER_TMPDIR = '/ozwell-browser-tmp';
+      if (env.COMPUTER_BROWSER_SECCOMP) {
+        const profile = JSON.parse(readFileSync(env.COMPUTER_BROWSER_SECCOMP, 'utf8'));
+        this.seccomp = JSON.stringify(profile);
+      }
+    }
   }
 
   private toComputer(c: any): Computer {
@@ -159,7 +168,12 @@ export class DockerProvider implements Provider {
       StopSignal: 'SIGRTMIN+3',
       HostConfig: {
         // systemd as PID 1 (same as compose.yml)
-        Tmpfs: { '/run': '', '/run/lock': '' },
+        Tmpfs: {
+          '/run': '', '/run/lock': '',
+          ...(this.env.OZWELL_COMPUTER_MULTI_AGENT && { '/ozwell-browser-tmp': 'size=512m,mode=1777,nosuid,nodev,noexec' }),
+        },
+        ...(this.env.OZWELL_COMPUTER_MULTI_AGENT && { NanoCpus: 4_000_000_000, Memory: 4 * 1024 ** 3 }),
+        ...(this.seccomp && { SecurityOpt: ['seccomp=' + this.seccomp] }),
         Binds: ['/sys/fs/cgroup:/sys/fs/cgroup:rw'],
         CgroupnsMode: 'host',
         ShmSize: 1024 * 1024 * 1024,

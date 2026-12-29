@@ -1,4 +1,5 @@
 import type { Logger } from 'pino';
+import { checkDesktopLease, type DesktopLease } from '../sessions/lease.js';
 import type { Desktop } from '../desktop.js';
 import type { XSession } from '../x11/connection.js';
 import { captureRect, getCursorImage, type Rect } from '../x11/capture.js';
@@ -15,6 +16,7 @@ export interface RfbTransport {
 
 export interface RfbOptions {
   viewOnly: boolean;
+  control?: { lease: DesktopLease; viewerId: string };
   name: string;
   participantName?: string;
   /** Existing presence participant (from the viewer page) to drive with this socket's pointer. */
@@ -46,6 +48,7 @@ export class RfbSession {
   private sending = false;
   private cursorDirty = true;
   private sizeDirty = false;
+  private viewerGrant?: string;
   private buttons = 0;
   private shiftsHeld = new Set<number>();
   private tracker: DamageTracker;
@@ -99,11 +102,17 @@ export class RfbSession {
 
     const ctl = this.desktop.ctl();
     const onClip = async (d: { owner_is_self?: boolean }) => {
-      if (d.owner_is_self) return;
-      try {
+      if (d.owner_is_self || (this.opts.control && !this.canControl())) return;
+      const read = async () => {
         const c = await ctl.clipboard.read();
+        checkDesktopLease();
         if (c.text !== undefined) this.sendCutText(c.text);
-      } catch { /* ignore */ }
+      };
+      const ctlr = this.opts.control;
+      try {
+        if (ctlr) await ctlr.lease.withViewer(ctlr.viewerId, read);
+        else await read();
+      } catch { /* disconnected or no longer in control */ }
     };
     ctl.clipboard.on('changed', onClip);
     this.unsub.push(() => ctl.clipboard.off('changed', onClip));
@@ -130,7 +139,9 @@ export class RfbSession {
     // The viewer's participant lives exactly as long as its socket; the page re-joins on reconnect.
     if (this.participantId) this.desktop.presence.leave(this.participantId);
     // Release anything this viewer held down.
-    if (this.buttons && !this.s.closed) {
+    if (this.opts.control) {
+      if (!this.opts.viewOnly) this.opts.control.lease.viewerDisconnected(this.opts.control.viewerId);
+    } else if (this.buttons && !this.s.closed) {
       const ctl = this.desktop.ctl();
       for (let b = 0; b < 8; b++) if (this.buttons & (1 << b)) void ctl.input.button(b + 1, false).catch(() => undefined);
     }
@@ -257,9 +268,9 @@ export class RfbSession {
         const abs = Math.abs(len);
         if (abs > MAX_CUT_TEXT) throw new Error('cut text too large');
         if (b.length < 8 + abs) return 0;
-        if (len >= 0 && !this.opts.viewOnly) {
+        if (len >= 0 && this.canControl()) {
           const text = b.subarray(8, 8 + len).toString('latin1');
-          void this.desktop.ctl().clipboard.write({ text }).catch(() => undefined);
+          this.queueInput(() => this.desktop.ctl().clipboard.write({ text }));
         }
         return 8 + abs;
       }
@@ -276,12 +287,33 @@ export class RfbSession {
 
   // ------------------------------------------------------------ input
 
+  private canControl() {
+    if (this.opts.viewOnly) return false;
+    const control = this.opts.control;
+    if (!control) return true;
+    const grant = control.lease.viewerGeneration(control.viewerId);
+    if (this.viewerGrant !== grant) {
+      this.viewerGrant = grant;
+      this.buttons = 0;
+      this.shiftsHeld.clear();
+    }
+    return !!grant;
+  }
+
   private queueInput(fn: () => Promise<unknown>) {
-    this.inputChain = this.inputChain.then(fn).catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'));
+    const queue = () => {
+      this.inputChain = this.inputChain.then(() => {
+        checkDesktopLease();
+        return fn();
+      }).catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'));
+    };
+    const control = this.opts.control;
+    if (control) control.lease.withViewer(control.viewerId, queue);
+    else queue();
   }
 
   private onKey(down: boolean, keysym: number) {
-    if (this.opts.viewOnly) return;
+    if (!this.canControl()) return;
     const ctl = this.desktop.ctl();
     if (keysym === 0xffe1 || keysym === 0xffe2) {
       if (down) this.shiftsHeld.add(keysym); else this.shiftsHeld.delete(keysym);
@@ -297,7 +329,7 @@ export class RfbSession {
       this.lastCursorPublish = now;
       this.desktop.presence.cursor(this.participantId, x / Math.max(1, this.width - 1), y / Math.max(1, this.height - 1), true);
     }
-    if (this.opts.viewOnly) return;
+    if (!this.canControl()) return;
     const ctl = this.desktop.ctl();
     const prev = this.buttons;
     this.buttons = mask;

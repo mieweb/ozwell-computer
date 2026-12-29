@@ -1,3 +1,4 @@
+import { checkDesktopLease } from '../sessions/lease.js';
 import { EventEmitter } from 'node:events';
 import x11 from 'x11';
 import { call, type XSession } from './connection.js';
@@ -255,6 +256,7 @@ export class WindowManager extends EventEmitter {
 
   private async clientMessage(wid: number, type: string, data: number[]) {
     const atom = await this.s.atom(type);
+    checkDesktopLease();
     this.s.X.SendClientMessage(this.s.root, wid, atom, 32, data);
     await this.s.sync();
   }
@@ -263,6 +265,7 @@ export class WindowManager extends EventEmitter {
     if (await this.hasWindowManager()) {
       await this.clientMessage(wid, '_NET_ACTIVE_WINDOW', [2, 0, 0]);
     } else {
+      checkDesktopLease();
       this.s.X.MapWindow(wid);
       this.s.X.RaiseWindow(wid);
       this.s.X.SetInputFocus(wid, 1, 0);
@@ -294,8 +297,13 @@ export class WindowManager extends EventEmitter {
       const protocols = await getProperty(this.s, wid, 'WM_PROTOCOLS');
       const del = await this.s.atom('WM_DELETE_WINDOW');
       if (u32list(protocols?.data).includes(del)) {
-        this.s.X.SendClientMessage(wid, wid, await this.s.atom('WM_PROTOCOLS'), 32, [del, 0], 0);
-      } else this.s.X.DestroyWindow(wid);
+        const atom = await this.s.atom('WM_PROTOCOLS');
+        checkDesktopLease();
+        this.s.X.SendClientMessage(wid, wid, atom, 32, [del, 0], 0);
+      } else {
+        checkDesktopLease();
+        this.s.X.DestroyWindow(wid);
+      }
       await this.s.sync();
     }
   }
@@ -315,6 +323,7 @@ export class WindowManager extends EventEmitter {
     } else {
       const opts: Record<string, number> = {};
       for (const k of ['x', 'y', 'width', 'height'] as const) if (b[k] !== undefined) opts[k] = b[k]!;
+      checkDesktopLease();
       this.s.X.ConfigureWindow(wid, opts);
       await this.s.sync();
     }

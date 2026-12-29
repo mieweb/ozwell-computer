@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { buildServer } from '../src/server.ts';
 import { InstanceClient } from '../src/instance-client.ts';
 import { Metrics } from '../src/metrics.ts';
-import { proxiedTools, type ToolDef } from '../src/mcp.ts';
+import { observedArgs, proxiedTools, type ToolDef } from '../src/mcp.ts';
 import { providerFromUri, registerProvider } from '../src/providers/index.ts';
 import { generateId, type Computer, type Provider } from '../src/providers/types.ts';
 
@@ -15,22 +15,28 @@ const catalog: ToolDef[] = [
 ];
 
 /** Fake ozwell-computer MCP endpoint: records calls, checks its token. */
-async function fakeInstance(token: string, port = 0) {
-  const calls: Array<{ name: string; args: any; client: string }> = [];
+async function fakeInstance(token: string, port = 0, multiAgent = true) {
+  const workers = new Map<string, string | undefined>();
+  const calls: Array<{ name: string; args: any; client: string; worker?: string; sid?: string }> = [];
   const clients = new Map<string, string>();
   const app = Fastify();
   app.post('/mcp', async (req, reply) => {
     if (req.headers.authorization !== `Bearer ${token}`) return reply.code(401).send();
+    const worker = req.headers['x-ozwell-worker-id'] as string | undefined;
     const m = req.body as any;
     if (m.method === 'initialize') {
       const sid = `sess-${clients.size + 1}`;
       clients.set(sid, m.params.clientInfo.name);
+      workers.set(sid, worker);
+      if (worker && multiAgent) reply.header('x-ozwell-multi-agent', '1');
       return reply.header('mcp-session-id', sid).send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake', version: '1' } } });
     }
+    const sid = req.headers['mcp-session-id'] as string;
+    if (worker !== workers.get(sid)) return reply.code(403).send();
     if (m.method === 'notifications/initialized') return reply.code(202).send();
     if (m.method === 'tools/call') {
       if (m.params.name === 'slow') await new Promise((r) => setTimeout(r, 1500));
-      calls.push({ name: m.params.name, args: m.params.arguments, client: clients.get(req.headers['mcp-session-id'] as string) ?? '' });
+      calls.push({ name: m.params.name, args: m.params.arguments, client: clients.get(sid) ?? '', ...(worker && { worker, sid }) });
       return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `did ${m.params.name}` }] } });
     }
     return reply.code(400).send();
@@ -120,7 +126,12 @@ beforeAll(async () => {
   provider = memoryProvider(instance.url, 'inst-token');
   // No cache: these tests edit the provider's records directly while the old address keeps
   // answering, which a real stopped or moved computer can't (the cache is tested below).
-  app = await buildServer({ provider, catalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, cache: null });
+  const combined: ToolDef[] = [
+    ...catalog.slice(0, 2),
+    { name: 'click', inputSchema: { type: 'object', properties: { x: {}, y: {}, lease_id: {} }, required: ['x', 'y', 'lease_id'] } },
+    { name: 'create_session', inputSchema: { type: 'object', properties: {} } },
+  ];
+  app = await buildServer({ provider, catalog: combined, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, cache: null });
   await app.listen({ port: 0, host: '127.0.0.1' });
   base = `http://127.0.0.1:${(app.server.address() as any).port}`;
 });
@@ -132,6 +143,60 @@ describe('auth and headers', () => {
     expect((await rpc('alice', 'tools/list', {}, 'wrong')).status).toBe(401);
     expect((await rpc(null, 'tools/list')).status).toBe(400);
     expect((await fetch(`${base}/health`)).status).toBe(204);
+  });
+});
+
+describe('trusted workers', () => {
+  const identity = (id: string) => ({ 'x-ozwell-agent-name': 'Reviewer', 'x-ozwell-worker-id': id });
+  it('keeps workers with identical display names separate, and never exposes the host token', async () => {
+    const user = 'workers';
+    const { instance_id } = (await tool(user, 'create_computer')).data;
+    const a = identity('a'), b = identity('b');
+    const listed = (await rpc(user, 'tools/list', {}, PSK, a)).body.result.tools;
+    expect(listed.map((t: any) => t.name)).toEqual(['list_computers', 'get_computer', 'screenshot', 'slow', 'click', 'create_session']);
+    expect(listed.find((t: any) => t.name === 'click').inputSchema.required).toContain('lease_id');
+    for (const name of ['get_computer', 'list_computers']) {
+      const r = await tool(user, name, { instance_id }, a);
+      expect(r.isError).toBe(false);
+      expect(JSON.stringify(r.data)).not.toContain('inst-token');
+    }
+    for (const name of ['create_computer', 'start_computer', 'destroy_computer', 'run_command']) {
+      expect((await tool(user, name, { instance_id }, a)).isError).toBe(true);
+    }
+    const before = instance.calls.length;
+    for (const headers of [a, b, a]) {
+      expect((await tool(user, 'create_session', { instance_id, type: 'shell' }, headers)).isError).toBe(false);
+    }
+    const calls = instance.calls.slice(before);
+    expect(calls.map(c => c.worker)).toEqual(['a', 'b', 'a']);
+    expect(calls[0].sid).toBe(calls[2].sid);
+    expect(calls[0].sid).not.toBe(calls[1].sid);
+    expect(calls[0].args).toEqual({ type: 'shell' });
+    const fresh = identity('parallel');
+    const parallel = await Promise.all([1, 2, 3].map(() => tool(user, 'screenshot', { instance_id }, fresh)));
+    expect(parallel.every(r => !r.isError)).toBe(true);
+    expect(new Set(instance.calls.slice(-3).map(c => c.sid)).size).toBe(1);
+    expect((await tool('someone-else', 'create_session', { instance_id }, a)).isError).toBe(true);
+    expect((await rpc(user, 'tools/list', {}, PSK, identity('a/b'))).status).toBe(400);
+    expect((await rpc(user, 'tools/list', {}, 'wrong', a)).status).toBe(401);
+  });
+
+  it('refuses to forward work to an instance that ignores isolation headers', async () => {
+    const old = await fakeInstance('old', 0, false);
+    const client = new InstanceClient();
+    try {
+      await expect(client.callTool('one', old.url, 'old', 'example', 'click', {}, 'a')).rejects.toThrow(/isolation/);
+      expect(old.calls).toHaveLength(0);
+    } finally { await client.close(); await old.app.close(); }
+  });
+
+  it('redacts private and malformed worker requests before logging or tracing', () => {
+    const secret = { instance_id: 'one', text: 'private', value: 'private' };
+    for (const name of ['browser_session', 'shell_session', 'share_artifact']) {
+      expect(observedArgs(name, secret)).toEqual({ instance_id: 'one' });
+    }
+    expect(observedArgs('type_text', secret, 'worker')).toEqual({ instance_id: 'one' });
+    expect(observedArgs('click', { ...secret, lease_id: 'secret' })).toEqual({ instance_id: 'one' });
   });
 });
 
@@ -363,7 +428,7 @@ describe('providers', () => {
     proxiedTools(catalog);
     expect(catalog.find((t) => t.name === 'click')!.inputSchema.required).toEqual(['x', 'y']);
   });
-  it('docker passes COMPUTER_FRAME_ANCESTORS to new computers', async () => {
+  it('docker applies optional multi-agent limits and passes through frame ancestors', async () => {
     const created: any[] = [];
     const docker = Fastify();
     docker.post('/containers/create', async (req) => { created.push(req.body); return { Id: 'x' }; });
@@ -371,10 +436,14 @@ describe('providers', () => {
     docker.get('/containers/:id/json', async () => ({ Name: '/c', Config: created[0], State: { Status: 'running' } }));
     await docker.listen({ port: 0, host: '127.0.0.1' });
     const port = (docker.server.address() as any).port;
-    const p = await providerFromUri(`docker://127.0.0.1:${port}`, { COMPUTER_FRAME_ANCESTORS: 'https://app.ozwell.ai' });
+    const p = await providerFromUri(`docker://127.0.0.1:${port}`, { COMPUTER_FRAME_ANCESTORS: 'https://app.ozwell.ai', COMPUTER_MULTI_AGENT: 'true' });
     const c = await p.create({ owner: { id: 'u' } });
     await docker.close();
     expect(created[0].Env).toContain('OZWELL_COMPUTER_FRAME_ANCESTORS=https://app.ozwell.ai');
+    expect(created[0].Env).toContain('OZWELL_COMPUTER_MULTI_AGENT=true');
+    expect(created[0].Env).toContain('OZWELL_BROWSER_TMPDIR=/ozwell-browser-tmp');
+    expect(created[0].HostConfig.Tmpfs['/ozwell-browser-tmp']).toContain('size=512m');
+    expect(created[0].HostConfig.Memory).toBe(4 * 1024 ** 3);
     expect(created[0].Env).toContain(`OZWELL_COMPUTER_TOKEN=${c.token}`);
   });
 });

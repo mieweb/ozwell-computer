@@ -1,4 +1,7 @@
 export type Reason =
+  | 'desktop_busy'
+  | 'stale_lease'
+  | 'observation_required'
   | 'unauthenticated'
   | 'feature_unsupported'
   | 'permission_denied'
@@ -15,6 +18,9 @@ export type Reason =
   | 'internal';
 
 export const REASON_STATUS: Record<Reason, number> = {
+  desktop_busy: 409,
+  stale_lease: 409,
+  observation_required: 409,
   unauthenticated: 401,
   feature_unsupported: 501,
   permission_denied: 403,

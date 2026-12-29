@@ -1,0 +1,14 @@
+# Add after compose.yml (and compose.mac.yml where needed).
+# Run node scripts/browser-seccomp.mjs first. The extra namespace calls are
+# needed for Chromium's own sandbox. Do not run the container as privileged.
+services:
+  ozwell-computer:
+    environment:
+      OZWELL_COMPUTER_MULTI_AGENT: 'true'
+      OZWELL_BROWSER_TMPDIR: /ozwell-browser-tmp
+    security_opt:
+      - seccomp=./.pkg/browser-seccomp.json
+    tmpfs:
+      - /ozwell-browser-tmp:size=512m,mode=1777,nosuid,nodev,noexec
+    cpus: ${OZWELL_COMPUTER_CPU_LIMIT:-4}
+    mem_limit: ${OZWELL_COMPUTER_MEMORY_LIMIT:-4g}

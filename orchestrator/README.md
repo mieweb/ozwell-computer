@@ -4,6 +4,24 @@ One MCP endpoint for a whole Ozwell workspace that gives every user their own
 ozwell-computers. It creates, lists and destroys computers through a pluggable
 provider, and proxies every ozwell-computer tool with an extra `instance_id` argument.
 
+## Concurrent workers
+
+Set `COMPUTER_MULTI_AGENT=true` to enable [multi-agent mode](../docs/multi-agent.md)
+on newly provisioned computers. Existing instances keep their configuration.
+For Docker, run `node scripts/browser-seccomp.mjs` from the repository root
+and set `COMPUTER_BROWSER_SECCOMP` to the generated file's path as seen by
+the orchestrator. Mount it read-only when running the orchestrator in a
+container. Other providers must supply equivalent browser sandbox support,
+resource limits and temporary storage.
+
+A trusted host sends the PSK, `X-Ozwell-User-Id` and a stable
+`X-Ozwell-Worker-Id` on every worker request. The proxy checks ownership,
+keeps MCP connections separate by worker, strips login links from computer
+results and omits private arguments from logs and traces. Workers can inspect
+computers and use session and leased desktop tools. Keep lifecycle calls
+and login links on the host connection without a worker header. The proxy
+rejects worker calls to older computers that cannot confirm isolation.
+
 ## How it works
 
 - **Stateless.** Every MCP request is handled independently. Who owns which computer,

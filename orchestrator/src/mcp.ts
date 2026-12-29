@@ -150,11 +150,19 @@ const stoppedError = (c: Computer) => settling(c)
   ? fail('target_unavailable', `computer ${c.id} is still starting; call get_computer with instance_id "${c.id}" (it waits until it's ready), then retry`)
   : fail('computer_stopped', `computer ${c.id} is stopped (status: ${c.status}); call start_computer with instance_id "${c.id}", then retry`);
 
+const sessionTools = new Set([
+  'create_session', 'list_sessions', 'get_session', 'close_session', 'shell_session', 'browser_session',
+  'share_artifact', 'read_artifact', 'acquire_computer', 'renew_computer_lease', 'release_computer',
+  'computer_status', 'wait_for_computer',
+]);
+const legacyTools = new Set(['run_command', 'command_output', 'read_file', 'write_file', 'update_computer']);
+
 /** Arguments that are credentials, per tool: kept out of logs and spans. */
 const SECRET_ARGS = new Map<string, string[]>([['set_cookie', ['value']]]);
 
 /** Tool arguments as logged and traced, with credentials replaced. */
-export function observedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+export function observedArgs(name: string, args: Record<string, unknown>, workerId?: string): Record<string, unknown> {
+  if (workerId || sessionTools.has(name) || 'lease_id' in args) return { instance_id: args.instance_id };
   const secret = SECRET_ARGS.get(name)?.filter((k) => k in args);
   if (!secret?.length) return args;
   return { ...args, ...Object.fromEntries(secret.map((k) => [k, '[REDACTED]'])) };
@@ -195,11 +203,25 @@ function finishToolSpan(span: Span, result: any): { outcome: 'ok' | 'error'; rea
 
 export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server {
   const { provider, client } = deps;
-  const proxied = proxiedTools(deps.catalog);
+  const worker = user.workerId;
+  const view = (c: Computer) => worker ? { ...describe(c), viewer_url: null } : describe(c);
+  const management = managementTools(deps.maxInstances).filter(t => !worker || ['list_computers', 'get_computer'].includes(t.name));
+  if (worker) for (const t of management) {
+    t.description = t.name === 'list_computers' ? 'List the user’s computers and their status.' : 'Check the status and readiness of a computer.';
+  }
+  const proxied = proxiedTools(deps.catalog.filter(t => worker ? !legacyTools.has(t.name) : !sessionTools.has(t.name)));
+  for (const tool of proxied) {
+    if (worker && tool.name === 'launch_app') tool.description = 'Launch chromium or thunar without arguments on the shared desktop.';
+    if (worker) tool.description = tool.description?.replace('list_computers / create_computer', 'list_computers');
+    if (!worker && tool.inputSchema.properties?.lease_id) {
+      delete tool.inputSchema.properties.lease_id;
+      tool.inputSchema.required = tool.inputSchema.required?.filter(k => k !== 'lease_id');
+    }
+  }
   const proxiedNames = new Set(proxied.map((t) => t.name));
   const server = new Server({ name: 'ozwell-computer-orchestrator', version: deps.version }, {
     capabilities: { tools: {} },
-    instructions:
+    instructions: worker ? 'Use private sessions for shell and browser work. Acquire, observe, interact and release for shared GUI work.' :
       'Manages per-user virtual Linux desktops (ozwell-computers). Call list_computers, or create_computer if you have none, ' +
       'then pass its instance_id to the desktop tools (screenshot, click, type_text, ...). Share viewer_url with the user so they can watch. ' +
       'Idle computers may be stopped: start them with start_computer.',
@@ -222,7 +244,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     }
   };
   const timed = <T>(kind: 'list' | 'get', fn: () => Promise<T>) => (ops ? ops.timed(kind, fn, linkOp) : fn());
-  const observed = (c: Computer, ready: boolean) => { ops?.observe(c, ready); return text({ ...describe(c), ready }); };
+  const observed = (c: Computer, ready: boolean) => { ops?.observe(c, ready); return text({ ...view(c), ready }); };
 
   /** A computer the requester owns, or a not-found error (others' computers are invisible). */
   const mine = async (id: unknown): Promise<Computer> => {
@@ -260,13 +282,13 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             'call destroy_computer on one they choose to free up quota, then create_computer again. ' +
             'Never destroy a computer without asking the user first: everything on it is lost.',
         },
-        computers: existing.map(describe),
+        computers: existing.map(view),
       }),
       isError: true,
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...management, ...proxied] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -274,7 +296,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     return tracer.startActiveSpan(`mcp.tools/call ${name}`, {
       attributes: {
         'mcp.method.name': 'tools/call', 'gen_ai.tool.name': name, 'enduser.id': observedUser(user),
-        'ozwell.provider': provider.scheme, 'ozwell.tool.arguments': argsAttr(observedArgs(name, args)),
+        'ozwell.provider': provider.scheme, 'ozwell.tool.arguments': argsAttr(observedArgs(name, args, worker)),
         ...(typeof args.instance_id === 'string' ? { 'ozwell.instance_id': args.instance_id } : {}),
         ...(extra?.sessionId ? { 'mcp.session.id': extra.sessionId } : {}),
       },
@@ -282,7 +304,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
       const t0 = performance.now();
       let end: { outcome: string; reason?: string } = { outcome: 'error', reason: 'internal' };
       try {
-        const result = await callTool(name, args);
+        const result = await callTool(name, args, extra.signal);
         end = finishToolSpan(span, result);
         return result;
       } finally {
@@ -292,14 +314,14 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     });
   });
 
-  const callTool = async (name: string, args: Record<string, unknown>): Promise<any> => {
-    // Full arguments by decision (docs/observability-plan.md), except credentials such as
-    // set_cookie's value. Results (get_cookies, delete_cookie) are never logged.
-    deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args: observedArgs(name, args) }, 'tool call');
+  const callTool = async (name: string, args: Record<string, unknown>, signal: AbortSignal): Promise<any> => {
+    if (worker && !proxiedNames.has(name) && !management.some(t => t.name === name)) return fail('invalid_request', 'Tool unavailable to a worker.');
+    // Private commands, browser data and lease IDs never belong in logs or traces.
+    deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args: observedArgs(name, args, worker) }, 'tool call');
     try {
       switch (name) {
         case 'list_computers':
-          return text({ computers: (await timed('list', () => provider.list(user.id))).map(describe) });
+          return text({ computers: (await timed('list', () => provider.list(user.id))).map(view) });
         case 'create_computer': {
           const over = await overQuota();
           if (over) return over;
@@ -346,7 +368,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             if (!c.internalUrl || !c.token) return fail('target_unavailable', `computer ${c.id} is ${c.status} and not reachable`);
             const url = c.internalUrl, token = c.token;
             return tracer.startActiveSpan('instance.callTool', { attributes: { 'ozwell.instance_id': c.id, 'gen_ai.tool.name': name } },
-              (span) => client.callTool(`${c.id}\u0000${user.id}\u0000${agent}`, url, token, agent, name, rest)
+              (span) => client.callTool(`${c.id}\u0000${user.id}\u0000${agent}\u0000${worker ?? ''}`, url, token, agent, name, rest, worker, signal)
                 // The computer answered: for a new one, that's the client seeing it ready.
                 .then((r) => { ops?.observe(c, true); return r; })
                 .catch((e) => { span.recordException(e); span.setStatus({ code: SpanStatusCode.ERROR, message: (e as Error).message }); throw e; })
