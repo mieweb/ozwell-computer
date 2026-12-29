@@ -6,7 +6,7 @@ import { createServer, get, request } from 'node:http';
 import { once } from 'node:events';
 import { createServer as createSocketServer, type AddressInfo } from 'node:net';
 import { chromium } from 'playwright-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BrowserNetwork, browserUrl, publicAddress } from '../../src/sessions/browser-network.js';
 import { PrivateBrowser, reapBrowserProfiles } from '../../src/sessions/browser.js';
 
@@ -83,6 +83,41 @@ describe('private browser egress', () => {
       fixture.close();
     }
   });
+});
+
+it('times out passive previews without closing the browser or accumulating stalled requests', async () => {
+  vi.useFakeTimers();
+  const browser = new PrivateBrowser();
+  const close = vi.fn(async () => {});
+  let finish!: (value: string) => void;
+  const stalled = new Promise<string>(resolve => { finish = resolve; });
+  Object.assign(browser, {
+    browser: { isConnected: () => true, close },
+    context: { cookies: async () => [], newPage: () => new Promise(() => {}) },
+    pages: new Map([['id', { url: () => 'about:blank', evaluate: () => stalled, screenshot: () => stalled }]]),
+  });
+  try {
+    const preview = (action: string) => browser.execute({ action });
+    const pending = ['pages', 'screenshot'].map(action =>
+      expect(preview(action)).rejects.toMatchObject({ reason: 'target_unavailable' }));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await Promise.all(pending);
+    expect(close).not.toHaveBeenCalled();
+    await expect(preview('pages')).rejects.toMatchObject({ reason: 'rate_limited' });
+    expect(await browser.execute({ action: 'get_cookies' })).toEqual({ cookies: [] });
+    finish('ready');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await preview('pages')).toMatchObject({ pages: [{ title: 'ready' }] });
+    // Only a stuck worker action should close the session.
+    const mutation = expect(browser.execute({ action: 'new_page' })).rejects.toMatchObject({ reason: 'target_unavailable' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await mutation;
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    finish('ready');
+    vi.useRealTimers();
+    await browser.close();
+  }
 });
 
 // A clean checkout can run the unit suite before pretest installs Playwright.

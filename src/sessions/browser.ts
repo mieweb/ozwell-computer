@@ -158,9 +158,12 @@ export class PrivateBrowser {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        this.action(this.context, args),
+        // A timed-out observation may still be pending in Playwright. Keep it
+        // inside the preview limit until the underlying operation settles.
+        this.action(this.context, args).finally(() => { if (observe) this.observers--; }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
+            if (observe) return reject(new ApiError('target_unavailable', 'Browser preview timed out. Try again.'));
             reject(new ApiError('target_unavailable', 'Browser stopped responding. Create a new session.'));
             void this.close();
           }, 20_000);
@@ -172,8 +175,7 @@ export class PrivateBrowser {
       throw new ApiError('target_unavailable', 'Browser action failed. Check the public URL, page and selector.');
     } finally {
       clearTimeout(timer);
-      if (observe) this.observers--;
-      else this.mutating = false;
+      if (!observe) this.mutating = false;
     }
   }
 
