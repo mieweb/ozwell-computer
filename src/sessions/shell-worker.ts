@@ -7,6 +7,7 @@ import { open, rename, unlink, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
 
 type Request = Record<string, unknown>;
 type State = 'running' | 'cancelled' | 'exited' | 'timed_out';
@@ -258,4 +259,6 @@ async function main() {
   });
 }
 
-if (import.meta.main) void main();
+// Node 24.0 and 24.1 lack import.meta.main. Resolve the entry path like the ESM loader, including symlinks.
+const entry = process.argv[1];
+if (import.meta.main ?? (entry && import.meta.resolve(pathToFileURL(entry).href) === import.meta.url)) void main();

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +23,17 @@ describe('private shell jobs', () => {
 
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((p) => rm(p, { recursive: true, force: true })));
+  });
+
+  it('runs the startup checks only when the shell worker is the entry point', () => {
+    // With no home the first guard must fail. A silent exit 0 means the
+    // worker never started, as on Node 24.0 and 24.1 with import.meta.main.
+    const launch = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', ...args], {
+      encoding: 'utf8', env: { ...process.env, HOME: '' },
+    });
+    expect(launch('src/sessions/shell-worker.ts')).toMatchObject({ status: 1, stderr: '' });
+    expect(launch('--input-type=module', '-e', "import './src/sessions/shell-worker.ts'"))
+      .toMatchObject({ status: 0, stderr: '' });
   });
 
   it('lets an unrelated job finish before a waiting process and isolates output and cancellation', async () => {
