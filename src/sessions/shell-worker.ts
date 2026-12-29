@@ -219,7 +219,9 @@ export class ShellJobs {
       }
       case 'write_file': {
         const path = this.path(args.path);
-        const content = text(args.content, 'content');
+        // NUL is valid file data. Only paths and process arguments need
+        // the stricter checks used by text().
+        const content = typeof args.content === 'string' ? args.content : invalid('Invalid content.');
         const bytes = Buffer.byteLength(content);
         if (bytes > MAX_FILE) throw new Fault('limit_exceeded', 'File exceeds 512 KiB.');
         const tmp = resolve(this.home, randomUUID());

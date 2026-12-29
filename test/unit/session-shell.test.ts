@@ -110,6 +110,19 @@ describe('private shell jobs', () => {
     } finally { await registry.dispose(); }
   });
 
+  it('round-trips NUL in UTF-8 file content while rejecting it in process arguments and paths', async () => {
+    const shell = await workspace();
+    const content = 'a\0€\0';
+    await expect(shell.execute({ action: 'write_file', path: 'text', content })).resolves.toEqual({ bytes: 6 });
+    await expect(shell.execute({ action: 'read_file', path: 'text' })).resolves.toEqual({ content });
+    for (const args of [
+      { action: 'write_file', path: 'text\0other', content },
+      { action: 'write_file', path: 'text', content: 123 },
+      { action: 'run', command: 'true\0false' },
+      { action: 'run', command: 'true', env: { A: content } },
+    ]) await expect(shell.execute(args)).rejects.toMatchObject({ reason: 'invalid_request' });
+  });
+
   it('bounds captured streams, file content, paths and wait times', async () => {
     const a = await workspace();
     const job = await run(a, 'head -c 600000 /dev/zero');

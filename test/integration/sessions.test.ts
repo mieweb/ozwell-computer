@@ -61,7 +61,7 @@ it('applies the file size limit to UTF-8 content before JSON escaping', async ({
     const { session_id } = await agent.call('create_session', { type: 'shell', request_id: 'file' });
     try {
       const path = 'quoted.txt';
-      const content = '\u0001"\\\n'.repeat(128 * 1024);
+      const content = '\0\u0001"\\\n€'.repeat(64 * 1024);
       const write = (value: string) => agent.call('shell_session', { session_id, path, action: 'write_file', content: value });
       expect(await write(content)).toEqual({ bytes: 512 * 1024 });
       await expect(write(content + 'a')).rejects.toThrow(/limit_exceeded/);
