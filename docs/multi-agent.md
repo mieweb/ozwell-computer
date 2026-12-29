@@ -153,7 +153,10 @@ Loopback and private networks are unavailable. Use `new_page`, `pages` and
 `close_page` to manage up to eight pages. Use the page ID for `navigate`,
 `click`, `fill`, `press`, `text` and `screenshot`. Omission works only with
 one page. Use `downloads` and `download` for up to eight downloads with a
-16 MiB total limit. Cookie actions are scoped to this session. Only transfer
+16 MiB total limit. A listed download may still be transferring. If retrieval
+times out after 20 seconds, retry with the same download ID. The transfer and
+browser stay open. Pending downloads and previews share a limit of two reads.
+Cookie actions are scoped to this session. Only transfer
 sign-in data with the user's explicit authorization. The shared browser cookie
 tools remain separate and retain their ambiguous-profile errors.
 

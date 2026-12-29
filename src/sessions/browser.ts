@@ -167,22 +167,23 @@ export class PrivateBrowser {
   async execute(args: Record<string, unknown>): Promise<any> {
     if (this.stopped || !this.context || !this.browser?.isConnected())
       throw new ApiError('stale_handle', 'This private browser is unavailable.');
-    // Viewer polls must not interrupt a worker's navigation or claim its turn.
-    const observe = args.action === 'pages' || args.action === 'screenshot';
+    // Playwright's download.path() waits for completion. A slow transfer, like
+    // a viewer poll, must not claim the worker's turn or tear down Chromium.
+    const observe = args.action === 'pages' || args.action === 'screenshot' || args.action === 'download';
     if (!observe && this.mutating) throw new ApiError('rate_limited', 'A browser action is already running in this session.');
-    // Viewer requests bypass the worker's queue, so cap image captures here too.
-    if (observe && this.observers >= 2) throw new ApiError('rate_limited', 'Too many browser previews in progress.');
+    if (observe && this.observers >= 2) throw new ApiError('rate_limited', 'Too many browser reads in progress.');
     if (observe) this.observers++;
     else this.mutating = true;
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
         // A timed-out observation may still be pending in Playwright. Keep it
-        // inside the preview limit until the underlying operation settles.
+        // inside the read limit until the underlying operation settles.
         this.action(this.context, args).finally(() => { if (observe) this.observers--; }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
-            if (observe) return reject(new ApiError('target_unavailable', 'Browser preview timed out. Try again.'));
+            if (observe) return reject(new ApiError('target_unavailable', args.action === 'download'
+              ? 'Download retrieval timed out. Retry with the same download ID.' : 'Browser preview timed out. Try again.'));
             reject(new ApiError('target_unavailable', 'Browser stopped responding. Create a new session.'));
             this.stop();
           }, 20_000);

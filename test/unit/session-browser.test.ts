@@ -127,6 +127,42 @@ it('times out passive previews without closing the browser or accumulating stall
   }
 });
 
+it('bounds pending download reads without cancelling the transfer or closing Chromium', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'browser-download-'));
+  const path = join(root, 'large.txt');
+  const browser = new PrivateBrowser();
+  const close = vi.fn(async () => {});
+  let finish!: (file: string) => void;
+  const transfer = new Promise<string>(resolve => { finish = resolve; });
+  const download = { suggestedFilename: () => 'large.txt', path: vi.fn(() => transfer) };
+  Object.assign(browser, {
+    browser: { isConnected: () => true, close }, context: { cookies: async () => [] },
+    downloads: new Map([['file', { page_id: 'tab', download }]]),
+  });
+  const read = () => browser.execute({ action: 'download', download_id: 'file' });
+  try {
+    vi.useFakeTimers();
+    const pending = expect(read()).rejects.toMatchObject({ reason: 'target_unavailable' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await pending;
+    expect(close).not.toHaveBeenCalled();
+    expect(await browser.execute({ action: 'get_cookies' })).toEqual({ cookies: [] });
+    const second = read();
+    await expect(read()).rejects.toMatchObject({ reason: 'rate_limited' });
+    expect(download.path).toHaveBeenCalledTimes(2);
+    await writeFile(path, 'done');
+    finish(path);
+    const expected = { filename: 'large.txt', data: Buffer.from('done').toString('base64') };
+    expect(await second).toEqual(expected);
+    expect(await read()).toEqual(expected);
+  } finally {
+    vi.useRealTimers();
+    finish(path);
+    await browser.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // A clean checkout can run the unit suite before pretest installs Playwright.
 const installed = existsSync(chromium.executablePath()) || process.env.OZWELL_TEST_PRIVATE_BROWSER === '1';
 
