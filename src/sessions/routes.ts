@@ -21,6 +21,7 @@ export function hostWorker(req: FastifyRequest) {
 
 export function sessionRoutes(app: FastifyInstance, ctx: AppContext) {
   const lease = ctx.lease!, sessions = ctx.sessions!;
+  const completionChecks = new WeakMap<FastifyRequest, () => void>();
   const observed = new WeakMap<FastifyRequest, { owner: string; generation?: string }>();
   app.addHook('preHandler', (req, reply, done) => {
     const path = req.routeOptions.url ?? '';
@@ -30,7 +31,7 @@ export function sessionRoutes(app: FastifyInstance, ctx: AppContext) {
     if (observations.has(path)) {
       if (req.authSource === 'cookie') {
         const id = req.headers['x-ozwell-viewer-id'];
-        return typeof id === 'string' && lease.viewerControls(id) ? lease.withViewer(id, done) : done();
+        return typeof id === 'string' && lease.viewerControls(id) ? lease.withViewer(id, () => done()) : done();
       }
       const owner = hostWorker(req);
       observed.set(req, { owner, generation: lease.generation(owner) });
@@ -39,14 +40,20 @@ export function sessionRoutes(app: FastifyInstance, ctx: AppContext) {
     if (path === '/api/v1/apps/launch') checkLauncher(req.body);
     if (path === '/api/v1/open' || path.startsWith('/api/v1/update') || path.startsWith('/api/v1/logs') || path === '/api/v1/traces')
       throw new ApiError('permission_denied', 'Unavailable in multi-agent mode.');
-    if (req.authSource === 'cookie') return lease.withViewer(viewer(req), done);
+    const admit = (check: () => void) => {
+      completionChecks.set(req, check);
+      done();
+    };
+    if (req.authSource === 'cookie') return lease.withViewer(viewer(req), admit);
     const abort = new AbortController();
     reply.raw.once('close', () => { if (!reply.raw.writableFinished) abort.abort(); });
-    return lease.run(hostWorker(req), req.headers['x-ozwell-lease-id'] as string, done, abort.signal);
+    return lease.run(hostWorker(req), req.headers['x-ozwell-lease-id'] as string, admit, abort.signal);
   });
   app.addHook('onSend', async (req, reply) => {
+    if (reply.statusCode >= 300) return;
+    completionChecks.get(req)?.();
     const obs = observed.get(req);
-    if (obs && reply.statusCode < 300) lease.markObserved(obs.owner, obs.generation);
+    if (obs) lease.markObserved(obs.owner, obs.generation);
   });
 
   app.post('/api/v1/sessions/:operation', {

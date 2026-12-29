@@ -13,6 +13,10 @@ interface Driver {
   revoke: AbortController;
 }
 
+// A handler that hands off its response (e.g. Fastify preHandler) can keep
+// the original grant check and run it again when the result is ready.
+type Controlled<T> = (check: () => void) => T;
+
 interface Waiter {
   owner: string;
   finish(error?: ApiError): void;
@@ -202,7 +206,7 @@ export class DesktopLease {
     return result;
   }
 
-  run<T>(owner: string, leaseId: string | undefined, fn: () => T, signal?: AbortSignal): T {
+  run<T>(owner: string, leaseId: string | undefined, fn: Controlled<T>, signal?: AbortSignal): T {
     const d = this.require(owner, leaseId);
     if (!d.observed) throw new ApiError('observation_required', 'Inspect the desktop after acquiring control and before interacting.');
     if (signal?.aborted) throw stale();
@@ -210,7 +214,7 @@ export class DesktopLease {
     return this.guard(d, fn, signal);
   }
 
-  private guard<T>(d: Driver, fn: () => T, signal?: AbortSignal): T {
+  private guard<T>(d: Driver, fn: Controlled<T>, signal?: AbortSignal): T {
     const check = () => {
       if (this.current() !== d) throw stale();
       if (signal?.aborted) {
@@ -219,7 +223,7 @@ export class DesktopLease {
       }
     };
     const revoked = d.revoke.signal;
-    return context.run({ generation: d.id, check, signal: signal ? AbortSignal.any([revoked, signal]) : revoked }, fn);
+    return context.run({ generation: d.id, check, signal: signal ? AbortSignal.any([revoked, signal]) : revoked }, fn, check);
   }
 
   takeover(viewerId: string) {
@@ -249,7 +253,7 @@ export class DesktopLease {
     return !!this.viewerGeneration(viewerId);
   }
 
-  withViewer<T>(viewerId: string, fn: () => T) {
+  withViewer<T>(viewerId: string, fn: Controlled<T>) {
     if (!this.viewerControls(viewerId)) throw stale();
     return this.guard(this.driver!, fn);
   }

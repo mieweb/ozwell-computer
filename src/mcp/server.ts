@@ -110,7 +110,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal, owner?: string): 
           if (controlled) {
             const { lease_id, ...input } = a[0];
             if (name === 'launch_app') checkLauncher(input);
-            return lease.run(owner, lease_id, () => cb(input, ...a.slice(1)), a.at(-1).signal);
+            return lease.run(owner, lease_id, async check => {
+              const result = await cb(input, ...a.slice(1));
+              check();
+              return result;
+            }, a.at(-1).signal);
           }
           const generation = lease.generation(owner);
           const result = await lease.observeContext(owner, () => cb(...a));
