@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { chromium } from 'playwright-core';
 import { beforeAll, expect, it } from 'vitest';
 import { api, auth, RfbClient, sleep, TOKEN, URL_, waitFor } from './helpers.js';
 
@@ -123,6 +124,56 @@ it('keeps private work running during a desktop wait and shares only the selecte
   } finally {
     await Promise.allSettled(active.map(close => close()));
     await Promise.all([a.close(), b.close()]);
+  }
+});
+
+it('suspends viewer polling while idle and reconnects with the same human reservation', async ({ skip }) => {
+  if (!enabled) return skip('requires compose.sessions.yml');
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox'] });
+  const agent = await worker();
+  let session_id: string | undefined;
+  let controlling = false;
+  const sockets: URL[] = [];
+  try {
+    session_id = (await agent.call('create_session', { type: 'shell', request_id: 'preview' })).session_id;
+    const page = await browser.newPage();
+    let polls = 0, previews = 0;
+    page.on('websocket', ws => sockets.push(new URL(ws.url())));
+    page.on('request', req => {
+      if (!req.url().endsWith('/api/v1/viewer/control')) return;
+      polls++;
+      if (req.postDataJSON().action === 'preview') previews++;
+    });
+    await page.goto(URL_ + '/?token=' + encodeURIComponent(TOKEN));
+    const connected = () => page.waitForFunction(() => document.getElementById('status')?.textContent === 'connected');
+    await connected();
+    await page.getByRole('button', { name: 'Take control' }).click();
+    controlling = true;
+    await page.getByRole('button', { name: 'Return control' }).waitFor();
+    await page.getByRole('tab', { name: 'Sessions' }).click();
+    await waitFor(async () => previews || null);
+    await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+    await page.waitForFunction(() => document.getElementById('status')?.textContent === 'disconnected (idle)');
+    const paused = polls;
+    await sleep(3000);
+    expect(polls).toBe(paused);
+    expect((await agent.call('computer_status')).human).toBe(true);
+    await page.mouse.move(400, 300);
+    await connected();
+    expect(sockets).toHaveLength(2);
+    const id = sockets[0].searchParams.get('viewer_id');
+    expect(id).toBeTruthy();
+    expect(sockets[1].searchParams.get('viewer_id')).toBe(id);
+    await page.getByRole('button', { name: 'Return control' }).click();
+    await waitFor(async () => !(await agent.call('computer_status')).human || null);
+    controlling = false;
+  } finally {
+    const id = sockets[0]?.searchParams.get('viewer_id');
+    if (controlling && id) await api('POST', '/api/v1/viewer/control', { action: 'return' },
+      { authorization: '', ...cookie, 'x-ozwell-viewer-id': id }).catch(() => {});
+    try {
+      if (session_id) await agent.call('close_session', { session_id });
+    } finally { await Promise.all([browser.close(), agent.close()]); }
   }
 });
 

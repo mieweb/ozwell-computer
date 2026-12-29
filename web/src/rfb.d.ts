@@ -11,6 +11,7 @@ export default class RFB {
   viewOnly: boolean;
   focusOnClick: boolean;
   focus(): void;
+  disconnect(): void;
   sendCtrlAltDel(): void;
   sendKey(keysym: number, code: string | null, down?: boolean): void;
   addEventListener(type: 'connect', listener: () => void): void;

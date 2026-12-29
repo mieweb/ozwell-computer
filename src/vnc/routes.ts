@@ -2,6 +2,7 @@ import { connect } from 'node:net';
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import type { AppContext } from '../server.js';
+import { closeIfUnresponsive } from '../liveness.js';
 import { RfbSession } from './rfb-server.js';
 
 export function parseExternal(backend: string): { host: string; port: number } | null {
@@ -32,7 +33,14 @@ export default async function vncRoutes(app: FastifyInstance, ctx: AppContext) {
     const ws = socket as unknown as WebSocket;
     // A raw TCP proxy cannot distinguish input from framebuffer requests.
     if (external && ctx.lease) return ws.close(1008, 'Leased desktops require the built-in VNC server');
-    if (external) return bridgeTcp(ws, external.host, external.port);
+    // A viewer that vanished without closing would otherwise hold its session and presence.
+    closeIfUnresponsive(ws);
+    if (external) {
+      // The builtin session leaves the viewer's participant when it closes; do the same here.
+      const participant = (req.query as Record<string, string>).participant;
+      if (participant) ws.on('close', () => desktop.presence.leave(participant));
+      return bridgeTcp(ws, external.host, external.port);
+    }
     let session: RfbSession;
     try {
       const q = req.query as Record<string, string>;

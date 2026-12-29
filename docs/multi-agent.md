@@ -200,6 +200,8 @@ replacement. On `rate_limited`, finish existing work or close unused sessions.
 
 The viewer starts passive. **Take control** immediately preempts automation
 and releases held input. **Return control** admits the next waiting worker.
+An idle viewer disconnects and pauses control and session preview polling.
+Input reconnects the same tab with its viewer ID and any human reservation.
 If the controlling tab disappears, automation stays paused. An authenticated
 viewer can take control again and explicitly return it.
 
