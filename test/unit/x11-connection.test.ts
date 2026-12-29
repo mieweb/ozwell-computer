@@ -3,8 +3,10 @@ import { setImmediate } from 'node:timers/promises';
 import pino from 'pino';
 import { afterEach, expect, it, vi } from 'vitest';
 import x11 from 'x11';
+import { getCursorImage } from '../../src/x11/capture.js';
 import { Clipboard } from '../../src/x11/clipboard.js';
 import { XManager } from '../../src/x11/connection.js';
+import { listDisplays } from '../../src/x11/displays.js';
 
 function client() {
   return Object.assign(new EventEmitter(), {
@@ -79,6 +81,27 @@ it.each(['selection atom', 'selection reply', 'INCR atom', 'INCR chunk'] as cons
     }
   },
 );
+
+it('settles cursor and display queries when an extension loses its X11 connection', async () => {
+  const X = client();
+  const manager = managerFor(X);
+  try {
+    await manager.start();
+    const s = manager.require();
+    s.ext.fixes = { GetCursorImage: vi.fn() };
+    s.ext.randr = { GetScreenResources: vi.fn() };
+    const cursor = getCursorImage(s);
+    const displays = listDisplays(s);
+    X.stream.emit('close', true);
+    await expect(Promise.race([cursor, setImmediate('hung')])).rejects.toMatchObject({ reason: 'target_unavailable' });
+    await expect(Promise.race([displays, setImmediate('hung')])).resolves.toMatchObject([{ id: 'root' }]);
+    await expect(getCursorImage(s)).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(s.ext.fixes.GetCursorImage).toHaveBeenCalledTimes(1);
+    expect(s.ext.randr.GetScreenResources).toHaveBeenCalledTimes(1);
+  } finally {
+    manager.stop();
+  }
+});
 
 it('reconnects and rejects outstanding requests when only the X11 socket reports a close', async () => {
   vi.useFakeTimers();

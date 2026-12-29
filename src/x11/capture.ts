@@ -1,4 +1,4 @@
-import { call, type XSession } from './connection.js';
+import { call, request, type XSession } from './connection.js';
 
 /** Canonical frame: 32bpp, bytes B,G,R,X per pixel, stride = width*4. */
 export interface Frame {
@@ -83,9 +83,7 @@ export interface CursorImage {
 
 export async function getCursorImage(s: XSession): Promise<CursorImage | null> {
   if (!s.ext.fixes) return null;
-  const img = await new Promise<any>((resolve, reject) =>
-    s.ext.fixes.GetCursorImage((err: unknown, res: any) => (err ? reject(err) : resolve(res))),
-  );
+  const img = await request(s.X, cb => s.ext.fixes.GetCursorImage(cb));
   return {
     x: img.x, y: img.y, width: img.width, height: img.height, xhot: img.xhot, yhot: img.yhot,
     serial: img.cursorSerial, argb: img.cursorImage,

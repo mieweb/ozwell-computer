@@ -10,12 +10,17 @@ const disconnected = () => new ApiError('target_unavailable', 'X display disconn
 
 /** Promisify a node-x11 request whose last argument is `cb(err, result)`. */
 export function call<T = any>(X: any, method: string, ...args: unknown[]): Promise<T> {
+  return request<T>(X, cb => X[method](...args, cb), method);
+}
+
+/** Bind extension callbacks to the underlying client, which owns the socket. */
+export function request<T = any>(X: any, send: (cb: (err: unknown, res: T) => void) => void, method = 'extension'): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const requests = pending.get(X);
     if (requests === null) return reject(disconnected());
     requests?.add(reject);
     try {
-      X[method](...args, (err: unknown, res: T) => {
+      send((err, res) => {
         requests?.delete(reject);
         if (err) reject(xError(err, method));
         else resolve(res);

@@ -1,4 +1,4 @@
-import type { XSession } from './connection.js';
+import { request, type XSession } from './connection.js';
 
 export interface DisplayInfo {
   id: string;
@@ -8,9 +8,6 @@ export interface DisplayInfo {
   scale: 1;
 }
 
-const p = <T>(fn: (cb: (err: unknown, res: T) => void) => void) =>
-  new Promise<T>((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
-
 export async function listDisplays(s: XSession): Promise<DisplayInfo[]> {
   const root: DisplayInfo = {
     id: 'root', name: 'root', primary: true, scale: 1,
@@ -19,12 +16,12 @@ export async function listDisplays(s: XSession): Promise<DisplayInfo[]> {
   const rr = s.ext.randr;
   if (!rr) return [root];
   try {
-    const res: any = await p((cb) => rr.GetScreenResourcesCurrent ? rr.GetScreenResourcesCurrent(s.root, cb) : rr.GetScreenResources(s.root, cb));
+    const res = await request(s.X, cb => rr.GetScreenResourcesCurrent ? rr.GetScreenResourcesCurrent(s.root, cb) : rr.GetScreenResources(s.root, cb));
     const out: DisplayInfo[] = [];
     for (const output of res.outputs ?? []) {
-      const info: any = await p((cb) => rr.GetOutputInfo(output, res.config_timestamp ?? 0, cb));
+      const info = await request(s.X, cb => rr.GetOutputInfo(output, res.config_timestamp ?? 0, cb));
       if (!info.crtc) continue;
-      const crtc: any = await p((cb) => rr.GetCrtcInfo(info.crtc, res.config_timestamp ?? 0, cb));
+      const crtc = await request(s.X, cb => rr.GetCrtcInfo(info.crtc, res.config_timestamp ?? 0, cb));
       if (!crtc.width || !crtc.height) continue;
       out.push({
         id: String(output), name: String(info.name ?? output), primary: out.length === 0, scale: 1,
