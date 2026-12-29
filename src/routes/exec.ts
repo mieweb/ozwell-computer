@@ -12,6 +12,7 @@ import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '
 import { loadPty } from '../process/pty.js';
 import { parseRange, safePath, signedUrl, verifySignature, type SignMethod } from '../fs/index.js';
 import { deriveKey, generateToken } from '../auth/token.js';
+import { closeIfUnresponsive } from '../liveness.js';
 import { errors, execResult, fsPath, fsStat, jobSummary, jobView, media, ok, prop, record, upload } from './schemas.js';
 import { eventStreams, openSse } from './sse.js';
 
@@ -271,6 +272,8 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     }
     const q = req.query as Record<string, string>;
     const shell = q.shell || process.env.SHELL || '/bin/bash';
+    // A client that vanished without closing would otherwise keep its shell running.
+    closeIfUnresponsive(socket);
     const term = pty.spawn(shell, [], {
       name: 'xterm-256color', cols: Number(q.cols) || 80, rows: Number(q.rows) || 24,
       cwd: q.cwd || process.env.HOME || '/', env: { ...process.env, DISPLAY: desktop.x.displayName, TERM: 'xterm-256color' },
