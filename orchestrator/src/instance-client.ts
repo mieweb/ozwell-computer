@@ -88,18 +88,27 @@ export class InstanceClient {
     if (init.res.status === 401) throw new InstanceError('unauthenticated', 'the computer rejected its token');
     const id = init.res.headers.get('mcp-session-id');
     if (!init.res.ok || !id) throw new InstanceError('target_unavailable', `MCP initialize failed (HTTP ${init.res.status})`);
-    // A legacy computer might ignore the worker header and run an unguarded desktop command.
-    if (workerId && init.res.headers.get('x-ozwell-multi-agent') !== '1')
-      throw new InstanceError('target_unavailable', 'This computer does not support worker isolation.');
     const s: Session = { id, workerId, active: 0, protocol: init.msg?.result?.protocolVersion ?? PROTOCOL, lastUsed: Date.now(), url, token };
-    await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s);
-    return s;
+    try {
+      // A legacy computer may have allocated a transport but ignored the worker header.
+      if (workerId && init.res.headers.get('x-ozwell-multi-agent') !== '1')
+        throw new InstanceError('target_unavailable', 'This computer does not support worker isolation.');
+      const ready = await this.post(url, token, { jsonrpc: '2.0', method: 'notifications/initialized' }, s);
+      if (!ready.res.ok) throw new InstanceError('target_unavailable', `MCP initialized notification failed (HTTP ${ready.res.status})`);
+      return s;
+    } catch (err) {
+      // This transport will never reach the cache or its idle reaper. Only
+      // release a session issued by the original endpoint.
+      if (!init.res.redirected) await this.end(s);
+      throw err;
+    }
   }
 
   private async end(s: Session) {
     await fetch(`${s.url}/mcp`, {
       method: 'DELETE', headers: { ...(s.workerId && { 'x-ozwell-worker-id': s.workerId }), authorization: `Bearer ${s.token}`, 'mcp-session-id': s.id, 'mcp-protocol-version': s.protocol },
-    }).catch(() => undefined);
+      signal: AbortSignal.timeout(2000), redirect: 'error',
+    }).then(res => res.body?.cancel()).catch(() => undefined);
   }
 
   /** Call a tool on an instance; returns the MCP CallToolResult. */

@@ -22,6 +22,8 @@ const catalog: ToolDef[] = [
 async function fakeInstance(token: string, port = 0, multiAgent = true) {
   const workers = new Map<string, string | undefined>();
   const waiting = new Set<string>();
+  const initialized: string[] = [], ended: string[] = [];
+  const status = { initialized: 202, end: 200 };
   const calls: Array<{ name: string; args: any; client: string; worker?: string; sid?: string }> = [];
   const clients = new Map<string, string>();
   const app = Fastify();
@@ -38,7 +40,10 @@ async function fakeInstance(token: string, port = 0, multiAgent = true) {
     }
     const sid = req.headers['mcp-session-id'] as string;
     if (worker !== workers.get(sid)) return reply.code(403).send();
-    if (m.method === 'notifications/initialized') return reply.code(202).send();
+    if (m.method === 'notifications/initialized') {
+      initialized.push(sid);
+      return reply.code(status.initialized).send();
+    }
     if (m.method === 'tools/call') {
       if (m.params.name === 'wait_for_computer' && worker) {
         waiting.add(worker);
@@ -55,10 +60,17 @@ async function fakeInstance(token: string, port = 0, multiAgent = true) {
     }
     return reply.code(400).send();
   });
-  app.delete('/mcp', async (_r, reply) => reply.code(200).send());
+  app.delete('/mcp', async (req, reply) => {
+    const sid = req.headers['mcp-session-id'] as string;
+    if (req.headers.authorization !== `Bearer ${token}` || !clients.has(sid) ||
+        req.headers['x-ozwell-worker-id'] !== workers.get(sid) ||
+        req.headers['mcp-protocol-version'] !== '2025-06-18') return reply.code(403).send();
+    ended.push(sid);
+    return reply.code(status.end).send();
+  });
   app.get('/health', async (_r, reply) => reply.code(204).send());
   await app.listen({ port, host: '127.0.0.1' });
-  return { app, calls, waiting, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
+  return { app, calls, waiting, initialized, ended, status, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
 }
 
 /** In-memory provider; every computer points at the fake instance. */
@@ -291,13 +303,34 @@ describe('trusted workers', () => {
     expect(next.body.result.content[0].text).toBe('did screenshot');
   });
 
-  it('refuses to forward work to an instance that ignores isolation headers', async () => {
+  it('closes each rejected transport without initializing or forwarding work when isolation is unconfirmed', async () => {
     const old = await fakeInstance('old', 0, false);
     const client = new InstanceClient();
     try {
-      await expect(client.callTool('one', old.url, 'old', 'example', 'click', {}, 'a')).rejects.toThrow(/isolation/);
+      for (let i = 0; i < 2; i++) {
+        if (i === 1) old.status.end = 503; // Cleanup failure must not mask the isolation error.
+        await expect(client.callTool('one', old.url, 'old', 'example', 'click', {}, 'a')).rejects.toThrow(/isolation/);
+      }
+      expect(old.ended).toEqual(['sess-1', 'sess-2']);
+      expect(old.initialized).toEqual([]);
       expect(old.calls).toHaveLength(0);
     } finally { await client.close(); await old.app.close(); }
+  });
+
+  it('cleans up an unsuccessful initialized notification and retries with a fresh transport', async () => {
+    const target = await fakeInstance('token');
+    const client = new InstanceClient();
+    const call = () => client.callTool('one', target.url, 'token', 'example', 'click', {}, 'a');
+    try {
+      target.status.initialized = 400;
+      await expect(call()).rejects.toThrow(/initialized notification failed/);
+      expect(target.ended).toEqual(['sess-1']);
+      expect(target.calls).toHaveLength(0);
+      target.status.initialized = 202;
+      await call();
+      expect(target.initialized).toEqual(['sess-1', 'sess-2']);
+      expect(target.calls).toMatchObject([{ sid: 'sess-2' }]);
+    } finally { client.close(); await target.app.close(); }
   });
 
   it('redacts private and malformed worker requests before logging or tracing', () => {
