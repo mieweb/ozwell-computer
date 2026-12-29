@@ -1,7 +1,9 @@
 import { EventEmitter } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import pino from 'pino';
 import { afterEach, expect, it, vi } from 'vitest';
 import x11 from 'x11';
+import { Clipboard } from '../../src/x11/clipboard.js';
 import { XManager } from '../../src/x11/connection.js';
 
 function client() {
@@ -42,6 +44,41 @@ it('retries a lost connection during extension discovery', async () => {
     manager.stop();
   }
 });
+
+it.each(['selection atom', 'selection reply', 'INCR atom', 'INCR chunk'] as const)(
+  'rejects the clipboard read if X11 disconnects during the %s', async stage => {
+    const X = client();
+    const disconnect = () => X.stream.emit('close', true);
+    Object.assign(X, {
+      atoms: { CLIPBOARD: 1, TARGETS: 2 },
+      AllocID: () => 3, CreateWindow: vi.fn(), DestroyWindow: vi.fn(),
+      GetSelectionOwner: (_sel: number, cb: Function) => cb(null, 4),
+      InternAtom: (_only: boolean, name: string, cb: Function) => {
+        if (stage === 'selection atom' || (name === 'INCR' && stage === 'INCR atom')) disconnect();
+        else cb(null, name === 'INCR' ? 6 : 5);
+      },
+      ConvertSelection: () => {
+        if (stage === 'selection reply') disconnect();
+        else X.emit('event', { name: 'SelectionNotify', requestor: 3, property: 5 });
+      },
+      GetProperty: (remove: number, ...args: any[]) => {
+        if (remove) disconnect();
+        else args.at(-1)(null, { type: 6, data: Buffer.alloc(4) });
+      },
+      DeleteProperty: () => X.emit('event', { name: 'PropertyNotify', wid: 3, atom: 5, state: 0 }),
+    });
+    const manager = managerFor(X);
+    try {
+      await manager.start();
+      const clipboard = new Clipboard(manager.require());
+      await expect(Promise.race([clipboard.read(), setImmediate('hung')]))
+        .rejects.toMatchObject({ reason: 'target_unavailable' });
+      clipboard.dispose();
+    } finally {
+      manager.stop();
+    }
+  },
+);
 
 it('reconnects and rejects outstanding requests when only the X11 socket reports a close', async () => {
   vi.useFakeTimers();
