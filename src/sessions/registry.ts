@@ -165,7 +165,7 @@ export class SessionRegistry {
     const list = await s.backend.execute({ action: select });
     const detail = s.type === 'browser'
       ? options.page_id && await s.backend.execute({ action: 'screenshot', page_id: options.page_id })
-      : options.job_id && await s.backend.execute({ action: 'output', job_id: options.job_id, wait_ms: 0 });
+      : options.job_id && await s.backend.execute({ action: 'output', job_id: options.job_id, wait_ms: 0, tail: true });
     return { ...list, detail };
   }
 

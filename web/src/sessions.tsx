@@ -8,7 +8,7 @@ type Status = { driver: string | null; human: boolean; controlling: boolean; wai
 type Preview = {
   jobs?: Array<{ job_id: string; state: string; exit_code: number | null }>;
   pages?: Array<{ page_id: string; title: string; url: string }>;
-  detail?: { data?: string; stdout?: string; stderr?: string; truncated?: boolean };
+  detail?: { data?: string; stdout?: string; stderr?: string; truncated?: boolean; earlier_output_omitted?: boolean };
 };
 
 const control = <T,>(body: object, signal?: AbortSignal) =>
@@ -156,8 +156,9 @@ function SessionPreview({ session }: { session: Session }) {
               <img className="size-full object-contain" alt="Selected browser page" src={`data:image/png;base64,${detail.data}`} />
             </div>
           : <pre className="min-h-0 flex-1 overflow-auto bg-muted p-3 text-xs break-words whitespace-pre-wrap">
-              {detail.truncated && <span className="italic text-muted-foreground">Output truncated{'\n'}</span>}
+              {detail.earlier_output_omitted && <span className="italic text-muted-foreground">Earlier output omitted from preview{'\n'}</span>}
               {detail.stdout}<span className="text-destructive">{detail.stderr}</span>
+              {detail.truncated && <span className="italic text-muted-foreground">{'\n'}Capture limit reached. Later output was discarded.</span>}
             </pre>}
     </>
   );

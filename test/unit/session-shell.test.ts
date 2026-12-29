@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ShellJobs } from '../../src/sessions/shell-worker.js';
+import { SessionRegistry } from '../../src/sessions/registry.js';
 
 // These tests exercise the in-worker job protocol using trusted fixtures only.
 // The OS boundary itself requires the Linux image with systemd and Landlock.
@@ -56,6 +57,28 @@ describe('private shell jobs', () => {
     expect(first).toMatchObject({ more: true, stdout_offset: 49_999 });
     expect(await a.execute({ action: 'output', job_id: first.job_id, stdout_offset: first.stdout_offset }))
       .toMatchObject({ stdout: '€', more: false, stdout_offset: 50_002 });
+  });
+
+  it('previews the latest captured output of both streams without changing worker pagination', async () => {
+    const shell = await workspace();
+    const registry = new SessionRegistry(() => ({
+      start: async () => {}, close: async () => {}, execute: args => shell.execute(args),
+    }));
+    try {
+      const { session_id } = await registry.create('worker', 'shell', 'one');
+      const job = await run(shell, "printf '€%49996sEND' ''; printf '%55000sFAILED' '' >&2");
+      expect(job.stdout.startsWith('€')).toBe(true);
+      expect(job.more).toBe(true);
+      const { detail } = await registry.preview(session_id, { job_id: job.job_id });
+      expect(detail).toMatchObject({ earlier_output_omitted: true, truncated: false, more: false });
+      expect(detail.stdout).toBe(' '.repeat(49_996) + 'END');
+      expect(detail.stderr).toBe(' '.repeat(49_994) + 'FAILED');
+      const original = await shell.execute({ action: 'output', job_id: job.job_id });
+      expect(original).toMatchObject({ stdout: job.stdout, stderr: job.stderr, more: true });
+      const short = await run(shell, 'printf complete');
+      expect((await registry.preview(session_id, { job_id: short.job_id })).detail)
+        .toMatchObject({ earlier_output_omitted: false, stdout: 'complete' });
+    } finally { await registry.dispose(); }
   });
 
   it('bounds captured streams, file content, paths and wait times', async () => {

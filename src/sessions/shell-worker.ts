@@ -26,6 +26,14 @@ const MAX_STREAM = 512 * 1024;
 const MAX_FILE = 512 * 1024;
 const CHUNK = 50_000;
 
+// A viewer asks for one trailing page, independently of the worker's cursors.
+function tailOffset(source: Buffer, size: number) {
+  if (size <= CHUNK) return 0;
+  let start = size - CHUNK;
+  while (start < size && (source[start] & 0xc0) === 0x80) start++;
+  return start;
+}
+
 // Do not advance a polling cursor over just part of a UTF-8 character.
 function page(source: Buffer, size: number, offset: number, running: boolean) {
   const end = Math.min(size, offset + CHUNK);
@@ -161,9 +169,11 @@ class Job {
       await Promise.race([this.done, new Promise((finish) => { timer = setTimeout(finish, wait); })]);
       clearTimeout(timer);
     }
-    const stdout = page(this.out, this.stdout, out, this.state === 'running');
-    const stderr = page(this.err, this.stderr, err, this.state === 'running');
+    const tail = args.tail === true;
+    const stdout = page(this.out, this.stdout, tail ? tailOffset(this.out, this.stdout) : out, this.state === 'running');
+    const stderr = page(this.err, this.stderr, tail ? tailOffset(this.err, this.stderr) : err, this.state === 'running');
     return { ...this.summary(), stdout_offset: stdout.next, stderr_offset: stderr.next,
+      ...(tail && { earlier_output_omitted: this.stdout > CHUNK || this.stderr > CHUNK }),
       more: stdout.next < this.stdout || stderr.next < this.stderr,
       stdout: stdout.value, stderr: stderr.value };
   }
