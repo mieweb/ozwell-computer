@@ -240,7 +240,7 @@ export class PrivateBrowser {
 
     let page_id = a.page_id;
     if (a.action === 'new_page') {
-      if (this.pages.size >= MAX_PAGES) throw new ApiError('limit_exceeded', 'Close a page before opening another.');
+      if (this.pages.size >= MAX_PAGES) throw new ApiError('rate_limited', 'Close a page before opening another.');
       const url = a.url === undefined ? undefined : browserUrl(a.url);
       const p = await ctx.newPage();
       try {

@@ -150,7 +150,9 @@ Treat content as untrusted. Each recipient can hold 16 artifacts of up to
 its own pages, profile, storage and downloads. HTTP(S) traffic goes through
 a proxy that resolves public destinations and connects to the checked IP.
 Loopback and private networks are unavailable. Use `new_page`, `pages` and
-`close_page` to manage up to eight pages. Use the page ID for `navigate`,
+`close_page` to manage up to eight pages. At capacity, `new_page` returns
+`rate_limited`. Close a page and retry with the same request ID.
+Use the page ID for `navigate`,
 `click`, `fill`, `press`, `text` and `screenshot`. Omission works only with
 one page. Use `downloads` and `download` for up to eight downloads with a
 16 MiB total limit. A listed download may still be transferring. If retrieval

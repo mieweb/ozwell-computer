@@ -9,6 +9,7 @@ import { chromium } from 'playwright-core';
 import { describe, expect, it, vi } from 'vitest';
 import { BrowserNetwork, browserUrl, publicAddress } from '../../src/sessions/browser-network.js';
 import { PrivateBrowser, reapBrowserProfiles } from '../../src/sessions/browser.js';
+import { SessionRegistry } from '../../src/sessions/registry.js';
 
 it('reaps only marked browser homes from a previous server process', async () => {
   const root = await mkdtemp(join(tmpdir(), 'browser-reaper-test-'));
@@ -83,6 +84,35 @@ describe('private browser egress', () => {
       fixture.close();
     }
   });
+});
+
+it('retries a refused new_page with the same request ID once a tab is closed', async () => {
+  const browser = new PrivateBrowser();
+  const page = (id: string) => ({
+    url: () => 'about:blank', evaluate: async () => '', close: async () => { pages.delete(id); },
+  });
+  const pages = new Map<string, ReturnType<typeof page>>();
+  for (let n = 0; n < 8; n++) pages.set(String(n), page(String(n)));
+  const newPage = vi.fn(async () => {
+    const tab = page('replacement');
+    pages.set('replacement', tab);
+    return tab;
+  });
+  Object.assign(browser, { browser: { isConnected: () => true }, context: { newPage }, pages });
+  const registry = new SessionRegistry(() => ({
+    start: async () => {}, close: async () => {}, execute: args => browser.execute(args),
+  }));
+  try {
+    const { session_id } = await registry.create('owner', 'browser', 'session');
+    const open = () => registry.execute('owner', session_id, 'browser', { action: 'new_page' }, 'open');
+    await expect(open()).rejects.toThrow(/Close a page/);
+    expect(newPage).not.toHaveBeenCalled();
+    await registry.execute('owner', session_id, 'browser', { action: 'close_page', page_id: '0' }, 'close');
+    const results = await Promise.all([open(), open()]);
+    expect(results.map(result => result.page_id)).toEqual(['replacement', 'replacement']);
+    expect(await open()).toEqual(results[0]);
+    expect(newPage).toHaveBeenCalledTimes(1);
+  } finally { await registry.dispose(); }
 });
 
 it('times out passive previews without closing the browser or accumulating stalled requests', async () => {
