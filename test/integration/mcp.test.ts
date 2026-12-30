@@ -38,10 +38,21 @@ describe('MCP tools', () => {
   it('exposes the full tool set', async () => {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      'activate_window', 'click', 'command_output', 'delete_cookie', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies',
+      'activate_window', 'click', 'command_output', 'delete_cookie', 'desktop_control', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies',
       'get_ui_tree', 'hotkey', 'launch_app', 'list_windows', 'move', 'press_key', 'read_file', 'run_command', 'screenshot', 'scroll',
       'set_clipboard', 'set_cookie', 'type_text', 'ui_action', 'update_computer', 'write_file',
     ]);
+  });
+
+  it('reserves desktop input without blocking screenshots', async () => {
+    const control = (action: string, turn_id?: string) => client.callTool({ name: 'desktop_control', arguments: { action, turn_id } });
+    const grant: any = await control('acquire');
+    const { turn_id } = JSON.parse(grant.content[0].text);
+    expect(turn_id).toBeTruthy();
+    try {
+      expect((await client.callTool({ name: 'press_key', arguments: { key: 'Escape' } })).isError).toBe(true);
+      expect((await client.callTool({ name: 'screenshot', arguments: {} })).isError).toBeFalsy();
+    } finally { expect((await control('release', turn_id)).isError).toBeFalsy(); }
   });
 
   it('update_computer installs an announced update, or says why it cannot', async () => {

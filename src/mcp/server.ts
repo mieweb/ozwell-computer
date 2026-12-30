@@ -1,3 +1,4 @@
+import { foreground, foregroundTools } from '../foreground.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -71,7 +72,10 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
   (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
-    register(name, config, async (...a: any[]) => {
+    register(name, foregroundTools.has(name) ? {
+      ...(config as object),
+      inputSchema: { ...(config as { inputSchema: object }).inputSchema, turn_id: z.uuid().optional().describe('Current desktop_control turn_id for shared interactions.') },
+    } : config, async (...a: any[]) => {
       const p = principal();
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
@@ -81,7 +85,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        let res: ToolResult;
+        if (foregroundTools.has(name)) {
+          const { turn_id, ...input } = a[0];
+          res = await wrap(() => foreground(desktop).act(p.name ?? 'agent', turn_id, () => cb(input, ...a.slice(1))));
+        } else res = await cb(...a);
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -90,6 +98,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+
+  mcp.registerTool('desktop_control', {
+    description: 'Reserve shared mouse, keyboard and focus before a multi-step task. Acquire, observe, pass turn_id to every input, verify and release. Renew before 30 seconds. Human input interrupts. Shells and background tabs work independently.',
+    inputSchema: { action: z.enum(['status', 'acquire', 'renew', 'release']), turn_id: z.uuid().optional() },
+  }, async a => wrap(async () => text(foreground(desktop).control(principal().name ?? 'agent', a.action, a.turn_id))));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +

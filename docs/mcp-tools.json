@@ -1,6 +1,33 @@
 {
   "tools": [
     {
+      "name": "desktop_control",
+      "description": "Reserve shared mouse, keyboard and focus before a multi-step task. Acquire, observe, pass turn_id to every input, verify and release. Renew before 30 seconds. Human input interrupts. Shells and background tabs work independently.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "acquire",
+              "renew",
+              "release"
+            ]
+          },
+          "turn_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
       "name": "screenshot",
       "description": "Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. Set ocr to also get the text in the image as an extra text item.",
       "inputSchema": {
@@ -85,6 +112,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -131,6 +164,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -170,6 +209,12 @@
           "window": {
             "description": "Window id for space=window|normalized",
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -235,6 +280,12 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 5000
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -289,6 +340,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -313,6 +370,12 @@
               "keystrokes",
               "paste"
             ]
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -341,6 +404,12 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 50
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -362,6 +431,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -387,6 +462,12 @@
         "properties": {
           "window": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -409,6 +490,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -510,6 +597,12 @@
           },
           "value": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -537,6 +630,12 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [

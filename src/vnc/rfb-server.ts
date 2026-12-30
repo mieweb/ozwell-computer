@@ -1,3 +1,4 @@
+import { foreground } from '../foreground.js';
 import type { Logger } from 'pino';
 import type { Desktop } from '../desktop.js';
 import type { XSession } from '../x11/connection.js';
@@ -258,6 +259,7 @@ export class RfbSession {
         if (abs > MAX_CUT_TEXT) throw new Error('cut text too large');
         if (b.length < 8 + abs) return 0;
         if (len >= 0 && !this.opts.viewOnly) {
+          foreground(this.desktop).interrupt();
           const text = b.subarray(8, 8 + len).toString('latin1');
           void this.desktop.ctl().clipboard.write({ text }).catch(() => undefined);
         }
@@ -277,6 +279,7 @@ export class RfbSession {
   // ------------------------------------------------------------ input
 
   private queueInput(fn: () => Promise<unknown>) {
+    foreground(this.desktop).interrupt();
     this.inputChain = this.inputChain.then(fn).catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'));
   }
 
