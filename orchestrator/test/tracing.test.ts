@@ -7,6 +7,9 @@ import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-ho
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type ReadableSpan } from '@opentelemetry/sdk-trace';
+import { DeviceHub } from '../src/device-hub.ts';
+import { DeviceStore } from '../src/device-store.ts';
+import { enroll } from './connector.ts';
 import { buildServer } from '../src/server.ts';
 import { buildInternalServer } from '../src/internal-server.ts';
 import { InstanceClient } from '../src/instance-client.ts';
@@ -102,7 +105,10 @@ beforeAll(async () => {
   instUrl = `http://127.0.0.1:${(inst.server.address() as any).port}`;
 
   const provider = instrumentProvider(memoryProvider(instUrl), metrics.onProviderCall);
+  const devices = new DeviceHub(await DeviceStore.open(':memory:'));
+  await enroll(devices.store, 'alice');
   app = await buildServer({
+    devices, publicUrl: 'https://relay.example',
     provider, catalog, client: new InstanceClient(), version: 't', psk: PSK, readyTimeoutMs: 5000, metrics,
     logger: { level: 'info', stream: { write: (s: string) => { logLines.push(s); } } },
   });
@@ -117,6 +123,15 @@ afterAll(async () => {
 beforeEach(() => { exporter.reset(); seen = []; });
 
 describe('tool-call tracing', () => {
+  it('lists registered devices alongside the provider and keeps nested device arguments out of spans', async () => {
+    const { data } = await tool('list_devices', {});
+    expect(data.devices).toMatchObject([{ name: 'Test machine' }]);
+    await tool('device_call', { device_id: data.devices[0].device_id, name: 'set_cookie', arguments: { value: COOKIE } });
+    const [call] = byName('mcp.tools/call device_call');
+    expect(call.attributes['ozwell.tool.arguments']).toBe('{}');
+    expect(JSON.stringify(logLines)).not.toContain(COOKIE);
+  });
+
   it('nests provider, readiness and instance spans under the tool-call span', async () => {
     const created = await tool('create_computer', {});
     expect(created.data.ready).toBe(true);

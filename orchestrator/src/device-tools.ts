@@ -37,7 +37,7 @@ export async function executeDeviceTool(hub: DeviceHub, user: Requester, name: s
   const caller_id = deviceCaller(user);
   try {
     switch (name) {
-      case 'list_devices': z.object({}).strict().parse(args); return { devices: hub.list(user.id) };
+      case 'list_devices': z.object({}).strict().parse(args); return { devices: await hub.list(user.id) };
       case 'device_status': { const a = target.strict().parse(args); return hub.status(user.id, a.device_id); }
       case 'acquire_device': {
         const a = target.extend({ ttl_ms: ttlMs }).strict().parse(args);

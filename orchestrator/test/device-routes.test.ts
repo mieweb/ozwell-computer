@@ -24,6 +24,9 @@ it('pairs once and serves only the signed-in owner via HTTP and MCP without a pr
     expect((await enroll()).statusCode).toBe(401);
     await connect(origin, { ...pair, id }, cmd => cmd.caller_id);
     await vi.waitFor(async () => expect((await hub.status('alice', id)).status).toBeTruthy());
+    const list = await app.inject({ method: 'POST', url: '/mcp', headers: { ...hs, accept: 'application/json, text/event-stream' },
+      payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_devices', arguments: {} } } });
+    expect(list.body).toContain(id);
     const call = (user: string) => app.inject({ method: 'POST', url: '/mcp',
       headers: { ...hs, 'x-ozwell-user-id': user, accept: 'application/json, text/event-stream' },
       payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'device_call', arguments: { device_id: id, name: 'run_command' } } },

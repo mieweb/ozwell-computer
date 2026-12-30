@@ -158,6 +158,7 @@ const SECRET_ARGS = new Map<string, string[]>([['set_cookie', ['value']]]);
 
 /** Tool arguments as logged and traced, with credentials replaced. */
 export function observedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (isDeviceTool(name)) return {}; // Nested device arguments can contain credentials and user input.
   const secret = SECRET_ARGS.get(name)?.filter((k) => k in args);
   if (!secret?.length) return args;
   return { ...args, ...Object.fromEntries(secret.map((k) => [k, '[REDACTED]'])) };
