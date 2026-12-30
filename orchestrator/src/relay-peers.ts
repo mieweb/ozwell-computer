@@ -62,7 +62,8 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
     const status = response.statusCode ?? 500;
     const data = await json(response) as { result?: unknown; error?: { reason: string; message: string } };
     if (status === 200 && Object.hasOwn(data, 'result')) return data.result;
-    if (status >= 400 && status < 500 && data.error?.reason) throw new DeviceError(data.error.reason, data.error.message, status);
+    if (data.error?.reason && ((status >= 400 && status < 500) || (status === 503 && data.error.reason === 'target_unavailable')))
+      throw new DeviceError(data.error.reason, data.error.message, status);
   } catch (error) {
     if (error instanceof DeviceError) throw error;
   }

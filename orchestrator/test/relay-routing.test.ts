@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { buildServer } from '../src/server.ts';
 import { DeviceHub } from '../src/device-hub.ts';
 import { DeviceStore } from '../src/device-store.ts';
-import { cluster, peerPath } from '../src/relay-peers.ts';
+import { cluster, forward, peerPath } from '../src/relay-peers.ts';
 import { connect, enroll } from './connector.ts';
 
 it('keeps SQLite local and requires unambiguous, authenticated cluster peers', () => {
@@ -64,7 +64,8 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       await expect(c.hub.request(owner, d.id, { ...cmd, name: 'click' })).rejects.toMatchObject({ reason: 'completion_unknown' });
       await connect(a.origin, d);
       await vi.waitFor(async () => expect(await c.hub.request(owner, d.id, cmd)).toBe('run_command'));
-      expect((await dispatch(peers.token)).statusCode).toBe(503);
+      await expect(forward(peers, 'b', owner, d.id, original.generation, cmd, 5000))
+        .rejects.toMatchObject({ statusCode: 503, reason: 'target_unavailable' });
       expect(received).toEqual(['run_command', 'type_text', 'click']);
       await c.hub.revoke(owner, d.id);
       await expect(a.hub.request(owner, d.id, cmd)).rejects.toMatchObject({ reason: 'target_unavailable' });
