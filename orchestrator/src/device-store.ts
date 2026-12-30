@@ -109,10 +109,14 @@ export class DeviceStore {
     const { pem, fingerprint } = devicePublicKey(publicKey);
     if (!name.trim() || name.length > 128) throw new DeviceError('invalid_request', 'name must contain 1 to 128 characters');
     return this.db.use(async sql => {
-      const key = hash(token), now = this.now();
-      const claimed = await sql.run('UPDATE device_enrollments SET consumed_at=? WHERE token_hash=? AND consumed_at IS NULL AND expires_at>?', now, key, now);
-      if (!claimed) throw new DeviceError('unauthenticated', 'invalid, expired or already used enrollment credential', 401);
-      const [{ owner }] = await sql.rows<{ owner: string }>('SELECT owner FROM device_enrollments WHERE token_hash=?', key);
+      const key = hash(token);
+      const [grant] = await sql.rows<{ owner: string; expires_at: number }>(
+        'SELECT owner, expires_at FROM device_enrollments WHERE token_hash=? AND consumed_at IS NULL' + (sql.forUpdate ?? ''), key);
+      const now = this.now();
+      if (!grant || grant.expires_at <= now)
+        throw new DeviceError('unauthenticated', 'invalid, expired or already used enrollment credential', 401);
+      const { owner } = grant;
+      await sql.run('UPDATE device_enrollments SET consumed_at=? WHERE token_hash=?', now, key);
       await sql.run(`INSERT INTO devices(device_id, owner, name, public_key, key_fingerprint, created_at)
         VALUES (?, ?, ?, ?, ?, ?) ${sql.ignoreConflict('public_key')}`, 'dev-' + randomUUID(), owner, name.trim(), pem, fingerprint, now);
       const [device] = await sql.rows<DeviceRecord>(inventory + ' WHERE d.public_key=?', now, pem);

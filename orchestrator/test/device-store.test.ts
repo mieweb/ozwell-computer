@@ -64,6 +64,20 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     await expect(a.enroll(next.token, pub(), 'Late')).rejects.toMatchObject({ statusCode: 401 });
   });
 
+  it('rejects an enrollment that expires while waiting for the token row', async () => {
+    const claimant = randomUUID();
+    const { token, expires_at } = await a.issueEnrollment(claimant);
+    const db = b['db'], use = db.use.bind(db);
+    db.use = (work, transaction) => use(sql => {
+      const claim = work(sql); // The first statement is waiting for the enrollment lock.
+      now = expires_at;
+      return claim;
+    }, transaction);
+    try { await expect(b.enroll(token, pub(), 'Late')).rejects.toMatchObject({ statusCode: 401 }); }
+    finally { db.use = use; }
+    expect(await a.list(claimant)).toEqual([]);
+  });
+
   it('converges on one device for concurrent grants to the same owner and key', async () => {
     const key = pub();
     const first = await a.issueEnrollment(owner), second = await b.issueEnrollment(owner);
