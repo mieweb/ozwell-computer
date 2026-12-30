@@ -101,7 +101,8 @@ async function openPostgres(url: string): Promise<DeviceDatabase> {
         return work(sql(connection));
       });
     },
-    close: () => pool.end(),
+    // A cancelled device lookup can still hold a connection during shutdown.
+    close: () => pool.end({ timeout: 5 }),
   };
 }
 
