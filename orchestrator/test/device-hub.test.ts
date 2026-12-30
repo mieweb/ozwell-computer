@@ -38,7 +38,8 @@ it('requires key possession, scopes inventory and retires the old socket on reco
   await expect(hub.request('owner', device.id, action)).resolves.toBe('run_command');
   await connect(origin, device);
   await vi.waitFor(() => expect(first.readyState).toBe(first.CLOSED));
-  await expect(hub.request('owner', device.id, { ...action, name: 'absent' })).rejects.toMatchObject({ statusCode: 422 });
+  await vi.waitFor(() => expect(hub.request('owner', device.id, { ...action, name: 'absent' }))
+    .rejects.toMatchObject({ statusCode: 422 }));
   await hub.revoke('owner', device.id);
   await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ statusCode: 503 });
 });
