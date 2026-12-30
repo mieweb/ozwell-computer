@@ -1,0 +1,35 @@
+import { expect, it, vi } from 'vitest';
+import { buildServer } from '../src/server.ts';
+import { DeviceHub } from '../src/device-hub.ts';
+import { DeviceStore } from '../src/device-store.ts';
+import { connect, identity } from './connector.ts';
+
+it('pairs once and serves only the signed-in owner via HTTP and MCP without a provider', async () => {
+  const store = await DeviceStore.open(':memory:');
+  const hub = new DeviceHub(store);
+  const app = await buildServer({ devices: hub, version: 'test', psk: 'test-key', publicUrl: 'https://relay.example' });
+  const hs = { authorization: 'Bearer test-key', 'x-ozwell-user-id': 'alice', 'x-ozwell-agent-name': 'helper' };
+  try {
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    expect((await app.inject('/api/v1/devices')).statusCode).toBe(401);
+    expect((await app.inject({ url: '/api/v1/devices', headers: { authorization: hs.authorization } })).statusCode).toBe(400);
+    const grant = await app.inject({ url: '/api/v1/devices/enrollment', method: 'POST', headers: hs });
+    expect(grant.statusCode).toBe(200);
+    const pair = identity();
+    const enroll = () => app.inject({ url: '/device/v1/enroll', method: 'POST', payload: {
+      token: grant.json().token, name: 'example', public_key: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+    } });
+    const { device_id: id, connect_url } = (await enroll()).json();
+    expect(connect_url).toBe('wss://relay.example/device/v1/connect');
+    expect((await enroll()).statusCode).toBe(401);
+    await connect(origin, { ...pair, id }, cmd => cmd.caller_id);
+    await vi.waitFor(async () => expect((await hub.status('alice', id)).status).toBeTruthy());
+    const call = (user: string) => app.inject({ method: 'POST', url: '/mcp',
+      headers: { ...hs, 'x-ozwell-user-id': user, accept: 'application/json, text/event-stream' },
+      payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'device_call', arguments: { device_id: id, name: 'run_command' } } },
+    });
+    expect((await call('alice')).body).toContain('alice/helper');
+    expect((await call('bob')).body).toContain('target_unavailable');
+    expect((await app.inject({ url: '/api/v1/devices/' + id, headers: hs, method: 'DELETE' })).json().revoked).toBe(true);
+  } finally { await app.close(); }
+});

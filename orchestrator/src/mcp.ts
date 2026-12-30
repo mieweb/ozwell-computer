@@ -1,6 +1,8 @@
 // The orchestrator's MCP server: management tools plus every ozwell-computer tool with an
 // added instance_id. Stateless: a fresh MCP server per HTTP request, the requester comes
 // from Ozwell's headers on that request, and computers are looked up in the provider.
+import { callDeviceTool, deviceTools, isDeviceTool } from './device-tools.ts';
+import type { DeviceHub } from './device-hub.ts';
 import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -91,6 +93,7 @@ export function proxiedTools(catalog: ToolDef[]): ToolDef[] {
 }
 
 export interface OrchestratorDeps {
+  devices?: DeviceHub;
   provider: Provider;
   catalog: ToolDef[];
   client: InstanceClient;
@@ -266,7 +269,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied, ...(deps.devices ? deviceTools : [])] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -293,6 +296,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
   });
 
   const callTool = async (name: string, args: Record<string, unknown>): Promise<any> => {
+    if (deps.devices && isDeviceTool(name)) return callDeviceTool(deps.devices, user, name, args);
     // Full arguments by decision (docs/observability-plan.md), except credentials such as
     // set_cookie's value. Results (get_cookies, delete_cookie) are never logged.
     deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args: observedArgs(name, args) }, 'tool call');

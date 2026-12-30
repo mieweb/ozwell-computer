@@ -5,6 +5,9 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
+import { buildDeviceMcp } from './device-tools.ts';
+import { deviceRoutes, publicOrigin } from './device-routes.ts';
+import type { DeviceHub } from './device-hub.ts';
 import { ComputerCache } from './computer-cache.ts';
 import type { Requester } from './providers/types.ts';
 
@@ -20,7 +23,7 @@ function header(req: FastifyRequest, name: string): string | undefined {
 
 export function requesterOf(req: FastifyRequest): Requester | null {
   const id = header(req, 'x-ozwell-user-id');
-  if (!id) return null;
+  if (!id || id.length > 256 || (header(req, 'x-ozwell-agent-name')?.length ?? 0) > 64) return null;
   return {
     id: id.slice(0, 256),
     email: header(req, 'x-ozwell-user-email')?.slice(0, 256),
@@ -29,27 +32,34 @@ export function requesterOf(req: FastifyRequest): Requester | null {
   };
 }
 
-export interface ServerOptions extends OrchestratorDeps {
+interface Common {
+  version: string;
+  devices?: DeviceHub;
+  publicUrl?: string;
   /** Pre-shared key Ozwell sends as `Authorization: Bearer <psk>`; null disables auth (dev only). */
   psk: string | null;
   logger?: boolean | object;
 }
 
+export type ServerOptions = Common & (OrchestratorDeps | { provider?: undefined; devices: DeviceHub });
+
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
   // Tool-call logging goes to the app's logger unless the caller supplied one.
-  const deps: OrchestratorDeps = {
+  const deps: OrchestratorDeps | undefined = opts.provider ? {
     ...opts,
     log: opts.log ?? app.log.child({ component: 'mcp' }),
     // Shared by every request (each gets its own MCP server).
     // null turns it off (tests).
     cache: opts.cache === undefined ? new ComputerCache() : opts.cache,
-  };
+  } : undefined;
 
   app.get('/health', async (_req, reply) => reply.code(204).send());
 
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/health') return;
+    const route = req.routeOptions.url;
+    if (opts.devices && (route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
     if (opts.psk !== null) {
       const m = /^Bearer\s+(.+)$/i.exec(header(req, 'authorization') ?? '');
       if (!tokenOk(opts.psk, m?.[1])) {
@@ -57,14 +67,19 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
       }
     }
     // Only meaningful once authenticated: the user headers are trusted from Ozwell.
-    if (req.url.startsWith('/mcp') && !requesterOf(req)) {
+    if ((route === '/mcp' || route?.startsWith('/api/v1/devices')) && !requesterOf(req)) {
       return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });
     }
   });
 
+  if (opts.devices) {
+    if (!opts.psk || !opts.publicUrl) throw Error('Device registration requires a token and public origin');
+    await deviceRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
+  }
+
   const handle = async (req: FastifyRequest, reply: any) => {
     const user = requesterOf(req)!;
-    const server = buildMcpServer(deps, user);
+    const server = deps ? buildMcpServer(deps, user) : buildDeviceMcp(opts.devices!, user, opts.version);
     // Stateless mode: no MCP session; each request stands alone. Responses are SSE, not
     // buffered JSON, so headers go out immediately: clients such as Ozwell abort if
     // headers take longer than 15 s, and tool calls (run_command, apps) often do.
@@ -81,6 +96,6 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.get('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
   app.delete('/mcp', async (_req, reply) => reply.code(405).header('allow', 'POST').send());
 
-  app.addHook('onClose', async () => { opts.client.close(); opts.operations?.stop(); });
+  app.addHook('onClose', async () => { deps?.client.close(); deps?.operations?.stop(); });
   return app;
 }
