@@ -1,4 +1,4 @@
-// HTTP front: PSK bearer auth (Ozwell's workspace MCP config), Ozwell user headers,
+// HTTP front: PSK bearer auth, trusted user headers,
 // stateless Streamable-HTTP MCP at /mcp, and /health.
 import { createHash, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
@@ -27,13 +27,18 @@ function header(req: FastifyRequest, name: string): string | undefined {
 }
 
 export function requesterOf(req: FastifyRequest): Requester | null {
-  const id = header(req, 'x-ozwell-user-id');
-  if (!id || id.length > 256 || (header(req, 'x-ozwell-agent-name')?.length ?? 0) > 64) return null;
+  const identity = (key: string, max: number) => {
+    const value = header(req, key), alias = header(req, 'x-ozwell-' + key);
+    if (value && alias && value !== alias) return null;
+    const field = value ?? alias;
+    return field && field.length > max ? null : field;
+  };
+  const id = identity('user-id', 256), agentId = identity('agent-id', 256), agentName = identity('agent-name', 64);
+  if (!id || agentId === null || agentName === null) return null;
   return {
-    id: id.slice(0, 256),
+    id, agentId, agentName,
     email: header(req, 'x-ozwell-user-email')?.slice(0, 256),
     name: header(req, 'x-ozwell-user-name')?.slice(0, 128),
-    agentName: header(req, 'x-ozwell-agent-name')?.slice(0, 64),
   };
 }
 
@@ -79,9 +84,9 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
         return reply.code(401).header('www-authenticate', 'Bearer').send({ error: { reason: 'unauthenticated', message: 'missing or invalid token' } });
       }
     }
-    // Only meaningful once authenticated: the user headers are trusted from Ozwell.
+    // Only trust the user headers after authenticating the host.
     if ((route === '/mcp' || route?.startsWith('/api/v1/devices')) && !requesterOf(req)) {
-      return reply.code(400).send({ error: { reason: 'invalid_request', message: 'X-Ozwell-User-Id header is required' } });
+      return reply.code(400).send({ error: { reason: 'invalid_request', message: 'User-Id is required. Check identity header lengths and conflicting X-Ozwell aliases.' } });
     }
   });
 

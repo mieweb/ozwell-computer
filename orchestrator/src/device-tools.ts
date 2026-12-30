@@ -1,6 +1,7 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { callerKey, toolCaller } from './agent.ts';
 import type { ToolDef } from './mcp.ts';
 import type { Requester } from './providers/types.ts';
 import { DeviceHub } from './device-hub.ts';
@@ -30,11 +31,8 @@ const target = z.object({ device_id: z.string().min(1).max(128) });
 const leaseFields = { lease_id: z.string().min(1).max(256), fence: z.number().int().nonnegative() };
 const ttlMs = z.number().int().min(1000).max(300000).default(60000);
 
-/** Caller labels are supplied by the trusted PSK holder in this pilot, not by tool arguments. */
-export const deviceCaller = (user: Requester) => `${encodeURIComponent(user.id)}/${encodeURIComponent(user.agentName ?? 'agent')}`;
-
 export async function executeDeviceTool(hub: DeviceHub, user: Requester, name: string, args: unknown): Promise<unknown> {
-  const caller_id = deviceCaller(user);
+  const caller_id = callerKey(user);
   try {
     switch (name) {
       case 'list_devices': z.object({}).strict().parse(args); return { devices: await hub.list(user.id) };
@@ -81,6 +79,7 @@ export function buildDeviceMcp(hub: DeviceHub, user: Requester, version: string)
     capabilities: { tools: {} }, instructions: 'Use list_devices to discover registered devices. Check OS session state separately from shell availability. Acquire and renew a device lease for desktop mutations; pass its lease_id and fence to device_call. Do not retry mutations with unknown completion.',
   });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: deviceTools }));
-  server.setRequestHandler(CallToolRequestSchema, async req => callDeviceTool(hub, user, req.params.name, req.params.arguments ?? {}));
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }) =>
+    callDeviceTool(hub, toolCaller(user, params._meta), params.name, params.arguments ?? {}));
   return server;
 }

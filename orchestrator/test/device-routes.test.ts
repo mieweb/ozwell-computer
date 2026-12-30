@@ -27,11 +27,12 @@ it('pairs once and serves only the signed-in owner via HTTP and MCP without a pr
     const list = await app.inject({ method: 'POST', url: '/mcp', headers: { ...hs, accept: 'application/json, text/event-stream' },
       payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_devices', arguments: {} } } });
     expect(list.body).toContain(id);
-    const call = (user: string) => app.inject({ method: 'POST', url: '/mcp',
+    const call = (user: string, _meta?: object) => app.inject({ method: 'POST', url: '/mcp',
       headers: { ...hs, 'x-ozwell-user-id': user, accept: 'application/json, text/event-stream' },
-      payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'device_call', arguments: { device_id: id, name: 'run_command' } } },
+      payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'device_call', _meta, arguments: { device_id: id, name: 'run_command' } } },
     });
     expect((await call('alice')).body).toContain('alice/helper');
+    expect((await call('alice', { agent_id: 'helper' })).body).toContain('alice/id/helper');
     expect((await call('bob')).body).toContain('target_unavailable');
     expect((await app.inject({ url: '/api/v1/devices/' + id, headers: hs, method: 'DELETE' })).json().revoked).toBe(true);
   } finally { await app.close(); }
