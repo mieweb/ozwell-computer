@@ -1,13 +1,13 @@
 // Provider contract. The orchestrator keeps no state of its own: everything about a
 // computer (owner, metadata, URLs, token) lives in, and is read back from, the provider.
 
-/** Who is asking, from Ozwell's X-Ozwell-User-* headers. */
+/** The authenticated host supplies the user. Agent fields are for attribution. */
 export interface Requester {
-  /** Opaque, stable user id (X-Ozwell-User-Id). Instances are scoped to it. */
+  /** Opaque, stable user id. Instances are scoped to it. */
   id: string;
   email?: string;
   name?: string;
-  /** The calling agent's name (X-Ozwell-Agent-Name), if Ozwell sends one. */
+  agentId?: string;
   agentName?: string;
 }
 

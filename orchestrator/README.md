@@ -9,12 +9,19 @@ provider, and proxies every ozwell-computer tool with an extra `instance_id` arg
 - **Stateless.** Every MCP request is handled independently. Who owns which computer,
   their metadata, URLs and access token all live in the provider (for Docker: container
   labels and env), so restarting or replicating the orchestrator loses nothing.
-- **Per user.** Ozwell calls with one workspace-wide configuration, plus
-  `X-Ozwell-User-Id` (required), `X-Ozwell-User-Email` and `X-Ozwell-User-Name`. Every
-  tool is scoped to that user id: other users' computers are reported as not found.
-  These headers are only trusted on requests carrying the pre-shared key. On the
-  computer, the agent's cursor and roster entry are labelled with the optional
-  `X-Ozwell-Agent-Name` header, or `agent`; never with the user's name.
+- **Per user.** The trusted host sends the pre-shared key and `User-Id` (required).
+  Only that user's computers are visible. `X-Ozwell-User-Email` and `X-Ozwell-User-Name`
+  supply optional profile details.
+- **Agent attribution.** Send `Agent-Id` (a stable ID per agent, preferably a UUID)
+  and `Agent-Name` (display label, defaults to `agent`). Both are optional. IDs can
+  have up to 256 characters and agent names up to 64. `X-Ozwell-User-Id`,
+  `X-Ozwell-Agent-Id` and `X-Ozwell-Agent-Name` remain valid aliases. Sending
+  conflicting values for the same field returns HTTP 400.
+  Clients sharing one connection can set `params._meta` to
+  `{"agent_id":"a1","agent_name":"Builder"}` on each MCP tool call. This replaces
+  both agent headers for that call. The user always comes from the authenticated host.
+  Agent IDs distinguish sessions and let the computer mark a caller's tabs and shells
+  with `mine`. All agents on the computer can still use each other's resources.
 - **Tools.**
   - Management: `list_computers`, `create_computer`, `get_computer`, `start_computer`
     and `destroy_computer`. `create_computer` takes an optional `display_name`. It,
@@ -62,10 +69,10 @@ them before any tool runs:
 sequenceDiagram
     participant C as MCP client (Ozwell)
     participant O as Orchestrator
-    C->>O: POST /mcp<br/>Authorization: Bearer psk, X-Ozwell-User-Id/-Email/-Name
+    C->>O: POST /mcp<br/>Authorization: Bearer psk, User-Id, Agent-Id, Agent-Name
     alt PSK missing or wrong
         O-->>C: 401 unauthenticated
-    else no X-Ozwell-User-Id
+    else no User-Id or alias
         O-->>C: 400 invalid_request
     else
         O->>O: fresh MCP server for this user (no session)
@@ -332,6 +339,10 @@ or any client's JSON configuration:
 Then ask, e.g., "why did create_computer fail for ozc-abc123 around 14:00 UTC?".
 
 #### Updating without dropping calls
+
+For device mode with [SQLite](registry.md#docker-compose), use `docker compose up -d --build`
+to replace the single Orchestrator. Rolling updates overlap two processes and require
+a shared PostgreSQL or ChimeraDB registry in device mode.
 
 Install [docker-rollout](https://github.com/wowu/docker-rollout) once:
 

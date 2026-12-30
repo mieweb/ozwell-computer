@@ -16,7 +16,7 @@ const catalog: ToolDef[] = [
 
 /** Fake ozwell-computer MCP endpoint: records calls, checks its token. */
 async function fakeInstance(token: string, port = 0) {
-  const calls: Array<{ name: string; args: any; client: string }> = [];
+  const calls: Array<{ name: string; args: any; client: string; meta?: any }> = [];
   const clients = new Map<string, string>();
   const app = Fastify();
   app.post('/mcp', async (req, reply) => {
@@ -30,7 +30,7 @@ async function fakeInstance(token: string, port = 0) {
     if (m.method === 'notifications/initialized') return reply.code(202).send();
     if (m.method === 'tools/call') {
       if (m.params.name === 'slow') await new Promise((r) => setTimeout(r, 1500));
-      calls.push({ name: m.params.name, args: m.params.arguments, client: clients.get(req.headers['mcp-session-id'] as string) ?? '' });
+      calls.push({ name: m.params.name, args: m.params.arguments, meta: m.params._meta, client: clients.get(req.headers['mcp-session-id'] as string) ?? '' });
       return reply.send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: `did ${m.params.name}` }] } });
     }
     return reply.code(400).send();
@@ -38,7 +38,7 @@ async function fakeInstance(token: string, port = 0) {
   app.delete('/mcp', async (_r, reply) => reply.code(200).send());
   app.get('/health', async (_r, reply) => reply.code(204).send());
   await app.listen({ port, host: '127.0.0.1' });
-  return { app, calls, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
+  return { app, calls, clients, url: `http://127.0.0.1:${(app.server.address() as any).port}` };
 }
 
 /** In-memory provider; every computer points at the fake instance. */
@@ -127,11 +127,21 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await instance.app.close(); });
 
 describe('auth and headers', () => {
-  it('requires the PSK and the Ozwell user id', async () => {
+  it('requires the PSK and a trusted user id', async () => {
     expect((await rpc('alice', 'tools/list', {}, '')).status).toBe(401);
     expect((await rpc('alice', 'tools/list', {}, 'wrong')).status).toBe(401);
     expect((await rpc(null, 'tools/list')).status).toBe(400);
     expect((await fetch(`${base}/health`)).status).toBe(204);
+  });
+
+  it('accepts either header spelling and rejects conflicting aliases', async () => {
+    const list = (headers: Record<string, string>) => rpc(null, 'tools/list', {}, PSK, { 'user-id': 'alice', ...headers });
+    expect((await list({})).status).toBe(200);
+    for (const key of ['user-id', 'agent-id', 'agent-name']) {
+      expect((await list({ [key]: 'a', ['x-ozwell-' + key]: 'a' })).status).toBe(200);
+      expect((await list({ [key]: 'a', ['x-ozwell-' + key]: 'b' })).status).toBe(400);
+    }
+    expect((await list({ 'agent-id': 'a'.repeat(257) })).status).toBe(400);
   });
 });
 
@@ -173,6 +183,24 @@ describe('tools', () => {
     expect(instance.calls.at(-1)?.client).toBe('Planner');
     await tool('alice', 'click', { instance_id: a.instance_id, x: 1, y: 1 });
     expect(instance.calls.at(-1)?.client).toBe('agent');
+  });
+
+  it('distinguishes same-name agents, reuses IDs across aliases and respects per-call metadata', async () => {
+    const { instance_id } = (await tool('alice', 'list_computers')).data.computers[0];
+    const params = { name: 'screenshot', arguments: { instance_id } };
+    const headers = { 'agent-id': 'one', 'agent-name': 'Builder' };
+    const before = instance.clients.size;
+    await rpc('alice', 'tools/call', params, PSK, headers);
+    expect(instance.calls.at(-1)).toMatchObject({ args: {}, meta: { agent_id: 'one', agent_name: 'Builder' } });
+    await rpc('alice', 'tools/call', params, PSK, { 'x-ozwell-agent-id': 'one', 'x-ozwell-agent-name': 'Renamed' });
+    expect(instance.calls.at(-1)?.meta.agent_name).toBe('Renamed');
+    expect(instance.clients.size).toBe(before + 1);
+    const _meta = { agent_id: 'two', agent_name: 'Builder', user_id: 'bob' };
+    await rpc('alice', 'tools/call', { ...params, _meta }, PSK, headers);
+    expect(instance.calls.at(-1)?.meta).toEqual({ agent_id: 'two', agent_name: 'Builder' });
+    expect(instance.clients.size).toBe(before + 2);
+    const invalid = await rpc('alice', 'tools/call', { ...params, _meta: { agent_id: 1 } });
+    expect(invalid.body.error.code).toBe(-32602);
   });
 
   it('sends response headers before a slow tool finishes (clients enforce a header deadline)', async () => {

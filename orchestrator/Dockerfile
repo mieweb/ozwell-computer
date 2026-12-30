@@ -6,6 +6,8 @@ ENV NODE_ENV=production
 WORKDIR /app/orchestrator
 COPY orchestrator/package.json orchestrator/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+# Docker seeds a new registry volume with this directory's owner and mode.
+RUN install -d -o node -g node -m 0700 /var/lib/ozwell-orchestrator
 COPY orchestrator/src ./src
 COPY orchestrator/bin ./bin
 # The default TOOL_CATALOG: ../../docs/mcp-tools.json relative to src/.
