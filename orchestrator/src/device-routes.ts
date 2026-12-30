@@ -53,7 +53,7 @@ export async function deviceRoutes(app: FastifyInstance, hub: DeviceHub, origin:
     app.post<Target>(`/api/v1/devices/:id/${path}`, async req => {
       const body = z.record(z.string(), z.unknown()).parse(req.body ?? {});
       if ('device_id' in body) throw new DeviceError('invalid_request', 'Device ID belongs in the request path');
-      return executeDeviceTool(hub, requester(req)!, tool, { ...body, device_id: req.params.id });
+      return await executeDeviceTool(hub, requester(req)!, tool, { ...body, device_id: req.params.id }) ?? null;
     });
   }
 }

@@ -5,7 +5,7 @@ import { DeviceHub } from '../src/device-hub.ts';
 import { DeviceStore } from '../src/device-store.ts';
 import { connect, enroll, identity } from './connector.ts';
 
-it('drains admitted HTTP commands over the connector during Fastify shutdown', async () => {
+it.each([{ ok: true }, undefined])('drains admitted HTTP commands during shutdown with connector result %j', async result => {
   const store = await DeviceStore.open(':memory:');
   const hub = new DeviceHub(store);
   const app = await buildServer({ devices: hub, version: 'test', psk: 'test-key', publicUrl: 'https://relay.example' });
@@ -26,8 +26,11 @@ it('drains admitted HTTP commands over the connector during Fastify shutdown', a
     await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
     await expect(hub.request('alice', device.id, { action: 'call', caller_id: 'alice', name: 'absent' }))
       .rejects.toMatchObject({ statusCode: 503 });
-    client.send(JSON.stringify({ type: 'result', id: JSON.parse(raw.toString()).id, result: { ok: true } }));
-    expect(await (await response).json()).toEqual({ ok: true });
+    client.send(JSON.stringify({ type: 'result', id: JSON.parse(raw.toString()).id, result }));
+    const reply = await response;
+    expect(reply.status).toBe(200);
+    expect(reply.headers.get('content-type')).toContain('application/json');
+    expect(await reply.json()).toEqual(result ?? null);
     await closing;
   } finally { client.terminate(); await app.close(); }
 });
