@@ -5,6 +5,7 @@ import { forward, type Peers } from './relay-peers.ts';
 import { DeviceError, type DeviceRecord, type DeviceStore } from './device-store.ts';
 
 export const maxFrame = 16 * 1024 * 1024;
+const maxHello = 4096;
 const inventory = z.object({
   name: z.string().max(128), platform: z.string().max(64), hostname: z.string().max(256),
   backend: z.enum(['x11', 'macos', 'windows']), tools: z.array(z.string().max(128)).max(512),
@@ -143,10 +144,11 @@ export class DeviceHub {
     // several complete messages were present in a single TCP read.
     let queued = 0, bytes = 0;
     socket.on('message', raw => {
-      const text = raw.toString(), size = Buffer.byteLength(text);
+      if (!Buffer.isBuffer(raw) || (!channel && raw.length > maxHello)) return socket.terminate();
+      const size = raw.length;
       if (++queued > 128 || (bytes += size) > 2 * maxFrame) return socket.terminate();
       if (!reading) { socket.pause(); reading = true; }
-      chain = chain.then(() => invalid ? undefined : receive(text))
+      chain = chain.then(() => invalid ? undefined : receive(raw.toString()))
         .catch(() => { invalid = true; socket.terminate(); }).finally(() => {
           bytes -= size;
           if (!--queued && socket.readyState === 1) { socket.resume(); reading = false; }

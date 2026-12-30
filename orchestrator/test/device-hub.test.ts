@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
+import { WebSocket } from 'ws';
 import { DeviceHub, maxFrame } from '../src/device-hub.ts';
 import { DeviceStore } from '../src/device-store.ts';
 import { connect, enroll, identity } from './connector.ts';
@@ -12,12 +13,21 @@ beforeEach(async () => {
   hub = new DeviceHub(store);
   app = Fastify();
   await app.register(websocket, { options: { maxPayload: maxFrame } });
-  app.get('/device/v1/connect', { websocket: true }, (peer: import('ws').WebSocket) => hub.attach(peer));
+  app.get('/device/v1/connect', { websocket: true }, (peer: WebSocket) => hub.attach(peer));
   origin = await app.listen({ host: '127.0.0.1', port: 0 });
 });
 afterEach(async () => { await hub.close(); await app.close(); await store.close(); });
 
 const action = { action: 'call', caller_id: 'owner/agent', name: 'run_command' } as const;
+it('rejects oversized hellos before processing the key proof', async () => {
+  const get = vi.spyOn(store, 'get');
+  const socket = new WebSocket(origin.replace(/^http/, 'ws') + '/device/v1/connect');
+  await once(socket, 'message');
+  socket.send(JSON.stringify({ type: 'hello', protocol: 1, device_id: 'test', signature: 'A'.repeat(4096) }));
+  await once(socket, 'close');
+  expect(get).not.toHaveBeenCalled();
+});
+
 it('requires key possession, scopes inventory and retires the old socket on reconnect', async () => {
   const device = await enroll(store, 'owner');
   await expect(connect(origin, { ...device, ...identity() })).rejects.toThrow('rejected');
