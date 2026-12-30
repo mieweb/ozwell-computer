@@ -8,6 +8,7 @@ import { useSession } from './session';
 
 type JobState = 'running' | 'exited' | 'timed_out' | 'cancelled' | 'lost';
 export type JobSummary = { agent: string | null; job_id: string; state: JobState; exit_code: number | null; command: string; started_at: string; duration_ms: number };
+type ShellSummary = { shell_id: string; name: string; agent: string; state: 'running' | 'exited'; exit_code: number | null };
 type JobOutput = { stdout: string; stderr: string; stdout_offset: number; stderr_offset: number; truncated: boolean };
 type JobView = JobSummary & JobOutput;
 type Tagged = { tag?: string };
@@ -20,15 +21,16 @@ const MAX_CHARS = 1_000_000;
 const MAX_CHUNKS = 2000;
 const EMPTY: Output = { chunks: [], chars: 0, discarded: false };
 
-const stateLabel = (j: JobSummary) => (j.state === 'exited' ? `exit ${j.exit_code}` : j.state.replace('_', ' '));
+type Status = Pick<JobSummary, 'state' | 'exit_code'>;
+const stateLabel = (j: Status) => (j.state === 'exited' ? `exit ${j.exit_code}` : j.state.replace('_', ' '));
 
-function stateVariant(j: JobSummary): BadgeProps['variant'] {
+function stateVariant(j: Status): BadgeProps['variant'] {
   if (j.state === 'running') return 'success';
   if (j.state === 'exited') return j.exit_code === 0 ? 'secondary' : 'danger';
   return 'warning';
 }
 
-function StateBadge({ job, id }: { job: JobSummary; id?: string }) {
+function StateBadge({ job, id }: { job: Status; id?: string }) {
   return <Badge id={id} size="sm" variant={stateVariant(job)} className="flex-none">{stateLabel(job)}</Badge>;
 }
 
@@ -169,6 +171,43 @@ function useJobOutput(id: string | null) {
   return { view, output };
 }
 
+// Only fetch terminal metadata while the Jobs panel is open and connected.
+function ShellList() {
+  const [shells, setShells] = useState<ShellSummary[]>([]);
+  const active = useSession() === 'active';
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const list = await api<{ shells: ShellSummary[] }>('/api/v1/exec/shells', { signal }).catch(() => null);
+      if (signal.aborted) return;
+      setShells(list?.shells ?? []);
+      timer = setTimeout(poll, LIST_MS);
+    };
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [active]);
+
+  if (!shells.length) return null;
+  return (
+    <li className="border-b border-border px-2 py-1.5">
+      <h3 className="mb-1 text-xs font-semibold">Agent shells</h3>
+      <ul className="list-none p-0">
+        {shells.map((s) => (
+          <li key={s.shell_id} title={s.shell_id} className="flex items-center gap-1.5 py-1">
+            <StateBadge job={s} />
+            <bdi className="max-w-[40%] truncate text-xs text-muted-foreground" title={s.agent}>{s.agent}</bdi>
+            <code className="truncate" title={s.name}>{s.name}</code>
+            <code className="ml-auto text-xs text-muted-foreground">{s.shell_id.slice(0, 8)}</code>
+          </li>
+        ))}
+      </ul>
+    </li>
+  );
+}
+
 export function JobsPanel({ jobs, refresh, canCancel, toast }: {
   jobs: JobSummary[];
   refresh: () => Promise<void>;
@@ -202,6 +241,7 @@ export function JobsPanel({ jobs, refresh, canCancel, toast }: {
   return (
     <div id="jobs-panel" className="flex min-h-0 flex-1 flex-col bg-muted md:flex-row">
       <ul id="jobs-list" className="m-0 max-h-[40%] list-none overflow-y-auto border-b border-border p-0 md:max-h-none md:w-[35%] md:max-w-[420px] md:border-r md:border-b-0">
+        <ShellList />
         {!jobs.length && <li className="empty px-2 py-1 text-muted-foreground">No background commands</li>}
         {jobs.map((j) => (
           <li key={j.job_id} className={j.job_id === selected ? 'sel' : undefined}>

@@ -502,7 +502,8 @@ the last `offset` to `read` or `write` for just the new output. An optional
 command finishes. A shell retains the last 32,768 UTF-16 code units. A stale
 offset returns `truncated: true`.
 
-Use `list` or `GET /api/v1/exec/shells` to see the names, originating agents and IDs.
+The viewer’s **Jobs** tab shows shell names, originating agents and status. Use
+`list` or `GET /api/v1/exec/shells` to see the full IDs.
 Each terminal keeps its own working directory and environment. Agents share the
 same OS account and can hand a terminal to another agent by ID. The computer
 keeps up to 16 shells across MCP reconnects. Use `close` to discard a terminal.
