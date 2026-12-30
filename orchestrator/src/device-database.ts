@@ -106,7 +106,8 @@ async function openPostgres(url: string): Promise<DeviceDatabase> {
 async function openChimera(url: string): Promise<DeviceDatabase> {
   const { createPool } = await import('mariadb');
   const uri = new URL(url.replace(/^mysql:/, 'mariadb:'));
-  for (const option of ['bigIntAsNumber', 'checkNumberRange', 'foundRows']) uri.searchParams.set(option, 'true');
+  // The connector decodes %20 but treats + literally. Preserve the original option bytes.
+  uri.search += (uri.search ? '&' : '?') + 'bigIntAsNumber=true&checkNumberRange=true&foundRows=true';
   const pool = createPool(uri.href);
   return {
     async use(work, transaction) {
