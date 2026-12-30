@@ -38,9 +38,16 @@ const packet = z.strictObject({
 // Only a configured peer can use this endpoint. A forwarded operation must
 // either land on this exact socket generation or fail. There is no second hop.
 export function peerRoutes(app: FastifyInstance, hub: DeviceHub) {
-  app.post(peerPath, { logLevel: 'silent', bodyLimit: maxFrame }, async req => {
+  app.post(peerPath, { logLevel: 'silent', bodyLimit: maxFrame }, async (req, reply) => {
     const p = packet.parse(req.body);
-    return { result: await hub.request(p.owner, p.id, p.command, p.timeout, p.generation) ?? null };
+    // Older peers only send a relative timeout. Never extend it for network delay or clock skew.
+    const deadline = req.headers['x-request-deadline-ms'];
+    const timeout = deadline === undefined ? p.timeout : Math.min(p.timeout, Number(deadline) - Date.now());
+    if (!Number.isInteger(timeout) || timeout <= 0 || reply.raw.destroyed)
+      throw new DeviceError('target_unavailable', 'Peer request expired before dispatch', 503);
+    const peer = new AbortController();
+    reply.raw.once('close', () => peer.abort());
+    return { result: await hub.request(p.owner, p.id, p.command, timeout, p.generation, peer.signal) ?? null };
   });
 }
 
@@ -48,6 +55,7 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
   timeout: number, signal = AbortSignal.timeout(timeout)) {
   const origin = peers.origins.get(node);
   if (!origin) throw new DeviceError('target_unavailable', 'Device is on an unknown peer', 503);
+  const deadline = Date.now() + timeout;
   const body = JSON.stringify({ owner, id, generation, command, timeout });
   if (Buffer.byteLength(body) > maxFrame) throw new DeviceError('limit_exceeded', 'Device command too large', 413);
   try {
@@ -55,7 +63,8 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
     const transport = origin.startsWith('https:') ? https : http;
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
       transport.request(origin + peerPath, {
-        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token },
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token,
+          'x-request-deadline-ms': deadline },
         timeout, signal,
       }, resolve).on('error', reject).end(body);
     });

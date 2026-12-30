@@ -21,32 +21,40 @@ it('keeps SQLite local and requires unambiguous, authenticated cluster peers', (
     expect(() => cluster({ ...cfg, ...override })).toThrow();
 });
 
-it('passes the remaining time to the peer and aborts a stalled forward on shutdown', async () => {
-  const server = http.createServer().listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address() as { port: number };
-  const peers = { origins: new Map([['b', 'http://127.0.0.1:' + address.port]]), token: randomUUID() };
+it('passes the remaining time to the peer and cancels its stalled lookup on shutdown', async () => {
+  const peers = { origins: new Map<string, string>(), token: randomUUID() };
   const store = await DeviceStore.open(':memory:');
-  const hub = new DeviceHub(store, 'a', peers);
+  const hub = new DeviceHub(store, 'a', peers), peer = new DeviceHub(store, 'b', peers);
+  const app = await buildServer({ devices: peer, publicUrl: 'https://public.example', version: 'test', psk: 'fixture' });
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  peers.origins.set('b', origin);
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
   try {
     const d = await enroll(store, 'owner');
-    await store.connect(d.id, 'b');
+    const execute = vi.fn(() => 'done');
+    await connect(origin, d, execute);
+    await vi.waitFor(async () => expect((await peer.status('owner', d.id)).status).toBeTruthy());
     const owned = store.owned.bind(store);
-    vi.spyOn(store, 'owned').mockImplementationOnce(async (...args) => {
+    const lookup = vi.spyOn(store, 'owned').mockImplementationOnce(async (...args) => {
       await new Promise(resolve => setTimeout(resolve, 30));
       return owned(...args);
-    });
-    const received = once(server, 'request');
-    const call = hub.request('owner', d.id, { action: 'call', caller_id: 'helper' }, 5000);
+    }).mockImplementationOnce(async (...args) => { await paused; return owned(...args); });
+    const dispatch = vi.spyOn(peer, 'request');
+    const received = once(app.server, 'request');
+    const call = hub.request('owner', d.id, { action: 'call', name: 'run_command', caller_id: 'helper' }, 5000);
     const result = expect(call).rejects.toMatchObject({ reason: 'completion_unknown' });
     const [req, res] = await received;
     const closed = once(res, 'close');
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    expect(JSON.parse(body).timeout).toBeLessThan(4990);
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+    expect(dispatch.mock.calls[0][3]).toBeLessThan(4990);
+    expect(Number(req.headers['x-request-deadline-ms'])).toBeGreaterThan(Date.now());
     await hub.close(10);
     await Promise.all([result, closed]);
-  } finally { server.close(); server.closeAllConnections(); await store.close(); }
+    resume();
+    await expect(dispatch.mock.results[0].value).rejects.toMatchObject({ reason: 'target_unavailable' });
+    expect(execute).not.toHaveBeenCalled();
+  } finally { resume(); await app.close(); }
 });
 
 // In-process fixture for CI. Network cases use a separate connection pool per node.
@@ -78,9 +86,10 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       const original = (await store.route(d.id))!;
       expect(original.node).toBe('b');
       const packet = { owner, id: d.id, generation: original.generation, command: cmd, timeout: 5000 };
-      const dispatch = (token: string) => b.app.inject({ url: peerPath, method: 'POST', payload: packet,
-        headers: { authorization: 'Bearer ' + token } });
+      const dispatch = (token: string, headers = {}) => b.app.inject({ url: peerPath, method: 'POST', payload: packet,
+        headers: { authorization: 'Bearer ' + token, ...headers } });
       expect((await dispatch('fixture')).statusCode).toBe(401);
+      expect((await dispatch(peers.token, { 'x-request-deadline-ms': String(Date.now() - 1) })).statusCode).toBe(503);
       await expect(c.hub.request('other', d.id, cmd)).rejects.toMatchObject({ statusCode: 404 });
       const outbound = vi.spyOn(http, 'request');
       try {

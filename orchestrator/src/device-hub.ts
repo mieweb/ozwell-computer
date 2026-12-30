@@ -161,13 +161,15 @@ export class DeviceHub {
     socket.send(JSON.stringify({ type: 'challenge', nonce }));
   }
 
-  async request(owner: string, id: string, command: Command, timeout = 660_000, expectedGeneration?: number): Promise<unknown> {
-    if (this.closing) throw unavailable();
+  async request(owner: string, id: string, command: Command, timeout = 660_000, expectedGeneration?: number,
+    upstream?: AbortSignal): Promise<unknown> {
+    if (this.closing || upstream?.aborted) throw unavailable();
     const deadline = performance.now() + timeout;
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const timer = setTimeout(cancel, timeout);
-    const response = this.dispatch(owner, id, command, expectedGeneration, deadline, controller.signal);
+    const signal = upstream ? AbortSignal.any([controller.signal, upstream]) : controller.signal;
+    const response = this.dispatch(owner, id, command, expectedGeneration, deadline, signal);
     this.calls.set(response, cancel);
     try { return await response; }
     finally { clearTimeout(timer); this.calls.delete(response); }

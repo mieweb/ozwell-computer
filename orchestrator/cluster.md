@@ -14,7 +14,10 @@ settings on each node. Supply secrets outside the configuration file.
   shared only between these nodes. Keep the operator token separate.
 
 Any replica can accept a call. It checks the owner and sends the call directly to
-the replica holding the device socket. A reconnect increments the generation and
+the replica holding the device socket. Keep node clocks synchronized. The receiving
+node checks the original deadline and stops waiting for a device lookup if the
+sending node disconnects. Preserve the `X-Request-Deadline-Ms` header on any
+internal proxy. A reconnect increments the generation and
 invalidates old routes. If a connection drops after dispatch, check the computer
 before trying again. The service never replays a command automatically.
 
