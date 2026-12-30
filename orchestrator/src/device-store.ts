@@ -62,7 +62,7 @@ export class DeviceStore {
   static async open(url = process.env.DATABASE_URL || '', now = Date.now) {
     const db = await openDatabase(url);
     try {
-      await db.use(async sql => { for (const query of schema) await sql.run(query); });
+      await db.use(async sql => { for (const query of schema) await sql.run(query); }, 'schema');
       return new DeviceStore(db, now);
     } catch (error) { await db.close(); throw error; }
   }
@@ -187,10 +187,11 @@ export class DeviceStore {
 
   async getSession<T>(id: string, consume = false): Promise<T | undefined> {
     return this.db.use(async sql => {
-      const [row] = await sql.rows<{ payload: string }>('SELECT payload FROM browser_sessions WHERE id_hash=? AND expires_at>?', hash(id), this.now());
-      if (!row || (consume && !await sql.run('DELETE FROM browser_sessions WHERE id_hash=?', hash(id)))) return;
-      return JSON.parse(row.payload) as T;
-    }, consume);
+      const query = consume ? 'DELETE FROM browser_sessions WHERE id_hash=? AND expires_at>? RETURNING payload'
+        : 'SELECT payload FROM browser_sessions WHERE id_hash=? AND expires_at>?';
+      const [row] = await sql.rows<{ payload: string }>(query, hash(id), this.now());
+      if (row) return JSON.parse(row.payload) as T;
+    });
   }
 
   async deleteSession(id: string) {

@@ -32,15 +32,21 @@ it('rejects an unsupported backend without treating the URL as a file', async ()
   await expect(DeviceStore.open('unknown://127.0.0.1/registry')).rejects.toThrow();
 });
 
-describe('device registry', () => {
+// Opt-in disposable databases. Exercise the same contract from two independent pools.
+const backends: [string, string][] = [['SQLite', ':memory:']];
+if (process.env.TEST_POSTGRES_URL) backends.push(['PostgreSQL', process.env.TEST_POSTGRES_URL]);
+if (process.env.TEST_CHIMERA_URL) backends.push(['ChimeraDB', process.env.TEST_CHIMERA_URL]);
+
+describe.each(backends)('%s device registry', (_backend, url) => {
   let a: DeviceStore, b: DeviceStore, now: number;
   const owner = 'Owner-' + randomUUID();
   beforeEach(async () => {
     now = Date.now();
-    a = await DeviceStore.open(':memory:', () => now);
-    b = a;
+    const open = () => DeviceStore.open(url, () => now);
+    if (url === ':memory:') a = b = await open();
+    else [a, b] = await Promise.all([open(), open()]);
   });
-  afterEach(async () => { await a.close(); });
+  afterEach(async () => { await a.close(); if (b !== a) await b.close(); });
 
   it('redeems once under contention and rolls back if a key belongs to another owner', async () => {
     const { token } = await a.issueEnrollment(owner);
@@ -94,6 +100,7 @@ describe('device registry', () => {
     const [first, second] = await Promise.all([login(a), login(b)]);
     expect(first).toBe(second);
     expect(await login(b, owner.toLowerCase())).not.toBe(first);
+    expect(await login(b, owner + ' ')).not.toBe(first);
     const flow = randomUUID(), session = randomUUID();
     await a.putSession(flow, { state: 4 }, now + 1000);
     const reads = await Promise.all([a.getSession(flow, true), b.getSession(flow, true)]);
