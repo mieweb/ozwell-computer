@@ -51,5 +51,12 @@ it('preserves pilot identities, generations and revocations while leaving pendin
     managed.exec('INSERT INTO managed_devices VALUES (0)');
     managed.close();
     expect(() => readSnapshot(from)).toThrow(/managed allocations/);
+    await expect(DeviceStore.open(from)).rejects.toThrow(/managed allocations/);
+    const retired = new DatabaseSync(from);
+    retired.exec('UPDATE managed_devices SET retired=1');
+    retired.close();
+    const reopened = await DeviceStore.open(from);
+    try { expect(await reopened.hasPendingEnrollment(token)).toBe(true); }
+    finally { await reopened.close(); }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

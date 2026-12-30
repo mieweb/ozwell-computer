@@ -28,6 +28,11 @@ function localPath(url: string) {
   return fileURLToPath(url.replace(/^sqlite:/, 'file:'));
 }
 
+export function hasManagedAllocations(db: DatabaseSync) {
+  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='managed_devices'").get()
+    && !!db.prepare('SELECT 1 FROM managed_devices WHERE retired=0 LIMIT 1').get();
+}
+
 export async function openDatabase(url: string): Promise<DeviceDatabase> {
   if (/^(postgres(ql)?|mysql|mariadb):\/\//.test(url)) {
     const uri = URL.parse(url);
@@ -38,6 +43,7 @@ export async function openDatabase(url: string): Promise<DeviceDatabase> {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
   try {
+    if (hasManagedAllocations(db)) throw new Error('This SQLite registry has active managed allocations. Migrate their provider bindings first.');
     if (path !== ':memory:') chmodSync(path, 0o600);
     db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;');
   } catch (error) { db.close(); throw error; }

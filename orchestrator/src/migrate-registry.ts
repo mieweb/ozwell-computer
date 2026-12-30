@@ -3,7 +3,7 @@ import { existsSync, lstatSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { DeviceDatabase } from './device-database.ts';
+import { hasManagedAllocations, type DeviceDatabase } from './device-database.ts';
 import { devicePublicKey, openRegistryDatabase } from './device-store.ts';
 
 const tables = ['devices', 'oidc_owners'] as const;
@@ -26,7 +26,7 @@ export function readSnapshot(file: string): Snapshot {
     const has = (table: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table);
     if (has('device_schema') && db.prepare('SELECT version FROM device_schema').get()?.version !== 1)
       throw new MigrationError('Unknown SQLite device registry version');
-    if (has('managed_devices') && db.prepare('SELECT 1 FROM managed_devices WHERE retired=0 LIMIT 1').get())
+    if (hasManagedAllocations(db))
       throw new MigrationError('This registry includes managed allocations. Migrate their provider bindings separately first.');
     const snapshot: Snapshot = { devices: [], oidc_owners: [] };
     for (const table of tables) {

@@ -42,4 +42,4 @@ and enrollment tokens.
 The copy includes device IDs, owners, public keys, names, timestamps, connection
 generations, revocations and OIDC mappings. It excludes status snapshots, live
 routes, browser sessions and enrollment tokens. Users sign in again and pending
-invitations must be reissued. A source with active managed-VM bindings is rejected.
+invitations must be reissued. Both SQLite startup and migration reject active managed-VM bindings.
