@@ -74,7 +74,8 @@ export class DeviceHub {
     const nonce = randomBytes(32).toString('base64url');
     let channel: Channel | undefined;
     let last = Date.now();
-    let reading = false;
+    let reading = false, invalid = false;
+    let chain = Promise.resolve();
     const handshake = setTimeout(() => socket.terminate(), 10_000);
     const heartbeat = setInterval(() => {
       if (Date.now() - last > 35_000) return socket.terminate();
@@ -88,10 +89,13 @@ export class DeviceHub {
       this.sockets.delete(socket);
       clearTimeout(handshake);
       clearInterval(heartbeat);
-      if (!channel) return;
-      if (this.channels.get(channel.id) === channel) this.channels.delete(channel.id);
-      for (const p of channel.pending.values()) { clearTimeout(p.timer); p.reject(uncertain()); }
-      this.track(this.store.disconnect(channel.id, channel.generation).catch(() => {})); // TTL covers a failed cleanup.
+      // A final receipt and the close frame can arrive in the same read.
+      this.track(chain.then(async () => {
+        if (!channel) return;
+        if (this.channels.get(channel.id) === channel) this.channels.delete(channel.id);
+        for (const p of channel.pending.values()) { clearTimeout(p.timer); p.reject(uncertain()); }
+        await this.store.disconnect(channel.id, channel.generation).catch(() => {}); // TTL covers a failed cleanup.
+      }));
     });
 
     const receive = async (raw: string) => {
@@ -137,13 +141,13 @@ export class DeviceHub {
     };
     // Process inventory writes in wire order. Bound outstanding work even if
     // several complete messages were present in a single TCP read.
-    let queued = 0, bytes = 0, chain = Promise.resolve();
+    let queued = 0, bytes = 0;
     socket.on('message', raw => {
       const text = raw.toString(), size = Buffer.byteLength(text);
       if (++queued > 128 || (bytes += size) > 2 * maxFrame) return socket.terminate();
       if (!reading) { socket.pause(); reading = true; }
-      chain = chain.then(() => socket.readyState === 1 ? receive(text) : undefined)
-        .catch(() => socket.terminate()).finally(() => {
+      chain = chain.then(() => invalid ? undefined : receive(text))
+        .catch(() => { invalid = true; socket.terminate(); }).finally(() => {
           bytes -= size;
           if (!--queued && socket.readyState === 1) { socket.resume(); reading = false; }
         });

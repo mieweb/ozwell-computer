@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
@@ -38,4 +39,25 @@ it('does not replay an action when a receipt is lost', async () => {
   await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
   await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ reason: 'completion_unknown' });
   expect(execute).toHaveBeenCalledOnce();
+});
+
+it('finishes queued inventory and the final receipt before a normal connector close', async () => {
+  const device = await enroll(store, 'owner');
+  const client = await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  const [peer] = app.websocketServer.clients;
+  const status = (await hub.status('owner', device.id)).status!;
+  const closed = once(peer, 'close'), publish = store.status.bind(store);
+  vi.spyOn(store, 'status').mockImplementationOnce(async (...args) => { await closed; return publish(...args); });
+  client.removeAllListeners('message');
+  client.once('message', raw => {
+    const { id } = JSON.parse(raw.toString());
+    // ws emits all complete frames in a TCP read before the queued handler runs.
+    peer.emit('message', Buffer.from(JSON.stringify({ type: 'status', status: { ...status, hostname: 'final' } })), false);
+    peer.emit('message', Buffer.from(JSON.stringify({ type: 'result', id, result: 'done', draining: true })), false);
+    peer.close(1000);
+    peer.resume();
+  });
+  await expect(hub.request('owner', device.id, action)).resolves.toBe('done');
+  await vi.waitFor(async () => expect(await hub.status('owner', device.id)).toMatchObject({ online: false, status: { hostname: 'final' } }));
 });
