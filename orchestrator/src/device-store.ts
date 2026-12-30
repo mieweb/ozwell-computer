@@ -50,8 +50,6 @@ const schema = [
   `CREATE TABLE IF NOT EXISTS browser_sessions (
     id_hash VARCHAR(64) PRIMARY KEY, payload TEXT NOT NULL, expires_at BIGINT NOT NULL)`,
 ];
-const inventory = `SELECT d.*, r.node_id, r.route_expires_at FROM devices d LEFT JOIN device_routes r
-  ON d.device_id = r.device_id AND d.generation = r.generation AND r.route_expires_at > ?`;
 const routeTtl = 45_000;
 
 export async function openRegistryDatabase(url: string) {
@@ -101,8 +99,11 @@ export class DeviceStore {
   }
 
   async hasPendingEnrollment(token: string) {
-    return this.db.use(async sql => !!(await sql.rows(
-      'SELECT 1 FROM device_enrollments WHERE token_hash=? AND consumed_at IS NULL AND expires_at>?', hash(token), this.now())).length);
+    return this.db.use(async sql => {
+      const [grant] = await sql.rows<{ expires_at: number }>(
+        'SELECT expires_at FROM device_enrollments WHERE token_hash=? AND consumed_at IS NULL', hash(token));
+      return !!grant && grant.expires_at > this.now();
+    });
   }
 
   async enroll(token: string, publicKey: string, name: string) {
@@ -119,15 +120,25 @@ export class DeviceStore {
       await sql.run('UPDATE device_enrollments SET consumed_at=? WHERE token_hash=?', now, key);
       await sql.run(`INSERT INTO devices(device_id, owner, name, public_key, key_fingerprint, created_at)
         VALUES (?, ?, ?, ?, ?, ?) ${sql.ignoreConflict('public_key')}`, 'dev-' + randomUUID(), owner, name.trim(), pem, fingerprint, now);
-      const [device] = await sql.rows<DeviceRecord>(inventory + ' WHERE d.public_key=?', now, pem);
+      const [device] = await this.inventory(sql, 'WHERE d.public_key=?', pem);
       if (!device || device.owner !== owner || device.revoked_at !== null)
         throw new DeviceError('permission_denied', 'this key is already registered or revoked', 403);
       return device;
     }, true);
   }
 
+  private async inventory(sql: Sql, filter: string, value: string) {
+    const rows = await sql.rows<DeviceRecord>(`SELECT d.*, r.node_id, r.route_expires_at FROM devices d LEFT JOIN device_routes r
+      ON d.device_id = r.device_id AND d.generation = r.generation ` + filter, value);
+    const now = this.now();
+    for (const row of rows) {
+      if (row.route_expires_at !== null && row.route_expires_at <= now) row.node_id = row.route_expires_at = null;
+    }
+    return rows;
+  }
+
   async get(id: string): Promise<DeviceRecord | undefined> {
-    return this.db.use(async sql => (await sql.rows<DeviceRecord>(inventory + ' WHERE d.device_id=?', this.now(), id))[0]);
+    return this.db.use(async sql => (await this.inventory(sql, 'WHERE d.device_id=?', id))[0]);
   }
 
   async owned(owner: string, id: string) {
@@ -137,7 +148,7 @@ export class DeviceStore {
   }
 
   async list(owner: string) {
-    return this.db.use(sql => sql.rows<DeviceRecord>(inventory + ' WHERE d.owner=? ORDER BY d.created_at, d.device_id', this.now(), owner));
+    return this.db.use(sql => this.inventory(sql, 'WHERE d.owner=? ORDER BY d.created_at, d.device_id', owner));
   }
 
   async connect(id: string, node = 'local', assertOpen?: () => void) {
@@ -156,8 +167,11 @@ export class DeviceStore {
   }
 
   async route(id: string): Promise<{ node: string; generation: number } | undefined> {
-    return this.db.use(async sql => (await sql.rows<{ node: string; generation: number }>(
-      'SELECT node_id AS node, generation FROM device_routes WHERE device_id=? AND route_expires_at>?', id, this.now()))[0]);
+    return this.db.use(async sql => {
+      const [route] = await sql.rows<{ node: string; generation: number; route_expires_at: number }>(
+        'SELECT node_id AS node, generation, route_expires_at FROM device_routes WHERE device_id=?', id);
+      if (route && route.route_expires_at > this.now()) return { node: route.node, generation: route.generation };
+    });
   }
 
   private async renewRoute(sql: Sql, id: string, generation: number) {
@@ -208,10 +222,11 @@ export class DeviceStore {
 
   async getSession<T>(id: string, consume = false): Promise<T | undefined> {
     return this.db.use(async sql => {
-      const query = consume ? 'DELETE FROM browser_sessions WHERE id_hash=? AND expires_at>? RETURNING payload'
-        : 'SELECT payload FROM browser_sessions WHERE id_hash=? AND expires_at>?';
-      const [row] = await sql.rows<{ payload: string }>(query, hash(id), this.now());
-      if (row) return JSON.parse(row.payload) as T;
+      // A one-use grant can expire while DELETE waits for another transaction.
+      const query = consume ? 'DELETE FROM browser_sessions WHERE id_hash=? RETURNING payload, expires_at'
+        : 'SELECT payload, expires_at FROM browser_sessions WHERE id_hash=?';
+      const [row] = await sql.rows<{ payload: string; expires_at: number }>(query, hash(id));
+      if (row && row.expires_at > this.now()) return JSON.parse(row.payload) as T;
     });
   }
 

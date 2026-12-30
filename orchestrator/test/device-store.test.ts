@@ -64,18 +64,44 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     await expect(a.enroll(next.token, pub(), 'Late')).rejects.toMatchObject({ statusCode: 401 });
   });
 
+  async function expireDuringQuery<T>(expiry: number, query: () => Promise<T>) {
+    const db = b['db'], use = db.use.bind(db);
+    db.use = (work, transaction) => use(sql => {
+      const result = work(sql); // Advance time while the first statement is in flight.
+      now = expiry;
+      return result;
+    }, transaction);
+    try { return await query(); }
+    finally { db.use = use; }
+  }
+
   it('rejects an enrollment that expires while waiting for the token row', async () => {
     const claimant = randomUUID();
     const { token, expires_at } = await a.issueEnrollment(claimant);
-    const db = b['db'], use = db.use.bind(db);
-    db.use = (work, transaction) => use(sql => {
-      const claim = work(sql); // The first statement is waiting for the enrollment lock.
-      now = expires_at;
-      return claim;
-    }, transaction);
-    try { await expect(b.enroll(token, pub(), 'Late')).rejects.toMatchObject({ statusCode: 401 }); }
-    finally { db.use = use; }
+    const late = expireDuringQuery(expires_at, () => b.enroll(token, pub(), 'Late'));
+    await expect(late).rejects.toMatchObject({ statusCode: 401 });
     expect(await a.list(claimant)).toEqual([]);
+  });
+
+  it.each([true, false])('rejects a session that expires during the query (consume=%s)', async consume => {
+    const id = randomUUID(), expiry = now + 60_000;
+    await a.putSession(id, { user: owner }, expiry);
+    expect(await expireDuringQuery(expiry, () => b.getSession(id, consume))).toBeUndefined();
+  });
+
+  it('rejects a pairing download if the token expires during the lookup', async () => {
+    const { token, expires_at } = await a.issueEnrollment(owner);
+    expect(await expireDuringQuery(expires_at, () => b.hasPendingEnrollment(token))).toBe(false);
+  });
+
+  it('hides routes that expire while reading the registry', async () => {
+    const { device_id: id } = await a.enroll((await a.issueEnrollment(owner)).token, pub(), 'Busy');
+    const connect = async () => { await a.connect(id); return now + 45_000; };
+    expect(await expireDuringQuery(await connect(), () => b.route(id))).toBeUndefined();
+    const offline = { node_id: null, route_expires_at: null };
+    expect(await expireDuringQuery(await connect(), () => b.owned(owner, id))).toMatchObject(offline);
+    const list = await expireDuringQuery(await connect(), () => b.list(owner));
+    expect(list.find(device => device.device_id === id)).toMatchObject(offline);
   });
 
   it('converges on one device for concurrent grants to the same owner and key', async () => {
