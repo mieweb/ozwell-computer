@@ -51,6 +51,20 @@ it('does not replay an action when a receipt is lost', async () => {
   expect(execute).toHaveBeenCalledOnce();
 });
 
+it('honors a draining notice even after the call timed out', async () => {
+  const device = await enroll(store, 'owner');
+  const client = await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  client.removeAllListeners('message');
+  const received = once(client, 'message');
+  await expect(hub.request('owner', device.id, action, 10)).rejects.toMatchObject({ reason: 'completion_unknown' });
+  const [raw] = await received;
+  client.send(JSON.stringify({ type: 'result', id: JSON.parse(raw.toString()).id, draining: true }));
+  await vi.waitFor(() => expect(hub.request('owner', device.id, { ...action, name: 'absent' }))
+    .rejects.toMatchObject({ statusCode: 503 }));
+  expect(client.readyState).toBe(client.OPEN);
+});
+
 it('finishes queued inventory and the final receipt before a normal connector close', async () => {
   const device = await enroll(store, 'owner');
   const client = await connect(origin, device);

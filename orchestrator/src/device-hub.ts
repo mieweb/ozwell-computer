@@ -127,9 +127,9 @@ export class DeviceHub {
         if (!await this.store.status(channel.id, channel.generation, status)) throw Error('stale');
         channel.tools = status.tools;
       } else if (frame.type === 'result' && typeof frame.id === 'string') {
+        if (frame.draining) channel.draining = true;
         const p = channel.pending.get(frame.id);
         if (!p) return;
-        if (frame.draining) channel.draining = true;
         channel.pending.delete(frame.id);
         clearTimeout(p.timer);
         if (this.peers) {
