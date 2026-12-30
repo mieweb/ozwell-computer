@@ -39,6 +39,7 @@ interface Common {
   version: string;
   devices?: DeviceHub;
   publicUrl?: string;
+  oidcEnv?: NodeJS.ProcessEnv;
   /** Pre-shared key Ozwell sends as `Authorization: Bearer <psk>`; null disables auth (dev only). */
   psk: string | null;
   logger?: boolean | object;
@@ -85,7 +86,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   if (opts.devices) {
     if (!opts.psk || !opts.publicUrl) throw Error('Device registration requires a token and public origin');
     await deviceRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
-    browserRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
+    browserRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf, opts.oidcEnv ?? {});
     if (opts.devices.peers) peerRoutes(app, opts.devices);
   }
 

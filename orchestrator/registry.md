@@ -43,3 +43,19 @@ The copy includes device IDs, owners, public keys, names, timestamps, connection
 generations, revocations and OIDC mappings. It excludes status snapshots, live
 routes, browser sessions and enrollment tokens. Users sign in again and pending
 invitations must be reissued. Both SQLite startup and migration reject active managed-VM bindings.
+
+## Browser sign-in
+
+Set `ORCHESTRATOR_OIDC_ISSUER` to the exact HTTPS issuer (including any trailing
+slash) and `ORCHESTRATOR_OIDC_CLIENT_ID` on every node. Register the public HTTPS
+origin plus `/auth/callback` as the client's redirect URI. Sign-in starts at
+`/auth/oidc` and requests only the `openid` scope. Keep callback query strings
+out of access logs and traces. Restrict access at the identity provider.
+
+For a confidential client, supply `ORCHESTRATOR_OIDC_CLIENT_SECRET_FILE` or
+`ORCHESTRATOR_OIDC_CLIENT_SECRET`. The default authentication method is
+`client_secret_basic` with a secret and `none` without one. Set
+`ORCHESTRATOR_OIDC_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_post` if required.
+`ORCHESTRATOR_OIDC_ID_TOKEN_SIGNED_RESPONSE_ALG` defaults to `RS256`.
+Owners are identified by the exact issuer and subject pair. The ten-minute
+sign-in flow can finish on any node sharing the registry.

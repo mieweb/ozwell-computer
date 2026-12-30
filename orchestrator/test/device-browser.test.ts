@@ -21,7 +21,7 @@ it('trades an origin-bound one-use link for an owner session, pairs once, and si
     expect(result.statusCode).toBe(204);
     expect((await login()).statusCode).toBe(401);
     const rawCookie = String(result.headers['set-cookie']);
-    expect(rawCookie).toContain('HttpOnly; SameSite=Strict; Path=/; Secure');
+    expect(rawCookie).toContain('HttpOnly; SameSite=Lax; Path=/; Secure');
     const cookie = rawCookie.split(';')[0];
     const post = (url: string) => app.inject({ url, method: 'POST', headers: { cookie, origin } });
     const pair = await post('/devices/pair');

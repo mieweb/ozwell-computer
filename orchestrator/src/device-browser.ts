@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
+import { registerOidc } from './device-oidc.ts';
 import { DeviceError } from './device-store.ts';
 import type { DeviceHub } from './device-hub.ts';
 import type { Requester } from './providers/types.ts';
 
 const assets = ['/devices.js', '/devices.css'];
-const routes = ['/', ...assets, '/auth/session', '/auth/logout', '/devices/pair'];
+const routes = ['/', '/auth/oidc', '/auth/callback', ...assets, '/auth/session', '/auth/logout', '/devices/pair'];
 export const isBrowserRoute = (route?: string) => !!route && routes.includes(route);
 const key = () => randomBytes(32).toString('base64url');
 export const sessionId = (req: FastifyRequest) => /(?:^|;\s*)oz_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
@@ -18,8 +19,8 @@ const headers = {
 };
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: string, requester: (req: FastifyRequest) => Requester | null) {
-  const attrs = '; HttpOnly; SameSite=Strict; Path=/' + (origin.startsWith('https:') ? '; Secure' : '');
+export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: string, requester: (req: FastifyRequest) => Requester | null, env: NodeJS.ProcessEnv) {
+  const attrs = '; HttpOnly; SameSite=Lax; Path=/' + (origin.startsWith('https:') ? '; Secure' : '');
   const session = async (req: FastifyRequest) => {
     const id = sessionId(req);
     return (id && await hub.store.getSession<{ user: string }>('session:' + id)) || null;
@@ -29,6 +30,7 @@ export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     await hub.store.putSession('session:' + id, { user }, until);
     reply.header('set-cookie', 'oz_session=' + id + attrs + '; Expires=' + new Date(until).toUTCString());
   }
+  const oidc = registerOidc(app, hub.store, origin, login, env);
   const sameOrigin = async (req: FastifyRequest, reply: FastifyReply) => {
     reply.headers(headers);
     if (req.headers.origin !== origin) throw new DeviceError('forbidden', 'Open the configured Orchestrator address.', 403);
@@ -78,7 +80,7 @@ export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
 <button id="pair">Add computer</button>
 <section hidden><h2>Pair a computer</h2><p>On the computer you want to share, run <code>npx ozwell neb</code> and paste this private link at the pairing prompt. It works once and expires in five minutes.</p>
 <input readonly aria-label="Pairing link"><p>Refresh this page after pairing.</p></section>` :
-'<p>Use a one-time link from <code>ozwell devices login</code> to sign in.</p>'}</main></body></html>`);
+oidc ? '<a href="/auth/oidc">Sign in</a>' : '<p>Use a one-time link from <code>ozwell devices login</code> to sign in.</p>'}</main></body></html>`);
   });
   return session;
 }

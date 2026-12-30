@@ -86,7 +86,7 @@ const operations = observed && provider
   : undefined;
 operations?.start();
 const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
-const common = { version, psk: psk as string | null, logger, publicUrl: env.ORCHESTRATOR_PUBLIC_URL || 'http://127.0.0.1:' + port };
+const common = { version, oidcEnv: env, psk: psk as string | null, logger, publicUrl: env.ORCHESTRATOR_PUBLIC_URL || 'http://127.0.0.1:' + port };
 const app = await buildServer(provider
   ? { ...common, devices, provider, catalog, client: new InstanceClient(), maxInstances, metrics, operations }
   : { ...common, devices: devices! });
