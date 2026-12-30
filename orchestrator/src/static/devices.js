@@ -6,11 +6,14 @@ async function post(path, body = {}) {
   return response;
 }
 const report = error => { document.querySelector('#error').textContent = error.message; };
-if (location.hash.startsWith('#login=')) {
+function redeemLogin() {
+  if (!location.hash.startsWith('#login=')) return;
   const grant = location.hash.slice(7);
   history.replaceState(null, '', '/');
   post('/auth/session', { grant }).then(() => location.replace('/')).catch(report);
 }
+window.addEventListener('hashchange', redeemLogin);
+redeemLogin();
 document.querySelector('#logout')?.addEventListener('click', () => {
   post('/auth/logout').then(() => location.replace('/')).catch(report);
 });
