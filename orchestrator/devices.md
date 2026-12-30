@@ -39,3 +39,23 @@ Any replica can serve the page. Requests go to the replica holding the
 connector, which validates the signed-in owner, viewer handle, sequence and
 screen geometry. A reconnect ends that viewing session. Reopen the desktop
 to continue. The service never retries a failed input on a new connection.
+
+## Updating a pilot deployment
+
+Keep the HTTPS origin already saved by enrolled connectors. Preserve the SQLite
+file or [migrate the registry](registry.md) before changing databases. Keep
+the same OIDC issuer, client and callback URL. Both `/auth/login` and
+`/auth/oidc` start sign-in. Existing browser sessions need a fresh login.
+
+Set `ORCHESTRATOR_NEB_PACKAGE_PATH` to a trusted, local Neb CLI archive and
+`ORCHESTRATOR_NEB_PACKAGE_SHA256` to its lowercase SHA-256 digest. The
+Orchestrator verifies the archive before serving it. Signed-in users can
+download it from `/downloads/neb.tgz`. The private invitation can download
+the bootstrap or package until enrollment consumes the key or the key expires.
+
+To retain an existing pilot's standalone installers, set
+`ORCHESTRATOR_NEB_INSTALLER_MODULE` to the absolute path of its trusted
+`dist/orchestrator/src/pairing-installer.js` and `ORCHESTRATOR_NEB_INSTALLER_DIR`
+to the absolute path of the matching installer directory. Keep the pinned
+release and its dependencies in place. This module runs as the service user.
+Leave both unset for a CLI-only installation.

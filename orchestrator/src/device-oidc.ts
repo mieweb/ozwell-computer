@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 import * as oidc from 'openid-client';
 import { DeviceError, type DeviceStore } from './device-store.ts';
 
-type Flow = { state: string; nonce: string; verifier: string };
+type Flow = { state: string; nonce: string; verifier: string; download: boolean };
 const name = '__Host-ozwell-oidc-flow';
 const ttl = 600;
 const cookie = (id: string) => `${name}=${id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${id ? ttl : 0}`;
@@ -57,10 +57,11 @@ export function registerOidc(app: FastifyInstance, store: DeviceStore, origin: s
 
   // Fastify and its tracing plugin otherwise record the authorization code in the query.
   const options = { exposeHeadRoute: false, logLevel: 'silent', config: { otel: false } } as const;
-  app.get('/auth/oidc', options, async (req, reply) => {
+  for (const route of ['/auth/oidc', '/auth/login']) app.get(route, options, async (req, reply) => {
     headers(reply);
     const config = await configuration();
-    const flow: Flow = { state: oidc.randomState(), nonce: oidc.randomNonce(), verifier: oidc.randomPKCECodeVerifier() };
+    const download = (req.query as { returnTo?: string }).returnTo === '/downloads/neb.tgz';
+    const flow: Flow = { download, state: oidc.randomState(), nonce: oidc.randomNonce(), verifier: oidc.randomPKCECodeVerifier() };
     const url = oidc.buildAuthorizationUrl(config, {
       response_type: 'code', redirect_uri: callback.href, scope: 'openid', state: flow.state, nonce: flow.nonce,
       code_challenge_method: 'S256', code_challenge: await oidc.calculatePKCECodeChallenge(flow.verifier),
@@ -99,7 +100,7 @@ export function registerOidc(app: FastifyInstance, store: DeviceStore, origin: s
       throw error;
     });
     await login(reply, owner, claims.exp * 1000);
-    return reply.redirect('/', 303);
+    return reply.redirect(flow.download ? '/downloads/neb.tgz' : '/', 303);
   });
   return true;
 }

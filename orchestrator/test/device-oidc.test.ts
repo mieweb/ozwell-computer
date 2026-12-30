@@ -48,8 +48,8 @@ async function fixture(url = ':memory:', overrides: NodeJS.ProcessEnv = {}) {
     expect(registerOidc(app, store, origin, login, { ...env, ...overrides })).toBe(true);
     return app;
   });
-  async function start() {
-    const response = await apps[0].inject({ url: '/auth/oidc', headers: { host: 'untrusted.example' } });
+  async function start(url = '/auth/oidc') {
+    const response = await apps[0].inject({ url, headers: { host: 'untrusted.example' } });
     expect(response.statusCode).toBe(303);
     const params = new URL(response.headers.location!).searchParams;
     provider.nonce = params.get('nonce')!;
@@ -104,6 +104,14 @@ it.each([{ iss: 'https://other.example' }, { nonce: 'wrong' }, { aud: 'other' },
   expect((await callback()).statusCode).toBe(401);
   expect(exchanges).toHaveLength(1);
   expect(login).not.toHaveBeenCalled();
+});
+
+it('retains the pilot sign-in link and limits return destinations to the local download', async () => {
+  const { start } = await fixture();
+  for (const value of ['/downloads/neb.tgz', 'https://other.example/', '//other.example/downloads/neb.tgz']) {
+    const { callback } = await start('/auth/login?returnTo=' + encodeURIComponent(value));
+    expect((await callback()).headers.location).toBe(value === '/downloads/neb.tgz' ? value : '/');
+  }
 });
 
 it('retries discovery after an outage and supports public clients', async () => {

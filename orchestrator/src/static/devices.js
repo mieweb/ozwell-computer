@@ -14,11 +14,29 @@ if (location.hash.startsWith('#login=')) {
 document.querySelector('#logout')?.addEventListener('click', () => {
   post('/auth/logout').then(() => location.replace('/')).catch(report);
 });
+const command = document.querySelector('#command');
 document.querySelector('#pair')?.addEventListener('click', () => {
   post('/devices/pair').then(r => r.json()).then(({ link }) => {
-    const input = document.querySelector('input');
-    input.value = link;
     document.querySelector('section').hidden = false;
-    input.select();
+    if (command) {
+      command.textContent = `npx "${link}/neb.tgz" "${link}"`;
+      document.querySelector('#curl').textContent = `curl -fsS '${link}' | sh`;
+      document.querySelector('#copied').textContent = '';
+      document.querySelectorAll('[data-installer]').forEach(a => { a.href = link + '/' + a.dataset.installer; });
+    } else {
+      const input = document.querySelector('input');
+      input.value = link;
+      input.select();
+    }
   }).catch(report);
+});
+document.querySelector('#copy')?.addEventListener('click', async () => {
+  const status = document.querySelector('#copied');
+  try {
+    await navigator.clipboard.writeText(command.textContent);
+    status.textContent = 'Copied';
+  } catch {
+    window.getSelection().selectAllChildren(command);
+    status.textContent = 'Command selected. Copy with your keyboard.';
+  }
 });

@@ -8,7 +8,7 @@ import type { DeviceHub } from './device-hub.ts';
 import type { Requester } from './providers/types.ts';
 
 const assets = ['/devices.js', '/devices.css'];
-const routes = ['/', '/auth/oidc', '/auth/callback', ...assets, '/auth/session', '/auth/logout', '/devices/pair'];
+const routes = ['/', '/auth/login', '/auth/oidc', '/auth/callback', ...assets, '/auth/session', '/auth/logout', '/devices/pair'];
 export const isBrowserRoute = (route?: string) => !!route && routes.includes(route);
 const key = () => randomBytes(32).toString('base64url');
 export const sessionId = (req: FastifyRequest) => /(?:^|;\s*)oz_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1];
@@ -19,7 +19,8 @@ const headers = {
 };
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: string, requester: (req: FastifyRequest) => Requester | null, env: NodeJS.ProcessEnv) {
+export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: string, requester: (req: FastifyRequest) => Requester | null, env: NodeJS.ProcessEnv,
+  bundled: boolean, installers: { route: string; label: string }[]) {
   const attrs = '; HttpOnly; SameSite=Lax; Path=/' + (origin.startsWith('https:') ? '; Secure' : '');
   const session = async (req: FastifyRequest) => {
     const id = sessionId(req);
@@ -70,19 +71,41 @@ export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     const list = devices.map(d => {
       const status = d.online ? 'Online' : 'Offline';
       const desktop = d.online && d.status?.viewer && d.status.shared_assets?.includes('desktop');
-      const link = desktop ? `<a href="/devices/${encodeURIComponent(d.device_id)}/desktop">Open desktop</a>` : '';
-      return `<li><div><b>${escape(d.name)}</b><small>${status}</small></div>${link}</li>`;
+      const link = desktop ? `<a class="button" href="/devices/${encodeURIComponent(d.device_id)}/desktop">Open desktop</a>` : '';
+      return `<li><div><b>${escape(d.name)}</b><small class="${d.online ? 'online' : ''}">${status}</small></div>${link}</li>`;
     }).join('');
+    const guides = 'https://github.com/mieweb/ozwell/blob/0d17cfbad84c/docs';
+    const title = 'Ozwell Orchestrator';
+    const login = oidc ? '<a class="button" href="/auth/login">Log in</a>' :
+      '<p>Open a one-time sign-in link from <code>ozwell devices login</code>.</p>';
+    const setup = bundled ? `
+      <p>For remote desktop access, run this command in a terminal on the computer you want to share. You’ll need Node.js 24 or newer.</p>
+      <pre id="command"></pre><button id="copy">Copy command</button> <span role="status" id="copied"></span>
+      <details><summary>Use curl on macOS or Linux</summary><pre id="curl"></pre></details>
+      ${installers.length ? `<details><summary>Standalone installers</summary>
+        <p>These earlier versions support pairing and agent tools. Use the terminal command above for the browser desktop viewer.</p>
+        <nav>${installers.map(i => `<a data-installer="${i.route}" download>${escape(i.label)}</a>`).join('')}</nav></details>` : ''}` :
+      '<p>Run <code>npx ozwell neb</code> on the computer you want to share. Paste this private link at the pairing prompt.</p><input readonly aria-label="Pairing link">';
     return reply.headers(headers).type('text/html; charset=utf-8').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Computers · Ozwell</title><link rel="stylesheet" href="/devices.css"><script defer src="/devices.js"></script></head>
-<body><main><header><strong>Ozwell</strong>${identity ? '<button id="logout">Sign out</button>' : ''}</header>
-<h1>Computers</h1><p role="alert" id="error"></p>${identity ? `
-<ul>${list || '<li>No computers paired yet.</li>'}</ul>
-<button id="pair">Add computer</button>
-<section hidden><h2>Pair a computer</h2><p>On the computer you want to share, run <code>npx ozwell neb</code> and paste this private link at the pairing prompt. It works once and expires in five minutes.</p>
-<input readonly aria-label="Pairing link"><p>Refresh this page after pairing.</p></section>` :
-oidc ? '<a href="/auth/oidc">Sign in</a>' : '<p>Use a one-time link from <code>ozwell devices login</code> to sign in.</p>'}</main></body></html>`);
+<title>${title}</title><link rel="stylesheet" href="/devices.css"><script defer src="/devices.js"></script></head>
+<body><main>
+<header><strong><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#09695f"/><circle cx="16" cy="16" r="9" fill="none" stroke="white" stroke-width="3"/><circle cx="23" cy="10" r="4" fill="#81debc"/></svg>Ozwell</strong>
+${identity ? '<button id="logout">Sign out</button>' : '<a href="#how">How it works</a>'}</header>
+<p role="alert" id="error"></p>
+${identity ? `<div class="bar"><h1 id="devices">Your computers</h1><button id="pair">Add computer</button></div>
+<section hidden><h2>Pair a computer</h2><p>This invitation works once and expires in five minutes. Keep it private.</p>
+${setup}<p>Choose what Neb can share, then <a href="/">refresh your computers</a>.</p></section>
+<ul>${list || '<li>No computers paired yet.</li>'}</ul>` : `
+<div class="welcome"><h1>${title}</h1>
+<p class="intro">Connect your computers to Ozwell. Open a remote desktop in your browser or let agents work with the tools you choose to share.</p>
+${login}</div>
+<section id="how"><h2>How it works</h2>
+<ol><li><b>Pair a computer</b><p>Log in and select Add computer to create a one-time invitation.</p></li>
+<li><b>Choose what to share</b><p>Set up Neb on the computer and grant access to its desktop, shell or files.</p></li>
+<li><b>Open your desktop</b><p>Keep Neb running. Select Open desktop, then Enable control when you want to use the mouse or keyboard.</p></li></ol></section>`}
+<nav aria-label="Documentation"><a href="${guides}/neb.md">Neb setup guide</a><a href="${guides}/orchestrator.md">Orchestrator guide</a></nav>
+</main></body></html>`);
   });
   return session;
 }
