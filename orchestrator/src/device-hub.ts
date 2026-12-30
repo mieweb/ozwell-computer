@@ -130,13 +130,14 @@ export class DeviceHub {
         if (frame.draining) channel.draining = true;
         const p = channel.pending.get(frame.id);
         if (!p) return;
-        channel.pending.delete(frame.id);
-        clearTimeout(p.timer);
+        let error = frame.error ? new DeviceError(String(frame.error.reason), String(frame.error.message), 409) : undefined;
         if (this.peers) {
           const current = await this.store.route(channel.id).catch(() => undefined);
-          if (current?.generation !== channel.generation || current.node !== this.node) return p.reject(uncertain());
+          if (current?.generation !== channel.generation || current.node !== this.node) error = uncertain();
         }
-        if (frame.error) p.reject(new DeviceError(String(frame.error.reason), String(frame.error.message), 409));
+        if (!channel.pending.delete(frame.id)) return; // Deadline expired during validation.
+        clearTimeout(p.timer);
+        if (error) p.reject(error);
         else p.resolve(frame.result);
       } else throw Error('invalid frame');
     };

@@ -65,6 +65,30 @@ it('honors a draining notice even after the call timed out', async () => {
   expect(client.readyState).toBe(client.OPEN);
 });
 
+it('keeps the receipt deadline running while checking the current route', async () => {
+  hub = new DeviceHub(store, 'local', { origins: new Map(), token: 'test' });
+  const device = await enroll(store, 'owner');
+  await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  let release!: () => void;
+  const route = vi.spyOn(store, 'route').mockReturnValueOnce(new Promise(resolve => { release = () => resolve(undefined); }));
+  try {
+    await expect(hub.request('owner', device.id, action, 150)).rejects.toMatchObject({ reason: 'completion_unknown' });
+    expect(route).toHaveBeenCalledOnce();
+  } finally { release(); }
+});
+
+it('rejects a pending call if a malformed receipt prevents error conversion', async () => {
+  const device = await enroll(store, 'owner');
+  const client = await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  client.removeAllListeners('message');
+  client.once('message', raw => client.send(JSON.stringify({
+    type: 'result', id: JSON.parse(raw.toString()).id, error: { reason: { toString: 1 } },
+  })));
+  await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ reason: 'completion_unknown' });
+});
+
 it('finishes queued inventory and the final receipt before a normal connector close', async () => {
   const device = await enroll(store, 'owner');
   const client = await connect(origin, device);
