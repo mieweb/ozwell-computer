@@ -5,6 +5,8 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
+import { isCredentialPath } from './request-privacy.ts';
+import { browserRoutes, isBrowserRoute } from './device-browser.ts';
 import { peerPath, peerRoutes } from './relay-peers.ts';
 import { buildDeviceMcp } from './device-tools.ts';
 import { deviceRoutes, publicOrigin } from './device-routes.ts';
@@ -46,6 +48,8 @@ export type ServerOptions = Common & (OrchestratorDeps | { provider?: undefined;
 
 export async function buildServer(opts: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 32 * 1024 * 1024 });
+  if (opts.devices) app.setChildLoggerFactory((logger, bindings, options, req) => logger.child(bindings,
+    isCredentialPath(req.url) ? { ...options, level: 'silent' } : options));
   // Tool-call logging goes to the app's logger unless the caller supplied one.
   const deps: OrchestratorDeps | undefined = opts.provider ? {
     ...opts,
@@ -60,7 +64,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/health') return;
     const route = req.routeOptions.url;
-    if (opts.devices && (route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
+    if (opts.devices && (isBrowserRoute(route) || route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
     if (route === peerPath && opts.devices?.peers) {
       if (!tokenOk(opts.devices.peers.token, /^Bearer (.+)$/i.exec(header(req, 'authorization') ?? '')?.[1]))
         return reply.code(401).send({ error: { reason: 'unauthenticated', message: 'Invalid peer' } });
@@ -81,6 +85,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   if (opts.devices) {
     if (!opts.psk || !opts.publicUrl) throw Error('Device registration requires a token and public origin');
     await deviceRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
+    browserRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
     if (opts.devices.peers) peerRoutes(app, opts.devices);
   }
 
