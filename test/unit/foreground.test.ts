@@ -43,4 +43,24 @@ describe('cooperative desktop input', () => {
       await f.act('legacy', undefined, async () => {});
     } finally { vi.useRealTimers(); }
   });
+
+  // Intended: a call never waits for the desktop, so no MCP request is held open on a
+  // wait that a disconnect or takeover could interrupt. The caller retries instead.
+  it('refuses concurrent input instead of waiting for it, with or without a turn', async () => {
+    const f = foreground({});
+    const calls: string[] = [];
+    let finish!: () => void;
+    const first = f.act('one', undefined, () => new Promise<void>(resolve => { finish = () => { calls.push('click'); resolve(); }; }));
+    await expect(f.act('two', undefined, async () => { calls.push('type'); })).rejects.toThrow(/in use/);
+    finish();
+    await first;
+    await f.act('two', undefined, async () => { calls.push('retry'); });
+
+    const { turn_id } = acquire(f, 'one');
+    const drag = f.act('one', turn_id, () => new Promise<void>(resolve => { finish = () => { calls.push('drag'); resolve(); }; }));
+    await expect(f.act('one', turn_id, async () => { calls.push('drop'); })).rejects.toThrow(/in use/);
+    finish();
+    await drag;
+    expect(calls).toEqual(['click', 'retry', 'drag']);
+  });
 });
