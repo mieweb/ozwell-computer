@@ -54,17 +54,21 @@ const inventory = `SELECT d.*, r.node_id, r.route_expires_at FROM devices d LEFT
   ON d.device_id = r.device_id AND d.generation = r.generation AND r.route_expires_at > ?`;
 const routeTtl = 45_000;
 
+export async function openRegistryDatabase(url: string) {
+  const db = await openDatabase(url);
+  try {
+    await db.use(async sql => { for (const query of schema) await sql.run(query); }, 'schema');
+    return db;
+  } catch (error) { await db.close(); throw error; }
+}
+
 export class DeviceStore {
   private readonly db: DeviceDatabase;
   private readonly now: () => number;
   private constructor(db: DeviceDatabase, now: () => number) { this.db = db; this.now = now; }
 
   static async open(url = process.env.DATABASE_URL || '', now = Date.now) {
-    const db = await openDatabase(url);
-    try {
-      await db.use(async sql => { for (const query of schema) await sql.run(query); }, 'schema');
-      return new DeviceStore(db, now);
-    } catch (error) { await db.close(); throw error; }
+    return new DeviceStore(await openRegistryDatabase(url), now);
   }
 
   close() { return this.db.close(); }

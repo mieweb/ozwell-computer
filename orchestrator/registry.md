@@ -23,3 +23,23 @@ Run `npm test` in `orchestrator/` for the SQLite contract. Set `TEST_POSTGRES_UR
 and/or `TEST_CHIMERA_URL` to include those backends with two independent pools.
 Use disposable databases. Tests add synthetic devices and clear expired sessions
 and enrollment tokens.
+
+## Move a SQLite registry to PostgreSQL or ChimeraDB
+
+1. Stop registry writers. Take a consistent, private SQLite backup (for example,
+   `sqlite3 /path/to/registry.sqlite ".backup '/private/snapshot.sqlite'"`).
+   Keep the original for rollback. Use a standalone backup without WAL or journal files.
+2. Run `node src/migrate-registry.ts /private/snapshot.sqlite` from this directory.
+   This checks the backup read-only and reports counts without opening a destination.
+3. Supply the new database through `DATABASE_URL`. With all destination writers stopped,
+   run `node src/migrate-registry.ts /private/snapshot.sqlite --apply`. This initializes
+   missing tables, refuses a nonempty registry and verifies each copied field before commit.
+4. Point all nodes at the new URL. Start one node and verify sign-in, inventory,
+   revoked devices and connector reconnection before starting the remaining nodes.
+   For rollback before new writes, stop all nodes and restart one on the original SQLite file.
+   After new writes, reconcile changes including revocations before reverting.
+
+The copy includes device IDs, owners, public keys, names, timestamps, connection
+generations, revocations and OIDC mappings. It excludes status snapshots, live
+routes, browser sessions and enrollment tokens. Users sign in again and pending
+invitations must be reissued. A source with active managed-VM bindings is rejected.
