@@ -66,6 +66,24 @@ it('honors a draining notice even after the call timed out', async () => {
   expect(client.readyState).toBe(client.OPEN);
 });
 
+it.each(['call', 'shutdown'])('stops a stalled lookup before dispatch at the %s deadline', async deadline => {
+  const device = await enroll(store, 'owner');
+  await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  const send = vi.spyOn([...app.websocketServer.clients][0], 'send');
+  const record = await store.owned('owner', device.id);
+  let release!: () => void;
+  vi.spyOn(store, 'owned').mockReturnValueOnce(new Promise(resolve => { release = () => resolve(record); }));
+  const call = hub.request('owner', device.id, action, deadline === 'call' ? 10 : undefined);
+  const result = expect(call).rejects.toMatchObject({ reason: 'target_unavailable' });
+  try {
+    if (deadline === 'shutdown') await hub.close(10);
+    await result;
+  } finally { release(); }
+  await new Promise(resolve => setImmediate(resolve));
+  expect(send).not.toHaveBeenCalled();
+});
+
 it.each(['call', 'shutdown'])('bounds a stalled route check by the %s deadline', async deadline => {
   hub = new DeviceHub(store, 'local', { origins: new Map(), token: 'test' });
   const device = await enroll(store, 'owner');

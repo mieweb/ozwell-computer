@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import http from 'node:http';
+import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { buildServer } from '../src/server.ts';
 import { DeviceHub } from '../src/device-hub.ts';
@@ -18,6 +19,34 @@ it('keeps SQLite local and requires unambiguous, authenticated cluster peers', (
     { ORCHESTRATOR_PEERS: '{"a":"http://insecure.example"}' },
     { ORCHESTRATOR_PEERS: '{"a":"https://a.example","b":"https://a.example"}' }])
     expect(() => cluster({ ...cfg, ...override })).toThrow();
+});
+
+it('passes the remaining time to the peer and aborts a stalled forward on shutdown', async () => {
+  const server = http.createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address() as { port: number };
+  const peers = { origins: new Map([['b', 'http://127.0.0.1:' + address.port]]), token: randomUUID() };
+  const store = await DeviceStore.open(':memory:');
+  const hub = new DeviceHub(store, 'a', peers);
+  try {
+    const d = await enroll(store, 'owner');
+    await store.connect(d.id, 'b');
+    const owned = store.owned.bind(store);
+    vi.spyOn(store, 'owned').mockImplementationOnce(async (...args) => {
+      await new Promise(resolve => setTimeout(resolve, 30));
+      return owned(...args);
+    });
+    const received = once(server, 'request');
+    const call = hub.request('owner', d.id, { action: 'call', caller_id: 'helper' }, 5000);
+    const result = expect(call).rejects.toMatchObject({ reason: 'completion_unknown' });
+    const [req, res] = await received;
+    const closed = once(res, 'close');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    expect(JSON.parse(body).timeout).toBeLessThan(4990);
+    await hub.close(10);
+    await Promise.all([result, closed]);
+  } finally { server.close(); server.closeAllConnections(); await store.close(); }
 });
 
 // In-process fixture for CI. Network cases use a separate connection pool per node.
@@ -57,8 +86,11 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       try {
         expect(await c.hub.request(owner, d.id, cmd)).toBe('helper');
         expect(outbound).toHaveBeenCalledWith(b.origin + peerPath, expect.objectContaining({
-          timeout: 663_000, signal: expect.any(AbortSignal),
+          signal: expect.any(AbortSignal),
         }), expect.any(Function));
+        const options = outbound.mock.calls[0][1] as http.RequestOptions;
+        expect(options.timeout).toBeGreaterThan(300_000);
+        expect(options.timeout).toBeLessThanOrEqual(660_000);
       } finally { outbound.mockRestore(); }
       expect(await c.hub.request(owner, d.id, { ...cmd, name: 'type_text' })).toBeNull();
       await expect(c.hub.request(owner, d.id, { ...cmd, name: 'click' })).rejects.toMatchObject({ reason: 'completion_unknown' });

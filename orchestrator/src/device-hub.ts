@@ -22,7 +22,7 @@ export interface Command {
   ttl_ms?: number;
   sequence?: number;
 }
-interface Pending { resolve: (value: unknown) => void; reject: (error: DeviceError) => void; timer: NodeJS.Timeout }
+interface Pending { resolve: (value: unknown) => void; reject: (error: DeviceError) => void }
 interface Channel {
   socket: WebSocket;
   id: string;
@@ -97,7 +97,7 @@ export class DeviceHub {
       this.track(chain.then(async () => {
         if (!channel) return;
         if (this.channels.get(channel.id) === channel) this.channels.delete(channel.id);
-        for (const p of channel.pending.values()) { clearTimeout(p.timer); p.reject(uncertain()); }
+        for (const p of channel.pending.values()) p.reject(uncertain());
         await this.store.disconnect(channel.id, channel.generation).catch(() => {}); // TTL covers a failed cleanup.
       }));
     });
@@ -139,7 +139,6 @@ export class DeviceHub {
           if (current?.generation !== channel.generation || current.node !== this.node) error = uncertain();
         }
         if (!channel.pending.delete(frame.id)) return; // Deadline expired during validation.
-        clearTimeout(p.timer);
         if (error) p.reject(error);
         else p.resolve(frame.result);
       } else throw Error('invalid frame');
@@ -164,12 +163,27 @@ export class DeviceHub {
 
   async request(owner: string, id: string, command: Command, timeout = 660_000, expectedGeneration?: number): Promise<unknown> {
     if (this.closing) throw unavailable();
-    const device = await this.store.owned(owner, id);
-    if (this.closing) throw unavailable();
+    const deadline = performance.now() + timeout;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const timer = setTimeout(cancel, timeout);
+    const response = this.dispatch(owner, id, command, expectedGeneration, deadline, controller.signal);
+    this.calls.set(response, cancel);
+    try { return await response; }
+    finally { clearTimeout(timer); this.calls.delete(response); }
+  }
+
+  private async dispatch(owner: string, id: string, command: Command, expectedGeneration: number | undefined,
+    deadline: number, signal: AbortSignal): Promise<unknown> {
+    // Losing the race before dispatch is definitive. Later cancellation may lose a receipt.
+    const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(unavailable()), { once: true }));
+    const device = await Promise.race([this.store.owned(owner, id), cancelled]);
+    const remaining = Math.ceil(deadline - performance.now());
+    if (this.closing || signal.aborted || remaining <= 0) throw unavailable();
     if (expectedGeneration !== undefined && (device.generation !== expectedGeneration || device.node_id !== this.node))
       throw unavailable();
     if (device.revoked_at === null && device.node_id && device.node_id !== this.node && this.peers)
-      return forward(this.peers, device.node_id, owner, id, device.generation, command, timeout);
+      return forward(this.peers, device.node_id, owner, id, device.generation, command, remaining, signal);
     const ch = this.channels.get(id);
     if (!ch?.tools || ch.socket.readyState !== 1 || ch.draining || device.node_id !== this.node ||
         device.generation !== ch.generation || device.revoked_at !== null) throw unavailable();
@@ -178,17 +192,13 @@ export class DeviceHub {
     const frame = JSON.stringify({ ...command, type: 'request', id: requestId });
     if (ch.pending.size >= 64 || ch.socket.bufferedAmount + Buffer.byteLength(frame) > maxFrame)
       throw new DeviceError('rate_limited', 'Device queue full', 429);
-    let cancel!: () => void;
-    const response = new Promise<unknown>((resolve, reject) => {
+    if (performance.now() >= deadline) throw unavailable();
+    return new Promise((resolve, reject) => {
       const expire = () => { if (ch.pending.delete(requestId)) reject(uncertain()); };
-      const timer = setTimeout(expire, timeout);
-      ch.pending.set(requestId, { resolve, reject, timer });
-      cancel = () => { clearTimeout(timer); expire(); };
-      ch.socket.send(frame, err => { if (err) cancel(); });
+      ch.pending.set(requestId, { resolve, reject });
+      signal.addEventListener('abort', expire, { once: true });
+      ch.socket.send(frame, err => { if (err) expire(); });
     });
-    this.calls.set(response, cancel);
-    try { return await response; }
-    finally { this.calls.delete(response); }
   }
 
   // Leave ten seconds of the deployment's 11-minute grace period for teardown.

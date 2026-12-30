@@ -44,7 +44,8 @@ export function peerRoutes(app: FastifyInstance, hub: DeviceHub) {
   });
 }
 
-export async function forward(peers: Peers, node: string, owner: string, id: string, generation: number, command: Command, timeout: number) {
+export async function forward(peers: Peers, node: string, owner: string, id: string, generation: number, command: Command,
+  timeout: number, signal = AbortSignal.timeout(timeout)) {
   const origin = peers.origins.get(node);
   if (!origin) throw new DeviceError('target_unavailable', 'Device is on an unknown peer', 503);
   const body = JSON.stringify({ owner, id, generation, command, timeout });
@@ -52,11 +53,10 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
   try {
     // A peer can wait eleven minutes for a result. fetch limits the header wait to five.
     const transport = origin.startsWith('https:') ? https : http;
-    const deadline = timeout + 3000;
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
       transport.request(origin + peerPath, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token },
-        timeout: deadline, signal: AbortSignal.timeout(deadline),
+        timeout, signal,
       }, resolve).on('error', reject).end(body);
     });
     const status = response.statusCode ?? 500;
