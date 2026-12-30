@@ -91,6 +91,8 @@ async function browserTab({ action, tab_id, agent, agent_id, url, selector, valu
   try {
     const tab = await chrome.tabs.get(id);
     if (action === 'close') {
+      // Closing the selected tab switches what the window shows, or closes the window.
+      if (tab.active) throw new Error('This tab is selected in its window, so closing it would change what is on screen. Use desktop control.');
       await chrome.tabs.remove(id);
       return { tab_id, closed: true };
     }

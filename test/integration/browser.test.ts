@@ -153,6 +153,7 @@ it('addresses two agents’ background tabs independently while the user keeps t
     await expect(call(client, 'read', { tab_id: 'stale' })).rejects.toThrow(/Stale tab_id/);
     await expect(call(client, 'click', { selector: 'button' })).rejects.toThrow(/tab_id/);
     await expect(call(client, 'open', { url: 'file:///tmp/ignored' })).rejects.toThrow(/HTTP/);
+    await expect(call(client, 'close', { tab_id: front.tab_id })).rejects.toThrow(/selected/);
     expect((await list()).find(t => t.tab_id === front.tab_id)).toMatchObject({ active: true });
     await call(second, 'close', { tab_id: b });
   } finally {
