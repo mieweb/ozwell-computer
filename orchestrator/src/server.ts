@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
+import { peerPath, peerRoutes } from './relay-peers.ts';
 import { buildDeviceMcp } from './device-tools.ts';
 import { deviceRoutes, publicOrigin } from './device-routes.ts';
 import type { DeviceHub } from './device-hub.ts';
@@ -60,6 +61,11 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
     if (req.url === '/health') return;
     const route = req.routeOptions.url;
     if (opts.devices && (route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
+    if (route === peerPath && opts.devices?.peers) {
+      if (!tokenOk(opts.devices.peers.token, /^Bearer (.+)$/i.exec(header(req, 'authorization') ?? '')?.[1]))
+        return reply.code(401).send({ error: { reason: 'unauthenticated', message: 'Invalid peer' } });
+      return;
+    }
     if (opts.psk !== null) {
       const m = /^Bearer\s+(.+)$/i.exec(header(req, 'authorization') ?? '');
       if (!tokenOk(opts.psk, m?.[1])) {
@@ -75,6 +81,7 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   if (opts.devices) {
     if (!opts.psk || !opts.publicUrl) throw Error('Device registration requires a token and public origin');
     await deviceRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
+    if (opts.devices.peers) peerRoutes(app, opts.devices);
   }
 
   const handle = async (req: FastifyRequest, reply: any) => {

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID, verify } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
+import { forward, type Peers } from './relay-peers.ts';
 import { DeviceError, type DeviceRecord, type DeviceStore } from './device-store.ts';
 
 export const maxFrame = 16 * 1024 * 1024;
@@ -50,7 +51,12 @@ export class DeviceHub {
   private sockets = new Set<WebSocket>();
   private tasks = new Set<Promise<void>>();
 
-  constructor(store: DeviceStore, node = 'local') { this.store = store; this.node = node; }
+  readonly peers?: Peers;
+  constructor(store: DeviceStore, node = 'local', peers?: Peers) {
+    this.store = store;
+    this.node = node;
+    this.peers = peers;
+  }
   async list(owner: string) { return (await this.store.list(owner)).map(view); }
   async status(owner: string, id: string) { return view(await this.store.owned(owner, id)); }
   async revoke(owner: string, id: string) {
@@ -121,6 +127,10 @@ export class DeviceHub {
         if (frame.draining) channel.draining = true;
         channel.pending.delete(frame.id);
         clearTimeout(p.timer);
+        if (this.peers) {
+          const current = await this.store.route(channel.id).catch(() => undefined);
+          if (current?.generation !== channel.generation || current.node !== this.node) return p.reject(uncertain());
+        }
         if (frame.error) p.reject(new DeviceError(String(frame.error.reason), String(frame.error.message), 409));
         else p.resolve(frame.result);
       } else throw Error('invalid frame');
@@ -142,8 +152,12 @@ export class DeviceHub {
     socket.send(JSON.stringify({ type: 'challenge', nonce }));
   }
 
-  async request(owner: string, id: string, command: Command, timeout = 660_000): Promise<unknown> {
+  async request(owner: string, id: string, command: Command, timeout = 660_000, expectedGeneration?: number): Promise<unknown> {
     const device = await this.store.owned(owner, id);
+    if (expectedGeneration !== undefined && (device.generation !== expectedGeneration || device.node_id !== this.node))
+      throw unavailable();
+    if (device.revoked_at === null && device.node_id && device.node_id !== this.node && this.peers)
+      return forward(this.peers, device.node_id, owner, id, device.generation, command, timeout);
     const ch = this.channels.get(id);
     if (!ch?.tools || ch.socket.readyState !== 1 || ch.draining || device.node_id !== this.node ||
         device.generation !== ch.generation || device.revoked_at !== null) throw unavailable();

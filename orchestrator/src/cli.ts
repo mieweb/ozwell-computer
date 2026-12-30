@@ -34,6 +34,7 @@ import { buildServer } from './server.ts';
 import { instrumentProvider } from './instrument-provider.ts';
 import { shutdownTelemetry } from './telemetry.ts';
 import { DeviceStore } from './device-store.ts';
+import { cluster } from './relay-peers.ts';
 import { DeviceHub } from './device-hub.ts';
 import { Metrics } from './metrics.ts';
 import { buildInternalServer } from './internal-server.ts';
@@ -71,7 +72,8 @@ const host = env.ORCHESTRATOR_HOST || '127.0.0.1', port = Number(env.ORCHESTRATO
 if (enableDevices && (authDisabled || !psk)) die('ORCHESTRATOR_TOKEN is required for device mode');
 if (enableDevices && !env.ORCHESTRATOR_PUBLIC_URL && !['127.0.0.1', 'localhost'].includes(host))
   die('Set ORCHESTRATOR_PUBLIC_URL for a non-loopback listener');
-const devices = enableDevices ? new DeviceHub(await DeviceStore.open()) : undefined;
+const topology = enableDevices ? cluster(env) : undefined;
+const devices = topology ? new DeviceHub(await DeviceStore.open(), topology.node, topology.peers) : undefined;
 const provider = uri ? instrumentProvider(await providerFromUri(uri, env), metrics.onProviderCall) : undefined;
 // Operation timing only when something can see it (metrics on the internal listener, or
 // traces): otherwise its readiness watcher would add provider lookups and /health probes.
