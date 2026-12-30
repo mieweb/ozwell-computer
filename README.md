@@ -435,11 +435,16 @@ current task first). The tool doesn't run a check itself. `update_computer` requ
 upgrade (like `POST /api/v1/update/apply`) and returns at once; the server restarts once
 the update is installed, so tool calls fail briefly and should be retried.
 
+**Agent attribution.** On each MCP tool call, supply a stable `_meta.agent_id`
+(such as a UUID) and optional `_meta.agent_name` (defaults to the client name).
+The `browser_tab` and `shell_session` listings include the creator’s `agent` and
+`agent_id`. Only matching, nonempty IDs yield `mine: true`, even after reconnecting.
+Agents can still use each other’s tabs and shells by ID.
+
 **Shared browser tabs.** With exec enabled and Chromium running, use
 `browser_tab` with `{"action":"open","url":"https://example.org/"}` to create
-a background tab. Chromium labels each agent's tab group using its MCP client name.
-Use a distinct, stable name for each agent. They share the user's browser profile
-and sign-in. Any agent can use a listed tab.
+a background tab. Chromium labels each agent's tab group with its display name.
+Agents share the user's browser profile and sign-in.
 
 Use `{"action":"list"}` to see each `tab_id`, opening agent, URL and load status.
 Once the tab is complete, send `read`, `click` or `fill` with that ID and a CSS

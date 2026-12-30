@@ -12,31 +12,36 @@ const epoch = session.get('epoch').then(async ({ epoch }) => {
 const label = id => 'agent:' + id;
 chrome.tabs.onRemoved.addListener(id => { void session.remove(label(id)); });
 
-function describeTab(tab, prefix, labels) {
+function describeTab(tab, prefix, labels, caller) {
+  const owner = labels[label(tab.id)];
+  const agent_id = owner?.agent_id ?? null;
   return {
-    tab_id: prefix + tab.id, agent: labels[label(tab.id)] ?? null,
+    tab_id: prefix + tab.id, agent: owner?.agent ?? owner ?? null, agent_id, mine: !!agent_id && agent_id === caller,
     title: (tab.title || '').slice(0, 512), url: (tab.pendingUrl || tab.url || '').slice(0, 4096),
     active: tab.active, status: tab.status,
   };
 }
 
-async function openTab(url, agent, prefix) {
+async function openTab(url, agent, agent_id, prefix) {
   const tab = await chrome.tabs.create({ url, active: false });
   const key = label(tab.id);
-  await session.set({ [key]: agent });
+  // Name-only clients and existing tabs use a plain string label.
+  const owner = agent_id ? { agent, agent_id } : agent;
+  await session.set({ [key]: owner });
   // Groups are visual labels only. A human can rename or remove them without
   // interrupting a running agent. Never adopt a group just because its title matches.
   try {
     const siblings = await chrome.tabs.query({ windowId: tab.windowId });
     const labels = await session.get(siblings.map(t => label(t.id)));
-    const group = siblings.find(t => t.groupId >= 0 && labels[label(t.id)] === agent);
+    const group = siblings.find(t => t.groupId >= 0 &&
+      (agent_id ? labels[label(t.id)]?.agent_id === agent_id : labels[label(t.id)] === agent));
     if (group) await chrome.tabs.group({ groupId: group.groupId, tabIds: tab.id });
     else {
       const id = await chrome.tabs.group({ tabIds: tab.id });
       await chrome.tabGroups.update(id, { title: agent });
     }
   } catch { /* Grouping can be unavailable in a popup or while a tab is being dragged. */ }
-  return describeTab(await chrome.tabs.get(tab.id), prefix, { [key]: agent });
+  return describeTab(await chrome.tabs.get(tab.id), prefix, { [key]: owner }, agent_id);
 }
 
 // Serialized by chrome.scripting into the target tab's isolated world. No focus,
@@ -63,14 +68,14 @@ function interact(action, selector, value) {
 }
 
 const tabWork = new Map();
-async function browserTab({ action, tab_id, agent, url, selector, value }) {
+async function browserTab({ action, tab_id, agent, agent_id, url, selector, value }) {
   const prefix = (await epoch) + ':';
   if (action === 'list') {
     const tabs = await chrome.tabs.query({});
     const labels = await session.get(tabs.map(t => label(t.id)));
-    return { tabs: tabs.map(t => describeTab(t, prefix, labels)) };
+    return { tabs: tabs.map(t => describeTab(t, prefix, labels, agent_id)) };
   }
-  if (action === 'open') return openTab(url, agent, prefix);
+  if (action === 'open') return openTab(url, agent, agent_id, prefix);
   const id = Number(tab_id.slice(prefix.length));
   if (prefix + id !== tab_id || !Number.isSafeInteger(id) || id < 0) throw new Error('Stale tab_id. List tabs again.');
 

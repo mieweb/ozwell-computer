@@ -70,6 +70,13 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
 
+  // Agents can share a connection. The session ID and display name are not agent IDs.
+  const caller = (meta?: Record<string, unknown>) => {
+    const id = typeof meta?.agent_id === 'string' ? meta.agent_id.trim() : '';
+    const name = typeof meta?.agent_name === 'string' ? meta.agent_name.trim().slice(0, 64) : '';
+    return { agent: name || principal().name || 'agent', agent_id: id && id.length <= 256 ? id : null };
+  };
+
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
   (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
@@ -262,7 +269,10 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         offset: z.number().int().nonnegative().optional(),
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Wait for new output, not command completion (default 0)'),
       },
-    }, async (a) => wrap(async () => text(await shellsFor(desktop).call(principal().name || 'agent', a))));
+    }, async (a, { _meta }) => wrap(async () => {
+      const { agent, agent_id } = caller(_meta);
+      return text(await shellsFor(desktop).call(agent, a, agent_id));
+    }));
     mcp.registerTool('read_file', {
       description: 'Read a text file (up to 1 MiB).',
       inputSchema: { path: z.string() },
@@ -297,7 +307,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         selector: z.string().trim().min(1).max(4096).optional().describe('CSS selector for click or fill, optional for read'),
         value: z.string().max(65536).optional().describe('Text for fill'),
       },
-    }, async (a) => wrap(async () => {
+    }, async (a, { _meta }) => wrap(async () => {
       if (a.action !== 'list' && a.action !== 'open' && !a.tab_id) throw new ApiError('invalid_request', 'tab_id is required');
       if (a.action === 'open' || a.action === 'navigate') {
         const url = a.url && URL.parse(a.url);
@@ -306,7 +316,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       }
       if (['click', 'fill'].includes(a.action) && !a.selector) throw new ApiError('invalid_request', 'selector is required');
       if (a.action === 'fill' && a.value === undefined) throw new ApiError('invalid_request', 'value is required');
-      return text(await bridge().call('browser.tab', { ...a, agent: principal().name }));
+      return text(await bridge().call('browser.tab', { ...a, ...caller(_meta) }));
     }));
     const domain = z.string().min(1).describe('".example.com" for a domain cookie (also sent to subdomains), "example.com" for a host-only cookie');
     mcp.registerTool('set_cookie', {

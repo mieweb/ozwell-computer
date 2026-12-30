@@ -8,6 +8,7 @@ const OUTPUT_LIMIT = 32_768;
 interface Shell {
   shell_id: string;
   agent: string;
+  agent_id: string | null;
   name: string;
   state: 'running' | 'exited' | 'closed';
   exit_code: number | null;
@@ -27,9 +28,14 @@ export class Shells {
   private stopped = false;
   constructor(private display: string) {}
 
-  list() { return Array.from(this.sessions.values(), summary); }
+  list(caller?: string | null) {
+    return Array.from(this.sessions.values(), s => ({
+      ...summary(s),
+      ...(caller !== undefined && { agent_id: s.agent_id, mine: caller !== null && caller === s.agent_id }),
+    }));
+  }
 
-  private async open(agent: string, name?: string, cwd?: string) {
+  private async open(agent: string, agent_id: string | null, name?: string, cwd?: string) {
     const pty = await loadPty();
     if (!pty) throw new ApiError('feature_unsupported', 'node-pty is not installed');
     if (this.stopped) throw new ApiError('target_unavailable', 'Server is stopping');
@@ -37,7 +43,7 @@ export class Shells {
     const term = spawnTerminal(pty, this.display, { cwd });
     const shell_id = randomUUID();
     const s: Shell = {
-      shell_id, agent, name: name ?? agent, term, state: 'running', exit_code: null,
+      shell_id, agent, agent_id, name: name ?? agent, term, state: 'running', exit_code: null,
       output: '', offset: 0, readers: new Set(),
       timer: setTimeout(() => this.close(s), IDLE_MS).unref(),
     };
@@ -77,11 +83,11 @@ export class Shells {
   async call(agent: string, a: {
     action: 'open' | 'list' | 'read' | 'write' | 'close';
     shell_id?: string; name?: string; cwd?: string; text?: string; offset?: number; wait_ms?: number;
-  }) {
-    if (a.action === 'list') return { shells: this.list() };
+  }, agent_id: string | null = null) {
+    if (a.action === 'list') return { shells: this.list(agent_id) };
     if (a.action === 'open' && (a.shell_id !== undefined || a.offset !== undefined))
       throw new ApiError('invalid_request', 'Open a new shell without shell_id or offset');
-    const s = a.action === 'open' ? await this.open(agent, a.name, a.cwd) : this.sessions.get(a.shell_id ?? '');
+    const s = a.action === 'open' ? await this.open(agent, agent_id, a.name, a.cwd) : this.sessions.get(a.shell_id ?? '');
     if (!s) throw new ApiError('target_unavailable', 'Unknown shell_id. List shells to find a live terminal.');
     if (a.action === 'close') return this.close(s);
     const from = a.offset ?? (a.action === 'write' ? s.offset : 0);

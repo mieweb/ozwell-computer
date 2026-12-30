@@ -111,8 +111,8 @@ it('addresses two agents’ background tabs independently while the user keeps t
   const second = new Client({ name: 'Tester', version: '1' });
   const other = new StreamableHTTPClientTransport(new URL(URL_ + '/mcp'), { requestInit: { headers: auth } });
   await second.connect(other);
-  const call = async (client: Client, action: string, args: Record<string, unknown> = {}) => {
-    const r: any = await client.callTool({ name: 'browser_tab', arguments: { action, ...args } });
+  const call = async (client: Client, action: string, args: Record<string, unknown> = {}, _meta?: Record<string, string>) => {
+    const r: any = await client.callTool({ name: 'browser_tab', arguments: { action, ...args }, _meta });
     if (r.isError) throw new Error(r.content[0].text);
     return JSON.parse(r.content[0].text);
   };
@@ -120,20 +120,25 @@ it('addresses two agents’ background tabs independently while the user keeps t
   const loaded = (url: string) => waitFor(async () => (await list()).find(t => t.url === url && t.status === 'complete'));
   try {
     const front = await loaded(SITE + '/page-front?' + RUN);
+    expect(front).toMatchObject({ agent: null, agent_id: null, mine: false });
     const [a, b] = await Promise.all([client, second].map(async (peer, i) => {
       const url = SITE + '/tab-' + i + '?' + RUN;
-      const { tab_id } = await call(peer, 'open', { url });
-      expect(await loaded(url)).toMatchObject({ tab_id, active: false, agent: ['oz-browser-tools', 'Tester'][i] });
+      const agent_id = 'worker-' + i;
+      const { tab_id } = await call(peer, 'open', { url }, { agent_id, agent_name: 'Builder' });
+      expect(await loaded(url)).toMatchObject({ tab_id, active: false, agent: 'Builder', agent_id, mine: false });
       await call(peer, 'fill', { tab_id, selector: 'input', value: 'result ' + i });
       await call(peer, 'click', { tab_id, selector: 'button' });
       expect(await call(peer, 'read', { tab_id, selector: 'p' })).toMatchObject({ text: 'result ' + i });
       return tab_id;
     }));
     expect(a).not.toBe(b);
+    const { tabs } = await call(client, 'list', {}, { agent_id: 'worker-1', agent_name: 'Renamed' });
+    expect(tabs).toContainEqual(expect.objectContaining({ tab_id: a, mine: false }));
+    expect(tabs).toContainEqual(expect.objectContaining({ tab_id: b, mine: true }));
     // The other agent can work in a shared tab without changing its attribution.
     const next = SITE + '/tab-next?' + RUN;
     await call(client, 'navigate', { tab_id: b, url: next });
-    expect(await loaded(next)).toMatchObject({ tab_id: b, agent: 'Tester', active: false });
+    expect(await loaded(next)).toMatchObject({ tab_id: b, agent: 'Builder', agent_id: 'worker-1', active: false });
     await call(client, 'close', { tab_id: a });
     await expect(call(client, 'read', { tab_id: a })).rejects.toThrow();
     await expect(call(client, 'read', { tab_id: 'stale' })).rejects.toThrow(/Stale tab_id/);
