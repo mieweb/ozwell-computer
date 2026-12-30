@@ -113,6 +113,22 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     expect((await a.get(id))?.status_json).toBe(JSON.stringify({ generation: live }));
   });
 
+  it('rejects inventory when the route expires while status waits for the device row', async () => {
+    const { device_id: id } = await a.enroll((await a.issueEnrollment(owner)).token, pub(), 'Busy');
+    const generation = await a.connect(id);
+    now += 30_000;
+    const db = b['db'], use = db.use.bind(db);
+    db.use = (work, transaction) => use(sql => {
+      const pending = work(sql); // The transaction has started and is awaiting the device row.
+      now += 15_000;
+      return pending;
+    }, transaction);
+    try { expect(await b.status(id, generation, { mode: 'late' })).toBe(false); }
+    finally { db.use = use; }
+    expect(await a.route(id)).toBeUndefined();
+    expect((await a.get(id))?.status_json).toBeNull();
+  });
+
   it('shares sign-in mappings, consumes a login flow once and expires the session', async () => {
     const login = (store: DeviceStore, subject = owner) => store.resolveOidcOwner('https://identity.test', subject);
     const [first, second] = await Promise.all([login(a), login(b)]);
