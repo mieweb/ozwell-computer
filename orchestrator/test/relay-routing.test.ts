@@ -1,0 +1,74 @@
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+import { expect, it, vi } from 'vitest';
+import { buildServer } from '../src/server.ts';
+import { DeviceHub } from '../src/device-hub.ts';
+import { DeviceStore } from '../src/device-store.ts';
+import { cluster, peerPath } from '../src/relay-peers.ts';
+import { connect, enroll } from './connector.ts';
+
+it('keeps SQLite local and requires unambiguous, authenticated cluster peers', () => {
+  expect(cluster({})).toEqual({ node: 'local' });
+  const cfg = { ORCHESTRATOR_NODE_ID: 'a', ORCHESTRATOR_PEER_TOKEN: randomUUID(),
+    ORCHESTRATOR_PEERS: '{"a":"https://a.example","b":"https://b.example"}',
+    ORCHESTRATOR_PUBLIC_URL: 'https://public.example', DATABASE_URL: 'postgres://localhost/test' };
+  expect(cluster(cfg).peers?.origins.size).toBe(2);
+  for (const override of [{ DATABASE_URL: ':memory:' }, { ORCHESTRATOR_NODE_ID: 'x' },
+    { ORCHESTRATOR_TOKEN: cfg.ORCHESTRATOR_PEER_TOKEN }, { ORCHESTRATOR_PEER_TOKEN: '' },
+    { ORCHESTRATOR_PEERS: '{"a":"http://insecure.example"}' },
+    { ORCHESTRATOR_PEERS: '{"a":"https://a.example","b":"https://a.example"}' }])
+    expect(() => cluster({ ...cfg, ...override })).toThrow();
+});
+
+// In-process fixture for CI. Network cases use a separate connection pool per node.
+for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process.env.TEST_POSTGRES_URL, chimera: process.env.TEST_CHIMERA_URL })) {
+  it.skipIf(!url)(kind + ' routes one hop, excludes other users and never replays a lost command', async () => {
+    const owner = randomUUID(), peers = { origins: new Map<string, string>(), token: randomUUID() };
+    const store = await DeviceStore.open(url);
+    const close = store.close.bind(store);
+    if (kind === 'memory') vi.spyOn(store, 'close').mockResolvedValue();
+    const start = async (node: string) => {
+      const hub = new DeviceHub(node === 'a' || kind === 'memory' ? store : await DeviceStore.open(url), node, peers);
+      const app = await buildServer({ devices: hub, publicUrl: 'https://public.example', version: 'test', psk: 'fixture' });
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+      peers.origins.set(node, origin);
+      return { hub, app, origin };
+    };
+    const a = await start('a'), b = await start('b'), c = await start('c');
+    try {
+      const d = await enroll(store, owner);
+      const received: string[] = [];
+      const socket = await connect(b.origin, d, cmd => {
+        received.push(cmd.name!);
+        if (cmd.name === 'click') socket.terminate();
+        return cmd.caller_id;
+      });
+      await vi.waitFor(async () => expect((await c.hub.status(owner, d.id)).status).toBeTruthy());
+      const cmd = { action: 'call' as const, name: 'run_command', caller_id: 'helper' };
+      const original = (await store.route(d.id))!;
+      expect(original.node).toBe('b');
+      const packet = { owner, id: d.id, generation: original.generation, command: cmd, timeout: 5000 };
+      const dispatch = (token: string) => b.app.inject({ url: peerPath, method: 'POST', payload: packet,
+        headers: { authorization: 'Bearer ' + token } });
+      expect((await dispatch('fixture')).statusCode).toBe(401);
+      await expect(c.hub.request('other', d.id, cmd)).rejects.toMatchObject({ statusCode: 404 });
+      const outbound = vi.spyOn(http, 'request');
+      try {
+        expect(await c.hub.request(owner, d.id, cmd)).toBe('helper');
+        expect(outbound).toHaveBeenCalledWith(b.origin + peerPath, expect.objectContaining({
+          timeout: 663_000, signal: expect.any(AbortSignal),
+        }), expect.any(Function));
+      } finally { outbound.mockRestore(); }
+      await expect(c.hub.request(owner, d.id, { ...cmd, name: 'click' })).rejects.toMatchObject({ reason: 'completion_unknown' });
+      await connect(a.origin, d);
+      await vi.waitFor(async () => expect(await c.hub.request(owner, d.id, cmd)).toBe('run_command'));
+      expect((await dispatch(peers.token)).statusCode).toBe(503);
+      expect(received).toEqual(['run_command', 'click']);
+      await c.hub.revoke(owner, d.id);
+      await expect(a.hub.request(owner, d.id, cmd)).rejects.toMatchObject({ reason: 'target_unavailable' });
+    } finally {
+      await Promise.all([a.app.close(), b.app.close(), c.app.close()]);
+      if (kind === 'memory') await close();
+    }
+  });
+}

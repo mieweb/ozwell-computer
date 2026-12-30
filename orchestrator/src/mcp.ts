@@ -1,6 +1,9 @@
 // The orchestrator's MCP server: management tools plus every ozwell-computer tool with an
 // added instance_id. Stateless: a fresh MCP server per HTTP request, the requester comes
-// from Ozwell's headers on that request, and computers are looked up in the provider.
+// from the authenticated host, and computers are looked up in the provider.
+import { callerKey, toolCaller } from './agent.ts';
+import { callDeviceTool, deviceTools, isDeviceTool } from './device-tools.ts';
+import type { DeviceHub } from './device-hub.ts';
 import { readFileSync } from 'node:fs';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -91,6 +94,7 @@ export function proxiedTools(catalog: ToolDef[]): ToolDef[] {
 }
 
 export interface OrchestratorDeps {
+  devices?: DeviceHub;
   provider: Provider;
   catalog: ToolDef[];
   client: InstanceClient;
@@ -159,6 +163,7 @@ const SECRET_ARGS = new Map<string, string[]>([
 
 /** Tool arguments as logged and traced, with credentials replaced. */
 export function observedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (isDeviceTool(name)) return {}; // Nested device arguments can contain credentials and user input.
   const secret = SECRET_ARGS.get(name)?.filter((k) => k in args);
   if (!secret?.length) return args;
   return { ...args, ...Object.fromEntries(secret.map((k) => [k, '[REDACTED]'])) };
@@ -270,7 +275,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     };
   };
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied] }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...managementTools(deps.maxInstances), ...proxied, ...(deps.devices ? deviceTools : [])] }));
 
   server.setRequestHandler(CallToolRequestSchema, (req, extra): Promise<any> => {
     const { name } = req.params;
@@ -286,7 +291,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
       const t0 = performance.now();
       let end: { outcome: string; reason?: string } = { outcome: 'error', reason: 'internal' };
       try {
-        const result = await callTool(name, args);
+        const result = await callTool(name, args, toolCaller(user, req.params._meta));
         end = finishToolSpan(span, result);
         return result;
       } finally {
@@ -296,7 +301,8 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
     });
   });
 
-  const callTool = async (name: string, args: Record<string, unknown>): Promise<any> => {
+  const callTool = async (name: string, args: Record<string, unknown>, user: Requester): Promise<any> => {
+    if (deps.devices && isDeviceTool(name)) return callDeviceTool(deps.devices, user, name, args);
     // Full arguments by decision (docs/observability-plan.md), except credentials such as
     // set_cookie's value. Results (get_cookies, delete_cookie) are never logged.
     deps.log?.info({ tool: name, user: observedUser(user), instance: args.instance_id, args: observedArgs(name, args) }, 'tool call');
@@ -350,7 +356,7 @@ export function buildMcpServer(deps: OrchestratorDeps, user: Requester): Server 
             if (!c.internalUrl || !c.token) return fail('target_unavailable', `computer ${c.id} is ${c.status} and not reachable`);
             const url = c.internalUrl, token = c.token;
             return tracer.startActiveSpan('instance.callTool', { attributes: { 'ozwell.instance_id': c.id, 'gen_ai.tool.name': name } },
-              (span) => client.callTool(`${c.id}\u0000${user.id}\u0000${agent}`, url, token, agent, name, rest)
+              (span) => client.callTool(`${c.id}\u0000${callerKey(user)}`, url, token, agent, name, rest, user.agentId)
                 // The computer answered: for a new one, that's the client seeing it ready.
                 .then((r) => { ops?.observe(c, true); return r; })
                 .catch((e) => { span.recordException(e); span.setStatus({ code: SpanStatusCode.ERROR, message: (e as Error).message }); throw e; })

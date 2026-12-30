@@ -16,6 +16,7 @@ import { BatchSpanProcessor, type SpanProcessor } from '@opentelemetry/sdk-trace
 import { BatchLogRecordProcessor, type LogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-proto';
+import { isCredentialPath } from './request-privacy.ts';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { UndiciInstrumentation } from '@opentelemetry/instrumentation-undici';
 import { PinoInstrumentation } from '@opentelemetry/instrumentation-pino';
@@ -56,7 +57,7 @@ export function buildSdk(c: TelemetryConfig): NodeSDK | null {
       new UndiciInstrumentation(), // fetch: opensource-server API, instances
       // trace_id/span_id in every pino line; records also go over OTLP when logs are on.
       new PinoInstrumentation({ disableLogSending: !c.logsEndpoint }),
-      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: '/health' }),
+      new FastifyOtelInstrumentation({ registerOnInitialization: true, ignorePaths: ({ url }) => url === '/health' || isCredentialPath(url) }),
     ],
   });
 }

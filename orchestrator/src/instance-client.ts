@@ -1,7 +1,7 @@
 // Minimal MCP Streamable-HTTP client for calling an instance's tools.
 //
 // Plain JSON-RPC over fetch: no background SSE stream (the SDK client's stream abort
-// surfaces as an unhandled error). Sessions are cached per instance+user as an
+// surfaces as an unhandled error). Sessions are cached per instance, user and agent as an
 // optimisation only; a lost session (instance restarted) is simply re-initialised.
 import { context, propagation } from '@opentelemetry/api';
 
@@ -98,7 +98,7 @@ export class InstanceClient {
   }
 
   /** Call a tool on an instance; returns the MCP CallToolResult. */
-  async callTool(key: string, url: string, token: string, clientName: string, name: string, args: Record<string, unknown>): Promise<any> {
+  async callTool(key: string, url: string, token: string, clientName: string, name: string, args: Record<string, unknown>, agentId?: string): Promise<any> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let s = this.sessions.get(key);
       if (!s || s.url !== url || s.token !== token) {
@@ -108,8 +108,11 @@ export class InstanceClient {
       s.lastUsed = Date.now();
       // Also in _meta: the instance can correlate even if a proxy drops the header.
       const { traceparent, tracestate } = traceCarrier();
-      const _meta = traceparent ? { traceparent, ...(tracestate ? { tracestate } : {}) } : undefined;
-      const params = { name, arguments: args, ...(_meta ? { _meta } : {}) };
+      const _meta = {
+        ...(traceparent && { traceparent, ...(tracestate && { tracestate }) }),
+        ...(agentId && { agent_id: agentId, agent_name: clientName }),
+      };
+      const params = { name, arguments: args, ...(traceparent || agentId ? { _meta } : {}) };
       const r = await this.post(url, token, { jsonrpc: '2.0', id: ++this.seq, method: 'tools/call', params }, s);
       if (r.res.status === 404 || r.res.status === 400) { this.sessions.delete(key); continue; } // session gone: re-init once
       // Token rejected before anything ran (e.g. a different computer now at this address).

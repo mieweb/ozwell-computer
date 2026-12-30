@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Configuration (environment):
-//   PROVIDER_URI         e.g. docker:///var/run/docker.sock or docker://host:2375 (required)
+//   PROVIDER_URI         e.g. docker:///var/run/docker.sock or docker://host:2375 (optional in device mode)
 //   ORCHESTRATOR_TOKEN   pre-shared key Ozwell sends as a Bearer token (required unless
 //                        ORCHESTRATOR_AUTH_DISABLED=true, for local development only)
 //   ORCHESTRATOR_HOST    listen address (default 127.0.0.1)
@@ -33,6 +33,9 @@ import { isReady, loadCatalog } from './mcp.ts';
 import { buildServer } from './server.ts';
 import { instrumentProvider } from './instrument-provider.ts';
 import { shutdownTelemetry } from './telemetry.ts';
+import { DeviceStore } from './device-store.ts';
+import { cluster } from './relay-peers.ts';
+import { DeviceHub } from './device-hub.ts';
 import { Metrics } from './metrics.ts';
 import { buildInternalServer } from './internal-server.ts';
 import { OperationTracker } from './operations.ts';
@@ -41,7 +44,9 @@ import { LogPuller } from './log-puller.ts';
 const env = process.env;
 const die = (m: string) => { process.stderr.write(`ozwell-computer-orchestrator: ${m}\n`); process.exit(2); };
 
-const uri = env.PROVIDER_URI || die('PROVIDER_URI is required (e.g. docker:///var/run/docker.sock)');
+const uri = env.PROVIDER_URI;
+const enableDevices = env.ORCHESTRATOR_DEVICE_MODE === 'true' || (!uri && env.ORCHESTRATOR_DEVICE_MODE !== 'false');
+if (!uri && !enableDevices) die('PROVIDER_URI is required when devices are disabled');
 const authDisabled = ['1', 'true', 'yes'].includes((env.ORCHESTRATOR_AUTH_DISABLED ?? '').toLowerCase());
 const psk = env.ORCHESTRATOR_TOKEN || (authDisabled ? null : die('ORCHESTRATOR_TOKEN is required (or ORCHESTRATOR_AUTH_DISABLED=true)'));
 const version: string = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -63,11 +68,17 @@ if (rawLogPoll && !/^\d+$/.test(rawLogPoll)) die('ORCHESTRATOR_LOG_POLL_MS must 
 const logger = { level: env.LOG_LEVEL || 'info', redact: ['req.headers.authorization'] };
 const metrics = new Metrics();
 
-const provider = instrumentProvider(await providerFromUri(uri as string, env), metrics.onProviderCall);
+const host = env.ORCHESTRATOR_HOST || '127.0.0.1', port = Number(env.ORCHESTRATOR_PORT || 8090);
+if (enableDevices && (authDisabled || !psk)) die('ORCHESTRATOR_TOKEN is required for device mode');
+if (enableDevices && !env.ORCHESTRATOR_PUBLIC_URL && !['127.0.0.1', 'localhost'].includes(host))
+  die('Set ORCHESTRATOR_PUBLIC_URL for a non-loopback listener');
+const topology = enableDevices ? cluster(env) : undefined;
+const devices = topology ? new DeviceHub(await DeviceStore.open(), topology.node, topology.peers) : undefined;
+const provider = uri ? instrumentProvider(await providerFromUri(uri, env), metrics.onProviderCall) : undefined;
 // Operation timing only when something can see it (metrics on the internal listener, or
 // traces): otherwise its readiness watcher would add provider lookups and /health probes.
 const observed = Boolean(rawInternal || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT);
-const operations = observed
+const operations = observed && provider
   ? new OperationTracker({
     provider: provider.scheme, metrics, probe: (id) => isReady(provider, id),
     timeoutMs: rawOpTimeout ? Number(rawOpTimeout) : undefined,
@@ -75,20 +86,21 @@ const operations = observed
   : undefined;
 operations?.start();
 const catalog = loadCatalog(env.TOOL_CATALOG || new URL('../../docs/mcp-tools.json', import.meta.url));
-const app = await buildServer({
-  provider, catalog, client: new InstanceClient(), version, psk: psk as string | null, maxInstances, metrics, operations, logger,
-});
-app.log.info({ provider: provider.scheme, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
+const common = { version, deviceEnv: env, psk: psk as string | null, logger, publicUrl: env.ORCHESTRATOR_PUBLIC_URL || 'http://127.0.0.1:' + port };
+const app = await buildServer(provider
+  ? { ...common, devices, provider, catalog, client: new InstanceClient(), maxInstances, metrics, operations }
+  : { ...common, devices: devices! });
+app.log.info({ provider: provider?.scheme ?? 'disabled', devices: !!devices, tools: catalog.length, maxInstances: maxInstances ?? 'unlimited' }, 'orchestrator configured');
 if (authDisabled) app.log.warn('AUTHENTICATION IS DISABLED: any caller can act as any X-Ozwell-User-Id');
-await app.listen({ host: env.ORCHESTRATOR_HOST || '127.0.0.1', port: Number(env.ORCHESTRATOR_PORT || 8090) });
+await app.listen({ host, port });
 const sdHost = ['0.0.0.0', '::'].includes(internalHost) ? '127.0.0.1' : internalHost;
 const sdAddress = env.ORCHESTRATOR_SD_ADDRESS || `${sdHost.includes(':') ? `[${sdHost}]` : sdHost}:${rawInternal}`;
-const internal = rawInternal ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
+const internal = rawInternal && provider ? await buildInternalServer({ metrics, provider, sdAddress, token: internalToken, logger: { ...logger, level: env.LOG_LEVEL || 'warn' } }) : null;
 await internal?.listen({ host: internalHost, port: Number(rawInternal) });
 
 const traceShipUrl = env.ORCHESTRATOR_TRACE_SHIP_URL === 'off' ? undefined
   : env.ORCHESTRATOR_TRACE_SHIP_URL || env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || undefined;
-const logPuller = env.ORCHESTRATOR_LOG_SHIP_URL || traceShipUrl
+const logPuller = provider && (env.ORCHESTRATOR_LOG_SHIP_URL || traceShipUrl)
   ? new LogPuller({
     provider, shipUrl: env.ORCHESTRATOR_LOG_SHIP_URL || undefined, traceShipUrl, metrics, log: app.log.child({ component: 'log-puller' }),
     pollMs: rawLogPoll ? Number(rawLogPoll) : undefined,
