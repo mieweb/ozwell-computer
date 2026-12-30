@@ -72,7 +72,7 @@ function interact(action, selector, value, checked) {
   return { ok: true };
 }
 
-const tabWork = new Map();
+const busyTabs = new Set();
 async function browserTab({ action, tab_id, agent, agent_id, url, selector, value }) {
   const prefix = (await epoch) + ':';
   if (action === 'list') {
@@ -84,10 +84,11 @@ async function browserTab({ action, tab_id, agent, agent_id, url, selector, valu
   const id = Number(tab_id.slice(prefix.length));
   if (prefix + id !== tab_id || !Number.isSafeInteger(id) || id < 0) throw new Error('Stale tab_id. List tabs again.');
 
-  // Serialize only commands aimed at the same tab, even across MCP connections.
-  const queued = tabWork.get(id);
-  const work = (async () => {
-    if (queued) await queued.catch(() => {});
+  // One command per tab at a time, even across MCP connections. A queued one could run
+  // after the server stopped waiting (15 s) and reported it failed, so refuse it instead.
+  if (busyTabs.has(id)) throw new Error('Tab is busy with another command. Retry shortly.');
+  busyTabs.add(id);
+  try {
     const tab = await chrome.tabs.get(id);
     if (action === 'close') {
       await chrome.tabs.remove(id);
@@ -103,7 +104,5 @@ async function browserTab({ action, tab_id, agent, agent_id, url, selector, valu
     });
     if (!reply?.result || reply.result.error) throw new Error(reply?.result?.error || 'Tab changed during the action.');
     return { tab_id, ...reply.result };
-  })();
-  tabWork.set(id, work);
-  try { return await work; } finally { if (tabWork.get(id) === work) tabWork.delete(id); }
+  } finally { busyTabs.delete(id); }
 }

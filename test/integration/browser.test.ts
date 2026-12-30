@@ -137,6 +137,10 @@ it('addresses two agents’ background tabs independently while the user keeps t
       return tab_id;
     }));
     expect(a).not.toBe(b);
+    // A second command for a busy tab is refused rather than queued.
+    const both = await Promise.allSettled([call(client, 'read', { tab_id: a }), call(second, 'read', { tab_id: a })]);
+    expect(both.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(String((both.find(r => r.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/busy/);
     const { tabs } = await call(client, 'list', {}, { agent_id: 'worker-1', agent_name: 'Renamed' });
     expect(tabs).toContainEqual(expect.objectContaining({ tab_id: a, mine: false }));
     expect(tabs).toContainEqual(expect.objectContaining({ tab_id: b, mine: true }));
