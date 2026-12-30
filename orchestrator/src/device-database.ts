@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 type Bind = string | number | null;
 export interface Sql {
+  readonly forUpdate?: string; // BEGIN IMMEDIATE already locks SQLite writers.
   rows<T>(sql: string, ...args: Bind[]): Promise<T[]>;
   run(sql: string, ...args: Bind[]): Promise<number>;
   ignoreConflict(key: string): string;
@@ -77,6 +78,7 @@ async function openPostgres(url: string): Promise<DeviceDatabase> {
     return {
       async rows<T>(query: string, ...args: Bind[]) { return [...await client.unsafe<T[]>(pg(query), args)]; },
       async run(query, ...args) { return (await client.unsafe(pg(query), args)).count; },
+      forUpdate: ' FOR UPDATE',
       ignoreConflict: () => 'ON CONFLICT DO NOTHING',
     };
   }
@@ -113,6 +115,7 @@ async function openChimera(url: string): Promise<DeviceDatabase> {
             }
             return (await connection.query(query, args)).affectedRows;
           },
+          forUpdate: ' FOR UPDATE',
           ignoreConflict: key => `ON DUPLICATE KEY UPDATE ${key}=${key}`,
         });
         if (transaction === true) await connection.commit();

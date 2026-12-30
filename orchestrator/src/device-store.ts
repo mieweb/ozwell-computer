@@ -158,11 +158,14 @@ export class DeviceStore {
   async status(id: string, generation: number, status: unknown) {
     return this.db.use(async sql => {
       const now = this.now();
-      if (!await sql.run(`UPDATE devices SET status_json=?, last_seen=? WHERE device_id=? AND generation=? AND revoked_at IS NULL
-        AND EXISTS (SELECT 1 FROM device_routes WHERE device_id=? AND generation=? AND route_expires_at>?)`,
-        JSON.stringify(status), now, id, generation, id, generation, now)) return false;
-      return !!await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?',
-        now + routeTtl, id, generation, now);
+      // Claim the device row before touching its route, matching connect and revoke.
+      // A subquery in UPDATE may instead lock the route first under InnoDB.
+      const device = await sql.rows('SELECT device_id FROM devices WHERE device_id=? AND generation=? AND revoked_at IS NULL'
+        + (sql.forUpdate ?? ''), id, generation);
+      if (!device.length || !await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?',
+        now + routeTtl, id, generation, now)) return false;
+      await sql.run('UPDATE devices SET status_json=?, last_seen=? WHERE device_id=?', JSON.stringify(status), now, id);
+      return true;
     }, true);
   }
 

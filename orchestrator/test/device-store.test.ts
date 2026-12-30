@@ -95,6 +95,15 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     await expect(a.connect(id, 'gone')).rejects.toMatchObject({ statusCode: 403 });
   });
 
+  it('does not deadlock a new heartbeat against superseded publishers', async () => {
+    const { device_id: id } = await a.enroll((await a.issueEnrollment(owner)).token, pub(), 'Shared');
+    const runs = await Promise.all([a, b, a, b].map((store, index) => store.connect(id, 'node-' + index)));
+    const live = Math.max(...runs);
+    const results = await Promise.all(runs.map((generation, index) => (index % 2 ? a : b).status(id, generation, { generation })));
+    expect(results).toEqual(runs.map(generation => generation === live));
+    expect((await a.get(id))?.status_json).toBe(JSON.stringify({ generation: live }));
+  });
+
   it('shares sign-in mappings, consumes a login flow once and expires the session', async () => {
     const login = (store: DeviceStore, subject = owner) => store.resolveOidcOwner('https://identity.test', subject);
     const [first, second] = await Promise.all([login(a), login(b)]);
