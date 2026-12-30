@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
 import { desktopRoutes } from '../src/desktop-viewer.ts';
@@ -32,8 +33,10 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
     try {
       const device = await enroll(store, owner);
       const calls: Command[] = [];
+      let delayInput: (() => Promise<unknown>) | undefined;
       const responder = (cmd: Command) => {
         calls.push(cmd);
+        if (cmd.name === 'type_text' && delayInput) return delayInput();
         if (cmd.action === 'acquire') return { id: 'lease', fence: 1 };
         return cmd.name === 'screenshot' ? frame : { ok: true };
       };
@@ -65,20 +68,23 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       expect((await post(a, 'input', input)).statusCode).toBe(409);
       expect((await post(c, 'release', { viewer })).statusCode).toBe(200);
       expect(calls.map(c => c.name ?? c.action)).toEqual(['acquire', 'screenshot', 'type_text', 'release']);
-      // Disconnect directly and through a peer after authorization but before socket dispatch.
+      // Disconnect before dispatch or while the computer is still processing input.
       const request = destination.request.bind(destination);
       const record = await store.owned(owner, device.id);
-      for (const node of ['b', 'a']) {
+      for (const [node, sent] of [['b', false], ['a', false], ['a', true]] as const) {
         const { viewer } = (await post(b, 'open', {})).json();
         expect((await post(b, 'frame', { viewer })).statusCode).toBe(200);
         const prior = calls.length;
         let resume: (() => void) | undefined;
-        vi.spyOn(destination, 'request').mockImplementationOnce((...args) => {
+        if (sent) {
+          delayInput = () => new Promise(resolve => { resume = () => resolve({ ok: true }); });
+        } else vi.spyOn(destination, 'request').mockImplementationOnce((...args) => {
           vi.spyOn(destination.store, 'owned').mockImplementationOnce(() => new Promise(resolve => {
             resume = () => resolve(record);
           }));
           return request(...args);
         });
+        const received = once(b.server, 'request');
         const controller = new AbortController();
         const response = fetch(peers.origins.get(node) + urlPath + '/input', {
           method: 'POST', signal: controller.signal, headers: { origin, cookie, 'content-type': 'application/json' },
@@ -86,15 +92,23 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
         });
         try {
           await vi.waitFor(() => expect(resume).toBeDefined());
+          const closed = once((await received)[1], 'close');
           controller.abort();
           await expect(response).rejects.toMatchObject({ name: 'AbortError' });
-          await vi.waitFor(() => expect(calls.slice(prior).map(c => c.name ?? c.action)).toEqual(['release']));
-        } finally { resume?.(); }
+          await closed;
+          if (sent) {
+            expect((await post(b, 'open', {})).statusCode).toBe(409);
+            expect(calls.slice(prior).map(c => c.name)).toEqual(['type_text']);
+            resume!();
+          }
+          await vi.waitFor(() => expect(calls.slice(prior).map(c => c.name ?? c.action))
+            .toEqual(sent ? ['type_text', 'release'] : ['release']));
+        } finally { resume?.(); delayInput = undefined; }
       }
       const next = (await post(c, 'open', {})).json().viewer;
       await connect(peers.origins.get('c')!, device, responder);
       expect((await post(a, 'input', { ...input, viewer: next })).statusCode).toBe(403);
-      expect(calls.filter(c => c.name === 'type_text')).toHaveLength(1);
+      expect(calls.filter(c => c.name === 'type_text')).toHaveLength(2);
     } finally {
       await Promise.all([a.close(), b.close(), c.close()]);
       if (kind === 'memory') await close();

@@ -194,7 +194,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
         action: 'viewer', ...v.lease, sequence: ++v.sequence, name, arguments: args,
       }, timeout, Number(connection), delivery?.signal);
       const result = await v.pending;
-      if (!result || (result as { isError?: boolean }).isError || v.closing)
+      if (!result || (result as { isError?: boolean }).isError || v.closing || reply.raw.destroyed)
         throw new DeviceError('target_unavailable', 'Desktop operation failed. Check the device before retrying.', 409);
       if (action === 'input') return { ok: true };
       const frame = frameResult.safeParse(result);
