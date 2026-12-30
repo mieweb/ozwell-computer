@@ -18,6 +18,7 @@ services:
     environment:
       ORCHESTRATOR_HOST: 0.0.0.0
       ORCHESTRATOR_PORT: 8090
+      ORCHESTRATOR_DATA_DIR: /var/lib/ozwell-orchestrator
       # Internal listener for vmagent; vmagent gets the same token.
       ORCHESTRATOR_INTERNAL_HOST: 0.0.0.0
       ORCHESTRATOR_INTERNAL_PORT: 8091
@@ -26,6 +27,7 @@ services:
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://victoriatraces:10428/insert/opentelemetry/v1/traces
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://victorialogs:9428/insert/opentelemetry/v1/logs
       ORCHESTRATOR_LOG_SHIP_URL: http://victorialogs:9428/insert/journald/upload
+    volumes: [registry:/var/lib/ozwell-orchestrator]
     # No ports: `proxy` publishes 8090, so `docker rollout` can run two replicas at once.
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/health').then((r) => process.exit(r.status === 204 ? 0 : 1), () => process.exit(1))"]
@@ -177,6 +179,7 @@ services:
       grafana-mcp-token: { condition: service_completed_successfully }
 
 volumes:
+  registry:
   vmdata:
   vldata:
   vtdata:

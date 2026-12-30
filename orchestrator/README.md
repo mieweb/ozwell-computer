@@ -340,6 +340,10 @@ Then ask, e.g., "why did create_computer fail for ozc-abc123 around 14:00 UTC?".
 
 #### Updating without dropping calls
 
+For device mode with [SQLite](registry.md#docker-compose), use `docker compose up -d --build`
+to replace the single Orchestrator. Rolling updates overlap two processes and require
+a shared PostgreSQL or ChimeraDB registry in device mode.
+
 Install [docker-rollout](https://github.com/wowu/docker-rollout) once:
 
 ```bash

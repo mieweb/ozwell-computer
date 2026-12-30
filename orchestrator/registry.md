@@ -17,6 +17,18 @@ The registry shares device credentials, inventory, connection generations, route
 and browser sign-in state. The sockets and running work remain on the node that owns them.
 Changing the URL alone selects a different database and does not copy previous registrations.
 
+## Docker Compose
+
+With `DATABASE_URL` unset, Compose stores `orchestrator.sqlite` and its SQLite
+sidecar files in the `registry` volume at `/var/lib/ozwell-orchestrator`.
+Only the Orchestrator mounts it. The directory is private to the `node` user.
+Replacing the container preserves the volume. `docker compose down -v` deletes it.
+
+Before replacing a container that predates this volume, stop the Orchestrator
+and copy its registry directory (previously `/home/node/.local/share/ozwell-orchestrator`
+by default) into the new volume. Preserve the `node` ownership and private
+permissions. If you specify a SQLite URL, keep its path inside the mounted directory.
+
 ## Adapter tests
 
 Run `npm test` in `orchestrator/` for the SQLite contract. Set `TEST_POSTGRES_URL`
