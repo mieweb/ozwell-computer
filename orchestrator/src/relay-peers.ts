@@ -40,7 +40,7 @@ const packet = z.strictObject({
 export function peerRoutes(app: FastifyInstance, hub: DeviceHub) {
   app.post(peerPath, { logLevel: 'silent', bodyLimit: maxFrame }, async req => {
     const p = packet.parse(req.body);
-    return { result: await hub.request(p.owner, p.id, p.command, p.timeout, p.generation) };
+    return { result: await hub.request(p.owner, p.id, p.command, p.timeout, p.generation) ?? null };
   });
 }
 

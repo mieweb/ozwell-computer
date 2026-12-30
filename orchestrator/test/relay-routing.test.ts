@@ -41,6 +41,7 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       const socket = await connect(b.origin, d, cmd => {
         received.push(cmd.name!);
         if (cmd.name === 'click') socket.terminate();
+        if (cmd.name === 'type_text') return;
         return cmd.caller_id;
       });
       await vi.waitFor(async () => expect((await c.hub.status(owner, d.id)).status).toBeTruthy());
@@ -59,11 +60,12 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
           timeout: 663_000, signal: expect.any(AbortSignal),
         }), expect.any(Function));
       } finally { outbound.mockRestore(); }
+      expect(await c.hub.request(owner, d.id, { ...cmd, name: 'type_text' })).toBeNull();
       await expect(c.hub.request(owner, d.id, { ...cmd, name: 'click' })).rejects.toMatchObject({ reason: 'completion_unknown' });
       await connect(a.origin, d);
       await vi.waitFor(async () => expect(await c.hub.request(owner, d.id, cmd)).toBe('run_command'));
       expect((await dispatch(peers.token)).statusCode).toBe(503);
-      expect(received).toEqual(['run_command', 'click']);
+      expect(received).toEqual(['run_command', 'type_text', 'click']);
       await c.hub.revoke(owner, d.id);
       await expect(a.hub.request(owner, d.id, cmd)).rejects.toMatchObject({ reason: 'target_unavailable' });
     } finally {
