@@ -126,8 +126,13 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     const { id: device, action } = req.params;
     const { owner, name: deviceName, backend, control, connection, node } = await authorized(req, device);
     if (!['open', 'frame', 'input', 'release'].includes(action)) throw new DeviceError('invalid_request', 'Unknown desktop operation.');
+    const delivery = action === 'input' ? new AbortController() : undefined;
+    if (delivery) {
+      if (reply.raw.destroyed) delivery.abort();
+      else reply.raw.once('close', () => delivery.abort());
+    }
     if (node !== hub.node || req.headers['x-ozwell-generation'] !== undefined) {
-      const sent = await routeViewer(req, reply, hub, node, connection, origin, device, action);
+      const sent = await routeViewer(req, reply, hub, node, connection, origin, device, action, delivery?.signal);
       if (sent) return reply;
     }
     if (action === 'open') {
@@ -187,7 +192,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
         throw new DeviceError('target_unavailable', 'The desktop connection ended.', 409);
       v.pending = hub.request(owner, device, {
         action: 'viewer', ...v.lease, sequence: ++v.sequence, name, arguments: args,
-      }, timeout, Number(connection));
+      }, timeout, Number(connection), delivery?.signal);
       const result = await v.pending;
       if (!result || (result as { isError?: boolean }).isError || v.closing)
         throw new DeviceError('target_unavailable', 'Desktop operation failed. Check the device before retrying.', 409);

@@ -20,8 +20,10 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
     const store = await DeviceStore.open(url);
     const close = store.close.bind(store);
     if (kind === 'memory') vi.spyOn(store, 'close').mockResolvedValue();
+    let destination!: DeviceHub;
     const start = async (node: string) => {
       const hub = new DeviceHub(node === 'a' || kind === 'memory' ? store : await DeviceStore.open(url), node, peers);
+      if (node === 'b') destination = hub;
       const app = await buildServer({ devices: hub, publicUrl: origin, version: 'test', psk: 'fixture' });
       peers.origins.set(node, await app.listen({ host: '127.0.0.1', port: 0 }));
       return app;
@@ -63,6 +65,32 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       expect((await post(a, 'input', input)).statusCode).toBe(409);
       expect((await post(c, 'release', { viewer })).statusCode).toBe(200);
       expect(calls.map(c => c.name ?? c.action)).toEqual(['acquire', 'screenshot', 'type_text', 'release']);
+      // Disconnect directly and through a peer after authorization but before socket dispatch.
+      const request = destination.request.bind(destination);
+      const record = await store.owned(owner, device.id);
+      for (const node of ['b', 'a']) {
+        const { viewer } = (await post(b, 'open', {})).json();
+        expect((await post(b, 'frame', { viewer })).statusCode).toBe(200);
+        const prior = calls.length;
+        let resume: (() => void) | undefined;
+        vi.spyOn(destination, 'request').mockImplementationOnce((...args) => {
+          vi.spyOn(destination.store, 'owned').mockImplementationOnce(() => new Promise(resolve => {
+            resume = () => resolve(record);
+          }));
+          return request(...args);
+        });
+        const controller = new AbortController();
+        const response = fetch(peers.origins.get(node) + urlPath + '/input', {
+          method: 'POST', signal: controller.signal, headers: { origin, cookie, 'content-type': 'application/json' },
+          body: JSON.stringify({ ...input, viewer }),
+        });
+        try {
+          await vi.waitFor(() => expect(resume).toBeDefined());
+          controller.abort();
+          await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+          await vi.waitFor(() => expect(calls.slice(prior).map(c => c.name ?? c.action)).toEqual(['release']));
+        } finally { resume?.(); }
+      }
       const next = (await post(c, 'open', {})).json().viewer;
       await connect(peers.origins.get('c')!, device, responder);
       expect((await post(a, 'input', { ...input, viewer: next })).statusCode).toBe(403);

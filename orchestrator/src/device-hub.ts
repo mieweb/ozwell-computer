@@ -171,14 +171,14 @@ export class DeviceHub {
     const cancel = () => controller.abort();
     const timer = setTimeout(cancel, timeout);
     const signal = upstream ? AbortSignal.any([controller.signal, upstream]) : controller.signal;
-    const response = this.dispatch(owner, id, command, expectedGeneration, deadline, signal);
+    const response = this.dispatch(owner, id, command, expectedGeneration, deadline, signal, controller.signal);
     this.calls.set(response, cancel);
     try { return await response; }
     finally { clearTimeout(timer); this.calls.delete(response); }
   }
 
   private async dispatch(owner: string, id: string, command: Command, expectedGeneration: number | undefined,
-    deadline: number, signal: AbortSignal): Promise<unknown> {
+    deadline: number, signal: AbortSignal, receiptSignal: AbortSignal): Promise<unknown> {
     // Losing the race before dispatch is definitive. Later cancellation may lose a receipt.
     const cancelled = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(unavailable()), { once: true }));
     const device = await Promise.race([this.store.owned(owner, id), cancelled]);
@@ -200,7 +200,8 @@ export class DeviceHub {
     return new Promise((resolve, reject) => {
       const expire = () => { if (ch.pending.delete(requestId)) reject(uncertain()); };
       ch.pending.set(requestId, { resolve, reject });
-      signal.addEventListener('abort', expire, { once: true });
+      // After sending, wait for the receipt before releasing the desktop even if the browser left.
+      receiptSignal.addEventListener('abort', expire, { once: true });
       ch.socket.send(frame, err => { if (err) expire(); });
     });
   }
