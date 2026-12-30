@@ -90,7 +90,11 @@ async function openPostgres(url: string): Promise<DeviceDatabase> {
   }
   return {
     async use(work, transaction) {
-      if (!transaction) return work(sql(pool));
+      if (!transaction) {
+        // Lease before work samples the clock, just as the other adapters do.
+        const connection = await pool.reserve();
+        try { return await work(sql(connection)); } finally { connection.release(); }
+      }
       return pool.begin(async connection => {
         // Concurrent CREATE TABLE IF NOT EXISTS on an empty PostgreSQL database can race.
         if (transaction === 'schema') await connection`SELECT pg_advisory_xact_lock(1768330059)`;

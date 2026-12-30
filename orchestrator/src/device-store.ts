@@ -154,9 +154,11 @@ export class DeviceStore {
   }
 
   async heartbeat(id: string, generation: number) {
-    const now = this.now();
-    return this.db.use(async sql => !!await sql.run(
-      'UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?', now + routeTtl, id, generation, now));
+    return this.db.use(async sql => {
+      const now = this.now();
+      return !!await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?',
+        now + routeTtl, id, generation, now);
+    });
   }
 
   async status(id: string, generation: number, status: unknown) {

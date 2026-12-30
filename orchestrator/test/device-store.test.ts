@@ -86,7 +86,9 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     expect(await b.heartbeat(id, latest)).toBe(true);
     now += 30_000;
     expect(await b.route(id)).toBeDefined();
-    now += 15_000;
+    const queued = b.heartbeat(id, latest);
+    now += 15_000; // The lease expires before the queued update runs.
+    expect(await queued).toBe(false);
     expect(await b.route(id)).toBeUndefined();
     expect(await b.heartbeat(id, latest)).toBe(false);
     expect(await b.status(id, latest, {})).toBe(false);
