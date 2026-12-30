@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomBytes, randomUUID } from 'node:crypto';
-import { openDatabase, type DeviceDatabase } from './device-database.ts';
+import { openDatabase, type DeviceDatabase, type Sql } from './device-database.ts';
 
 export class DeviceError extends Error {
   readonly reason: string;
@@ -156,12 +156,18 @@ export class DeviceStore {
       'SELECT node_id AS node, generation FROM device_routes WHERE device_id=? AND route_expires_at>?', id, this.now()))[0]);
   }
 
+  private async renewRoute(sql: Sql, id: string, generation: number) {
+    // Sample the clock after acquiring the route lock. SQLite already holds its write lock.
+    const [route] = await sql.rows<{ route_expires_at: number }>(
+      'SELECT route_expires_at FROM device_routes WHERE device_id=? AND generation=?' + (sql.forUpdate ?? ''), id, generation);
+    const now = this.now();
+    if (!route || route.route_expires_at <= now) return;
+    await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=?', now + routeTtl, id, generation);
+    return now;
+  }
+
   async heartbeat(id: string, generation: number) {
-    return this.db.use(async sql => {
-      const now = this.now();
-      return !!await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?',
-        now + routeTtl, id, generation, now);
-    });
+    return this.db.use(async sql => (await this.renewRoute(sql, id, generation)) !== undefined, true);
   }
 
   async status(id: string, generation: number, status: unknown) {
@@ -170,9 +176,8 @@ export class DeviceStore {
       // A subquery in UPDATE may instead lock the route first under InnoDB.
       const device = await sql.rows('SELECT device_id FROM devices WHERE device_id=? AND generation=? AND revoked_at IS NULL'
         + (sql.forUpdate ?? ''), id, generation);
-      const now = this.now(); // The route may have expired while waiting for the device lock.
-      if (!device.length || !await sql.run('UPDATE device_routes SET route_expires_at=? WHERE device_id=? AND generation=? AND route_expires_at>?',
-        now + routeTtl, id, generation, now)) return false;
+      const now = device.length ? await this.renewRoute(sql, id, generation) : undefined;
+      if (now === undefined) return false;
       await sql.run('UPDATE devices SET status_json=?, last_seen=? WHERE device_id=?', JSON.stringify(status), now, id);
       return true;
     }, true);
