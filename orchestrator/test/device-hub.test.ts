@@ -1,0 +1,41 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import Fastify from 'fastify';
+import websocket from '@fastify/websocket';
+import { DeviceHub, maxFrame } from '../src/device-hub.ts';
+import { DeviceStore } from '../src/device-store.ts';
+import { connect, enroll, identity } from './connector.ts';
+
+let store: DeviceStore, hub: DeviceHub, origin: string, app: ReturnType<typeof Fastify>;
+beforeEach(async () => {
+  store = await DeviceStore.open(':memory:');
+  hub = new DeviceHub(store);
+  app = Fastify();
+  await app.register(websocket, { options: { maxPayload: maxFrame } });
+  app.get('/device/v1/connect', { websocket: true }, (peer: import('ws').WebSocket) => hub.attach(peer));
+  origin = await app.listen({ host: '127.0.0.1', port: 0 });
+});
+afterEach(async () => { await hub.close(); await app.close(); await store.close(); });
+
+const action = { action: 'call', caller_id: 'owner/agent', name: 'run_command' } as const;
+it('requires key possession, scopes inventory and retires the old socket on reconnect', async () => {
+  const device = await enroll(store, 'owner');
+  await expect(connect(origin, { ...device, ...identity() })).rejects.toThrow('rejected');
+  const first = await connect(origin, device);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status?.hostname).toBe('fixture'));
+  await expect(hub.list('other')).resolves.toEqual([]);
+  await expect(hub.request('other', device.id, action)).rejects.toMatchObject({ statusCode: 404 });
+  await expect(hub.request('owner', device.id, action)).resolves.toBe('run_command');
+  await connect(origin, device);
+  await vi.waitFor(() => expect(first.readyState).toBe(first.CLOSED));
+  await expect(hub.request('owner', device.id, { ...action, name: 'absent' })).rejects.toMatchObject({ statusCode: 422 });
+  await hub.revoke('owner', device.id);
+  await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ statusCode: 503 });
+});
+it('does not replay an action when a receipt is lost', async () => {
+  const device = await enroll(store, 'owner');
+  const execute = vi.fn(() => { socket.terminate(); });
+  const socket = await connect(origin, device, execute);
+  await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
+  await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ reason: 'completion_unknown' });
+  expect(execute).toHaveBeenCalledOnce();
+});
