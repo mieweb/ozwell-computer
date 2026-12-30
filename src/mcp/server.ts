@@ -96,7 +96,9 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         let res: ToolResult;
         if (foregroundTools.has(name)) {
           const { turn_id, ...input } = a[0];
-          res = await wrap(() => foreground(desktop).act(p.name ?? 'agent', turn_id, () => cb(input, ...a.slice(1))));
+          const run = () => cb(input, ...a.slice(1));
+          // set_value edits the element through AT-SPI without focus or input, so it needs no turn.
+          res = await wrap(() => name === 'ui_action' && input.action === 'set_value' ? run() : foreground(desktop).act(p.name ?? 'agent', turn_id, run));
         } else res = await cb(...a);
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);

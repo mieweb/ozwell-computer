@@ -126,7 +126,11 @@ describe('MCP tools', () => {
     expect(tree.nodes.every((n: any) => !('description' in n) || n.description.length > 0)).toBe(true);
     const field = await tool('find_element', { role: 'text_field', window: id });
     expect(field.matches).toHaveLength(1);
-    expect((await tool('ui_action', { snapshot_id: field.snapshot_id, element_id: field.matches[0].element_id, action: 'set_value', value: 'via mcp ✓' })).ok).toBe(true);
+    // set_value needs no desktop turn, even while one is held.
+    const { turn_id } = await tool('desktop_control', { action: 'acquire' });
+    try {
+      expect((await tool('ui_action', { snapshot_id: field.snapshot_id, element_id: field.matches[0].element_id, action: 'set_value', value: 'via mcp ✓' })).ok).toBe(true);
+    } finally { await tool('desktop_control', { action: 'release', turn_id }); }
     const ok = await tool('find_element', { role: 'button', name: 'OK', window: id });
     const substring = await tool('find_element', { role: 'button', name: '', name_contains: 'ok', window: id });
     expect(substring.matches.map((n: any) => n.name)).toContain('OK');
