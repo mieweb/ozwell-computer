@@ -12,6 +12,7 @@ describe('cooperative desktop input', () => {
     const computer = {}, a = foreground(computer), b = foreground(computer);
     const { turn_id } = acquire(a, 'Alice');
     const calls: string[] = [];
+    await expect(a.act('Alice', undefined, async () => calls.push('forgot'))).rejects.toThrow(/You hold the desktop turn: pass its turn_id/);
     await a.act('Alice', turn_id, async () => calls.push('click'));
     expect(() => b.control('Bob', 'acquire')).toThrow(/in use/);
     await expect(b.act('Bob', undefined, async () => calls.push('steal'))).rejects.toThrow(/in use/);

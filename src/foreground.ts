@@ -66,6 +66,7 @@ export class Foreground {
   async act<T>(agent: string, id: string | undefined, run: () => Promise<T>) {
     const t = this.current();
     if (id && (!t || t.turn_id !== id || t.agent !== agent)) throw new ApiError('stale_handle', 'Desktop changed hands. Reacquire and observe before acting.');
+    if (t && !id && t.agent === agent) throw new ApiError('rate_limited', 'You hold the desktop turn: pass its turn_id with every input.');
     if (this.busy || (t && !id) || this.humanActive()) throw new ApiError('rate_limited', 'Desktop is in use');
     this.busy = true;
     try { return await run(); }
