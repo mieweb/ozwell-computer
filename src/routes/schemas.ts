@@ -91,6 +91,7 @@ export const feature = obj('Availability of a feature', {
 }, { required: ['available'], additionalProperties: true });
 
 const jobFields = {
+  agent: prop(['string', 'null'], 'Agent that started the command, if known'),
   job_id: prop('string', 'Job id (j-xxxxxxxxxxxx)'),
   state: prop('string', 'Lifecycle state; lost means the process vanished without recording an exit code', { enum: ['running', 'exited', 'timed_out', 'cancelled', 'lost'] }),
   exit_code: prop(['integer', 'null'], 'Exit status once exited or timed_out, else null'),

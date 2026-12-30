@@ -146,12 +146,12 @@ describe('MCP tools', () => {
 
   it('run_command waits, then hands off to command_output', async () => {
     const quick = await tool('run_command', { command: 'echo quick' });
-    expect(quick).toMatchObject({ state: 'exited', exit_code: 0, stdout: 'quick\n' });
+    expect(quick).toMatchObject({ agent: 'oz-mcp-tools', state: 'exited', exit_code: 0, stdout: 'quick\n' });
     const slow = await tool('run_command', { command: 'echo start; sleep 3; echo end', wait_ms: 500 });
     expect(slow).toMatchObject({ state: 'running', stdout: 'start\n', job_id: expect.stringMatching(/^j-/) });
     expect(slow.note).toContain('command_output');
     const done = await tool('command_output', { job_id: slow.job_id, stdout_offset: slow.stdout_offset, wait_ms: 10000 });
-    expect(done).toMatchObject({ state: 'exited', exit_code: 0, stdout: 'end\n' });
+    expect(done).toMatchObject({ agent: 'oz-mcp-tools', state: 'exited', exit_code: 0, stdout: 'end\n' });
     const long = await tool('run_command', { command: 'sleep 60', wait_ms: 0 });
     expect((await tool('command_output', { job_id: long.job_id, cancel: true })).state).toBe('cancelled');
   });

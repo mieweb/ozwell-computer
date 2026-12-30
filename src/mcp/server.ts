@@ -234,7 +234,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe(`How long to wait before handing off (default ${DEFAULT_WAIT_MS}, max ${MAX_WAIT_MS})`),
       },
     }, async (a) => wrap(async () => {
-      const id = await jobs.start({ command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
+      const id = await jobs.start({ agent: principal().name, command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
       return text(present(await jobs.wait(id, a.wait_ms ?? DEFAULT_WAIT_MS)));
     }));
     mcp.registerTool('command_output', {

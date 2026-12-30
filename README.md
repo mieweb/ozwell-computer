@@ -497,6 +497,10 @@ under typical 60 s MCP client timeouts). If the command finishes, it returns the
 Otherwise it returns `state: "running"` with a `job_id` and the command keeps going;
 `command_output(job_id)` waits again and returns new output (pass the returned offsets)
 or the final result, and `cancel: true` stops it. `timeout_ms` (default 1 h) kills it.
+The Jobs panel, job results and events show the initiating `agent` when known. MCP
+uses the client name (`X-Ozwell-Agent-Name` through Orchestrator). HTTP callers can
+supply `X-Principal` with `kind` set to `agent` and a `name`. Give concurrent workers
+distinct names. The label is for attribution only. All agents share the computer.
 Jobs run detached under `/var/lib/ozwell-computer/jobs/`, survive server restarts, and
 are removed 24 h after finishing. Over HTTP, `POST /api/v1/exec` with `wait_ms` returns
 `202` and a `job_id` for `GET`/`DELETE /api/v1/exec/jobs/:id`; `GET /api/v1/exec/jobs`

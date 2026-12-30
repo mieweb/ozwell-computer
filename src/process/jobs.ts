@@ -26,6 +26,7 @@ const FOLLOW_MS = 250;
 export type JobState = 'running' | 'exited' | 'timed_out' | 'cancelled' | 'lost';
 
 export interface JobStart {
+  agent?: string;
   command: string;
   args?: string[];
   cwd?: string;
@@ -35,6 +36,7 @@ export interface JobStart {
 }
 
 export interface JobView {
+  agent: string | null;
   job_id: string;
   state: JobState;
   exit_code: number | null;
@@ -192,7 +194,7 @@ export class Jobs {
     }
     child.unref();
     // Written atomically, so a missing meta.json means "still starting" and an unreadable one is an error.
-    await writeFile(join(dir, 'meta.json.tmp'), JSON.stringify({ id, command, cwd: req.cwd ?? null, started: Date.now(), timeout_ms: timeoutS * 1000, pid: child.pid }));
+    await writeFile(join(dir, 'meta.json.tmp'), JSON.stringify({ id, command, agent: req.agent, cwd: req.cwd ?? null, started: Date.now(), timeout_ms: timeoutS * 1000, pid: child.pid }));
     await rename(join(dir, 'meta.json.tmp'), join(dir, 'meta.json'));
     this.onChange(await this.summary(id));
     this.watch(id);
@@ -231,7 +233,7 @@ export class Jobs {
     const [o, e] = await Promise.all([this.readFrom(join(dir, 'stdout'), offsets.stdout ?? 0), this.readFrom(join(dir, 'stderr'), offsets.stderr ?? 0)]);
     const end = exitText !== null ? (await stat(join(dir, 'exit'))).mtimeMs : Date.now();
     return {
-      job_id: id, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
+      job_id: id, agent: meta.agent ?? null, state, exit_code: state === 'exited' || state === 'timed_out' ? exit : null, command: meta.command,
       started_at: new Date(meta.started).toISOString(), duration_ms: Math.round(end - meta.started),
       stdout: o.text, stderr: e.text, stdout_offset: o.end, stderr_offset: e.end, truncated: o.truncated || e.truncated,
     };

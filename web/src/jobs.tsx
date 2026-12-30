@@ -7,7 +7,7 @@ import { useServerEvent, useServerEventsState, useServerStreamId } from './event
 import { useSession } from './session';
 
 type JobState = 'running' | 'exited' | 'timed_out' | 'cancelled' | 'lost';
-export type JobSummary = { job_id: string; state: JobState; exit_code: number | null; command: string; started_at: string; duration_ms: number };
+export type JobSummary = { agent: string | null; job_id: string; state: JobState; exit_code: number | null; command: string; started_at: string; duration_ms: number };
 type JobOutput = { stdout: string; stderr: string; stdout_offset: number; stderr_offset: number; truncated: boolean };
 type JobView = JobSummary & JobOutput;
 type Tagged = { tag?: string };
@@ -209,6 +209,7 @@ export function JobsPanel({ jobs, refresh, canCancel, toast }: {
               title={`${j.job_id}, started ${new Date(j.started_at).toLocaleString()}`}
               className={`flex w-full cursor-pointer items-center gap-1.5 px-2 py-2 text-left md:py-1 whitespace-nowrap hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset ${j.job_id === selected ? 'bg-accent' : ''}`}>
               <StateBadge job={j} />
+              {j.agent && <bdi title={j.agent} className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">{j.agent}</bdi>}
               <code className="truncate">{j.command}</code>
             </button>
           </li>
@@ -217,6 +218,7 @@ export function JobsPanel({ jobs, refresh, canCancel, toast }: {
       <div id="jobs-detail" className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div id="jobs-head" className="flex min-h-8 items-center gap-2 border-b border-border px-2 py-1">
           {view && <StateBadge id="jobs-state" job={view} />}
+          {view?.agent && <bdi className="max-w-[40%] truncate" title={view.agent}>{view.agent}</bdi>}
           <code id="jobs-cmd" className="flex-1 truncate" title={view?.command}>{view?.command}</code>
           {view?.state === 'running' && canCancel && (
             <Button id="jobs-cancel" size="sm" variant="danger" onClick={cancel}>Cancel</Button>

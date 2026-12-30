@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { parsePrincipal } from '../presence/index.js';
 import { ApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
 import { runCommand, type ExecRequest } from '../process/exec.js';
@@ -118,7 +119,9 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     if (body.wait_ms !== undefined && !stream) {
       // Wait, then hand off: 200 with the result if it finished, else 202 with a job to poll.
       const shell = body.shell ?? !body.args?.length;
-      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
+      const caller = parsePrincipal(req.headers['x-principal']);
+      const agent = caller?.kind === 'agent' ? caller.name : undefined;
+      const id = await jobs.start({ agent, command: body.cmd, args: shell ? undefined : body.args ?? [], cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
       const v = await jobs.wait(id, body.wait_ms);
       return reply.code(v.state === 'running' ? 202 : 200).send(v);
     }
