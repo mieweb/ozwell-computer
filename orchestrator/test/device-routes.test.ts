@@ -1,8 +1,36 @@
+import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import { buildServer } from '../src/server.ts';
 import { DeviceHub } from '../src/device-hub.ts';
 import { DeviceStore } from '../src/device-store.ts';
-import { connect, identity } from './connector.ts';
+import { connect, enroll, identity } from './connector.ts';
+
+it('drains admitted HTTP commands over the connector during Fastify shutdown', async () => {
+  const store = await DeviceStore.open(':memory:');
+  const hub = new DeviceHub(store);
+  const app = await buildServer({ devices: hub, version: 'test', psk: 'test-key', publicUrl: 'https://relay.example' });
+  const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+  const device = await enroll(store, 'alice');
+  const client = await connect(origin, device);
+  client.removeAllListeners('message');
+  try {
+    await vi.waitFor(async () => expect((await hub.status('alice', device.id)).status).toBeTruthy());
+    const received = once(client, 'message');
+    const response = fetch(origin + '/api/v1/devices/' + device.id + '/call', {
+      method: 'POST', body: JSON.stringify({ name: 'run_command' }),
+      headers: { authorization: 'Bearer test-key', 'x-ozwell-user-id': 'alice', 'content-type': 'application/json' },
+    });
+    const [raw] = await received;
+    const drain = vi.spyOn(hub, 'close');
+    const closing = app.close();
+    await vi.waitFor(() => expect(drain).toHaveBeenCalledOnce());
+    await expect(hub.request('alice', device.id, { action: 'call', caller_id: 'alice', name: 'absent' }))
+      .rejects.toMatchObject({ statusCode: 503 });
+    client.send(JSON.stringify({ type: 'result', id: JSON.parse(raw.toString()).id, result: { ok: true } }));
+    expect(await (await response).json()).toEqual({ ok: true });
+    await closing;
+  } finally { client.terminate(); await app.close(); }
+});
 
 it('pairs once and serves only the signed-in owner via HTTP and MCP without a provider', async () => {
   const store = await DeviceStore.open(':memory:');

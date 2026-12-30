@@ -51,6 +51,8 @@ export class DeviceHub {
   private channels = new Map<string, Channel>();
   private sockets = new Set<WebSocket>();
   private tasks = new Set<Promise<void>>();
+  private calls = new Map<Promise<unknown>, () => void>();
+  private closing = false;
 
   readonly peers?: Peers;
   constructor(store: DeviceStore, node = 'local', peers?: Peers) {
@@ -71,6 +73,7 @@ export class DeviceHub {
   }
 
   attach(socket: WebSocket) {
+    if (this.closing) return socket.terminate();
     this.sockets.add(socket);
     const nonce = randomBytes(32).toString('base64url');
     let channel: Channel | undefined;
@@ -107,10 +110,10 @@ export class DeviceHub {
         const d = await this.store.get(frame.device_id);
         if (!d || d.revoked_at !== null || !verify(null, Buffer.from(`ozwell-device-v1\n${d.device_id}\n${nonce}`),
           d.public_key, Buffer.from(frame.signature, 'base64url'))) throw Error('invalid proof');
-        if (socket.readyState !== 1) return;
+        if (this.closing || socket.readyState !== 1) return socket.terminate();
         const generation = await this.store.connect(d.device_id, this.node);
         const prior = this.channels.get(d.device_id);
-        if (socket.readyState !== 1 || (prior && prior.generation >= generation)) {
+        if (this.closing || socket.readyState !== 1 || (prior && prior.generation >= generation)) {
           await this.store.disconnect(d.device_id, generation);
           return socket.terminate();
         }
@@ -160,7 +163,9 @@ export class DeviceHub {
   }
 
   async request(owner: string, id: string, command: Command, timeout = 660_000, expectedGeneration?: number): Promise<unknown> {
+    if (this.closing) throw unavailable();
     const device = await this.store.owned(owner, id);
+    if (this.closing) throw unavailable();
     if (expectedGeneration !== undefined && (device.generation !== expectedGeneration || device.node_id !== this.node))
       throw unavailable();
     if (device.revoked_at === null && device.node_id && device.node_id !== this.node && this.peers)
@@ -173,19 +178,31 @@ export class DeviceHub {
     const frame = JSON.stringify({ ...command, type: 'request', id: requestId });
     if (ch.pending.size >= 64 || ch.socket.bufferedAmount + Buffer.byteLength(frame) > maxFrame)
       throw new DeviceError('rate_limited', 'Device queue full', 429);
-    return new Promise((resolve, reject) => {
+    let cancel!: () => void;
+    const response = new Promise<unknown>((resolve, reject) => {
       const expire = () => { if (ch.pending.delete(requestId)) reject(uncertain()); };
       const timer = setTimeout(expire, timeout);
       ch.pending.set(requestId, { resolve, reject, timer });
-      ch.socket.send(frame, err => { if (err) { clearTimeout(timer); expire(); } });
+      cancel = () => { clearTimeout(timer); expire(); };
+      ch.socket.send(frame, err => { if (err) cancel(); });
     });
+    this.calls.set(response, cancel);
+    try { return await response; }
+    finally { this.calls.delete(response); }
   }
 
-  async close() {
+  // Leave ten seconds of the deployment's 11-minute grace period for teardown.
+  async close(graceMs = 650_000) {
+    this.closing = true;
+    let timer!: NodeJS.Timeout;
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, graceMs); });
+    await Promise.race([Promise.allSettled(this.calls.keys()), deadline]);
+    for (const cancel of this.calls.values()) cancel();
     await Promise.all([...this.sockets].map(socket => new Promise<void>(resolve => {
       socket.once('close', () => resolve());
       socket.terminate();
     })));
-    await Promise.all(this.tasks);
+    await Promise.race([Promise.all(this.tasks), deadline]);
+    clearTimeout(timer);
   }
 }

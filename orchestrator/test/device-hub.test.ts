@@ -66,16 +66,19 @@ it('honors a draining notice even after the call timed out', async () => {
   expect(client.readyState).toBe(client.OPEN);
 });
 
-it('keeps the receipt deadline running while checking the current route', async () => {
+it.each(['call', 'shutdown'])('bounds a stalled route check by the %s deadline', async deadline => {
   hub = new DeviceHub(store, 'local', { origins: new Map(), token: 'test' });
   const device = await enroll(store, 'owner');
   await connect(origin, device);
   await vi.waitFor(async () => expect((await hub.status('owner', device.id)).status).toBeTruthy());
   let release!: () => void;
   const route = vi.spyOn(store, 'route').mockReturnValueOnce(new Promise(resolve => { release = () => resolve(undefined); }));
+  const call = hub.request('owner', device.id, action, deadline === 'call' ? 150 : undefined);
+  const result = expect(call).rejects.toMatchObject({ reason: 'completion_unknown' });
   try {
-    await expect(hub.request('owner', device.id, action, 150)).rejects.toMatchObject({ reason: 'completion_unknown' });
-    expect(route).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(route).toHaveBeenCalledOnce());
+    if (deadline === 'shutdown') await hub.close(10);
+    await result;
   } finally { release(); }
 });
 

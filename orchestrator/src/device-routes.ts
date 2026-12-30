@@ -16,8 +16,14 @@ export function publicOrigin(value: string) {
 }
 
 export async function deviceRoutes(app: FastifyInstance, hub: DeviceHub, origin: string, requester: (req: FastifyRequest) => Requester | null) {
-  await app.register(websocket, { options: { maxPayload: maxFrame } });
-  app.addHook('preClose', async () => hub.close());
+  await app.register(websocket, {
+    options: { maxPayload: maxFrame },
+    // Stop upgrades, but let the hub finish admitted calls before closing clients.
+    preClose: async () => {
+      app.websocketServer.close();
+      await hub.close();
+    },
+  });
   app.addHook('onClose', async () => hub.store.close());
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof DeviceError) return reply.code(error.statusCode).send({ error: { reason: error.reason, message: error.message } });
