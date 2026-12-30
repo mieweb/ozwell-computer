@@ -45,3 +45,19 @@ it('wakes pending readers on close and expires idle terminals without listing ex
   expect(shells.list()).toEqual([]);
   for (const { value } of vi.mocked(spawnTerminal).mock.results) expect(value.kill).toHaveBeenCalledWith('SIGHUP');
 });
+
+it('waits on shutdown until every hung-up shell has exited, killing ones that ignore SIGHUP', async () => {
+  vi.useFakeTimers();
+  const shells = new Shells(':0');
+  const ids = await Promise.all(['a', 'b'].map(async agent => (await shells.call(agent, { action: 'open' }) as { shell_id: string }).shell_id));
+  const [early, late] = vi.mocked(spawnTerminal).mock.results.map(r => r.value);
+  await shells.call('a', { action: 'close', shell_id: ids[0] }); // closed before shutdown, still running
+  let done = false;
+  const disposing = shells.dispose().then(() => { done = true; });
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(late.kill).toHaveBeenCalledWith('SIGKILL');
+  expect(done).toBe(false);
+  for (const term of [early, late]) for (const [onExit] of term.onExit.mock.calls) onExit({ exitCode: 0 });
+  await disposing;
+  expect(early.kill).toHaveBeenCalledWith('SIGKILL');
+});
