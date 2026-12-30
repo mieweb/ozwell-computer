@@ -28,20 +28,30 @@ async function openTab(url, agent, agent_id, prefix) {
   // Name-only clients and existing tabs use a plain string label.
   const owner = agent_id ? { agent, agent_id } : agent;
   await session.set({ [key]: owner });
-  // Groups are visual labels only. A human can rename or remove them without
-  // interrupting a running agent. Never adopt a group just because its title matches.
-  try {
-    const siblings = await chrome.tabs.query({ windowId: tab.windowId });
-    const labels = await session.get(siblings.map(t => label(t.id)));
-    const group = siblings.find(t => t.groupId >= 0 &&
-      (agent_id ? labels[label(t.id)]?.agent_id === agent_id : labels[label(t.id)] === agent));
-    if (group) await chrome.tabs.group({ groupId: group.groupId, tabIds: tab.id });
-    else {
-      const id = await chrome.tabs.group({ tabIds: tab.id });
-      await chrome.tabGroups.update(id, { title: agent });
-    }
-  } catch { /* Grouping can be unavailable in a popup or while a tab is being dragged. */ }
+  await joinGroup(tab, agent_id ? 'id:' + agent_id : 'name:' + agent, agent);
   return describeTab(await chrome.tabs.get(tab.id), prefix, { [key]: owner }, agent_id);
+}
+
+// Groups are visual labels only. A human can rename or remove them without interrupting a
+// running agent. Each group records the agent that created it: a group is reused only for
+// that agent, never because a title matches or because someone dragged a tab into it.
+const groupKey = id => 'group:' + id;
+chrome.tabGroups.onRemoved.addListener(g => { void session.remove(groupKey(g.id)); });
+const grouping = new Map();
+function joinGroup(tab, who, title) {
+  // One lookup at a time per agent and window, so concurrent opens share one group.
+  const key = who + '@' + tab.windowId;
+  const next = (grouping.get(key) ?? Promise.resolve()).then(async () => {
+    const groups = await chrome.tabGroups.query({ windowId: tab.windowId });
+    const owners = await session.get(groups.map(g => groupKey(g.id)));
+    const group = groups.find(g => owners[groupKey(g.id)] === who);
+    if (group) return chrome.tabs.group({ groupId: group.id, tabIds: tab.id });
+    const id = await chrome.tabs.group({ tabIds: tab.id });
+    await session.set({ [groupKey(id)]: who });
+    await chrome.tabGroups.update(id, { title });
+  }).catch(() => { /* Grouping can be unavailable in a popup or while a tab is being dragged. */ });
+  grouping.set(key, next);
+  return next;
 }
 
 // Serialized by chrome.scripting into the target tab's isolated world. No focus,
