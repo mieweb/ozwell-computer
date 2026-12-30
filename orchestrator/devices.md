@@ -26,3 +26,16 @@ use a stable operator secret, and proxy WebSocket upgrades on
 `/device/v1/connect`. Keep credentials out of proxy logs. Set
 `ORCHESTRATOR_DEVICE_MODE=true` to use this alongside a configured provider.
 See [registry options](registry.md) and [multi-node routing](cluster.md).
+
+## Desktop viewer
+
+An online connector that advertises desktop viewing gets an **Open desktop**
+link. The tagged pilot Neb 0.2.0 supports viewing. Older connectors can
+register without advertising this capability. The browser starts in view
+mode. **Enable control** sends input if the computer allows it. Press Escape
+to stop input, or pause to hide the image and release the reservation.
+
+Any replica can serve the page. Requests go to the replica holding the
+connector, which validates the signed-in owner, viewer handle, sequence and
+screen geometry. A reconnect ends that viewing session. Reopen the desktop
+to continue. The service never retries a failed input on a new connection.

@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it, vi } from 'vitest';
+import { buildServer } from '../src/server.ts';
+import { DeviceHub, type Command } from '../src/device-hub.ts';
+import { DeviceStore } from '../src/device-store.ts';
+import { connect, enroll } from './connector.ts';
+
+const origin = 'https://relay.example';
+const jpeg = Buffer.from('synthetic-jpeg');
+const frame = { content: [
+  { type: 'image', mimeType: 'image/jpeg', data: jpeg.toString('base64') },
+  { type: 'text', text: JSON.stringify({ screenshot_id: 'first', width: 120, height: 80 }) },
+] };
+
+for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process.env.TEST_POSTGRES_URL, chimera: process.env.TEST_CHIMERA_URL })) {
+  it.skipIf(!url)(kind + ' keeps viewer handles on the socket owner across sign-in, frames, input and release', async () => {
+    const owner = randomUUID(), peers = { origins: new Map<string, string>(), token: randomUUID() };
+    const store = await DeviceStore.open(url);
+    const close = store.close.bind(store);
+    if (kind === 'memory') vi.spyOn(store, 'close').mockResolvedValue();
+    const start = async (node: string) => {
+      const hub = new DeviceHub(node === 'a' || kind === 'memory' ? store : await DeviceStore.open(url), node, peers);
+      const app = await buildServer({ devices: hub, publicUrl: origin, version: 'test', psk: 'fixture' });
+      peers.origins.set(node, await app.listen({ host: '127.0.0.1', port: 0 }));
+      return app;
+    };
+    const a = await start('a'), b = await start('b'), c = await start('c');
+    try {
+      const device = await enroll(store, owner);
+      const calls: Command[] = [];
+      const responder = (cmd: Command) => {
+        calls.push(cmd);
+        if (cmd.action === 'acquire') return { id: 'lease', fence: 1 };
+        return cmd.name === 'screenshot' ? frame : { ok: true };
+      };
+      await connect(peers.origins.get('b')!, device, responder);
+      await vi.waitFor(async () => expect((await store.get(device.id))?.status_json).toBeTruthy());
+      const login = async (user: string) => {
+        const grant = (await a.inject({ method: 'POST', url: '/api/v1/devices/browser',
+          headers: { authorization: 'Bearer fixture', 'x-ozwell-user-id': user } })).json().url.split('=')[1];
+        const r = await c.inject({ method: 'POST', url: '/auth/session', headers: { origin }, payload: { grant } });
+        expect(r.statusCode).toBe(204);
+        return String(r.headers['set-cookie']).split(';')[0];
+      };
+      const cookie = await login(owner);
+      const urlPath = '/devices/' + device.id + '/desktop';
+      const post = (server: typeof a, action: string, payload: object, headers: Record<string, string> = {}) =>
+        server.inject({ method: 'POST', url: urlPath + '/' + action, payload, headers: { origin, cookie, ...headers } });
+      expect((await a.inject({ url: urlPath, headers: { cookie } })).body).toContain('id="screen"');
+      expect((await post(a, 'open', {}, { cookie: await login('other') })).statusCode).toBe(404);
+      expect((await post(a, 'open', {}, { origin: 'https://other.example' })).statusCode).toBe(403);
+      expect((await post(b, 'open', {}, { 'x-ozwell-generation': '1' })).statusCode).toBe(401);
+      const { viewer } = (await post(a, 'open', {})).json();
+      expect(viewer).toBeTruthy();
+      expect((await post(c, 'open', {})).statusCode).toBe(409);
+      const image = await post(c, 'frame', { viewer });
+      expect(image.headers['x-screenshot-id']).toBe('first');
+      expect(image.rawPayload).toEqual(jpeg);
+      const input = { viewer, kind: 'keyboard', sequence: 1, event: { action: 'type', text: 'hello' } };
+      expect((await post(b, 'input', input)).statusCode).toBe(200);
+      expect((await post(a, 'input', input)).statusCode).toBe(409);
+      expect((await post(c, 'release', { viewer })).statusCode).toBe(200);
+      expect(calls.map(c => c.name ?? c.action)).toEqual(['acquire', 'screenshot', 'type_text', 'release']);
+      const next = (await post(c, 'open', {})).json().viewer;
+      await connect(peers.origins.get('c')!, device, responder);
+      expect((await post(a, 'input', { ...input, viewer: next })).statusCode).toBe(403);
+      expect(calls.filter(c => c.name === 'type_text')).toHaveLength(1);
+    } finally {
+      await Promise.all([a.close(), b.close(), c.close()]);
+      if (kind === 'memory') await close();
+    }
+  });
+}

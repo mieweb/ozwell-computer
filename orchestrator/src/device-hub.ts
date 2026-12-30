@@ -33,7 +33,7 @@ interface Channel {
 const unavailable = () => new DeviceError('target_unavailable', 'Device is offline or reconnecting', 503);
 export const uncertain = () => new DeviceError('completion_unknown', 'Delivery uncertain. Check the computer before retrying.', 409);
 
-function view(d: DeviceRecord) {
+export function deviceView(d: DeviceRecord) {
   return {
     device_id: d.device_id, name: d.name, key_fingerprint: d.key_fingerprint, created_at: d.created_at, last_seen: d.last_seen,
     revoked: d.revoked_at !== null, online: !!d.node_id && d.revoked_at === null,
@@ -57,8 +57,8 @@ export class DeviceHub {
     this.node = node;
     this.peers = peers;
   }
-  async list(owner: string) { return (await this.store.list(owner)).map(view); }
-  async status(owner: string, id: string) { return view(await this.store.owned(owner, id)); }
+  async list(owner: string) { return (await this.store.list(owner)).map(deviceView); }
+  async status(owner: string, id: string) { return deviceView(await this.store.owned(owner, id)); }
   async revoke(owner: string, id: string) {
     await this.store.revoke(owner, id);
     this.channels.get(id)?.socket.terminate();

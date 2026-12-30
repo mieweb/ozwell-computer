@@ -5,6 +5,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { context, propagation, trace } from '@opentelemetry/api';
 import { buildMcpServer, type OrchestratorDeps } from './mcp.ts';
+import { desktopRoutes, isDesktopRoute } from './desktop-viewer.ts';
 import { isCredentialPath } from './request-privacy.ts';
 import { browserRoutes, isBrowserRoute } from './device-browser.ts';
 import { peerPath, peerRoutes } from './relay-peers.ts';
@@ -65,12 +66,12 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
   app.addHook('onRequest', async (req, reply) => {
     if (req.url === '/health') return;
     const route = req.routeOptions.url;
-    if (opts.devices && (isBrowserRoute(route) || route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
-    if (route === peerPath && opts.devices?.peers) {
-      if (!tokenOk(opts.devices.peers.token, /^Bearer (.+)$/i.exec(header(req, 'authorization') ?? '')?.[1]))
+    if (route === peerPath || (isDesktopRoute(route) && req.headers['x-ozwell-generation'] !== undefined)) {
+      if (!opts.devices?.peers || !tokenOk(opts.devices.peers.token, /^Bearer (.+)$/i.exec(header(req, 'authorization') ?? '')?.[1]))
         return reply.code(401).send({ error: { reason: 'unauthenticated', message: 'Invalid peer' } });
       return;
     }
+    if (opts.devices && (isBrowserRoute(route) || isDesktopRoute(route) || route === '/device/v1/enroll' || route === '/device/v1/connect')) return;
     if (opts.psk !== null) {
       const m = /^Bearer\s+(.+)$/i.exec(header(req, 'authorization') ?? '');
       if (!tokenOk(opts.psk, m?.[1])) {
@@ -85,8 +86,10 @@ export async function buildServer(opts: ServerOptions): Promise<FastifyInstance>
 
   if (opts.devices) {
     if (!opts.psk || !opts.publicUrl) throw Error('Device registration requires a token and public origin');
-    await deviceRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf);
-    browserRoutes(app, opts.devices, publicOrigin(opts.publicUrl), requesterOf, opts.oidcEnv ?? {});
+    const origin = publicOrigin(opts.publicUrl);
+    await deviceRoutes(app, opts.devices, origin, requesterOf);
+    const session = browserRoutes(app, opts.devices, origin, requesterOf, opts.oidcEnv ?? {});
+    desktopRoutes(app, opts.devices, origin, session);
     if (opts.devices.peers) peerRoutes(app, opts.devices);
   }
 

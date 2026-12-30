@@ -69,7 +69,9 @@ export function browserRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     const devices = identity ? (await hub.list(identity.user)).filter(d => !d.revoked) : [];
     const list = devices.map(d => {
       const status = d.online ? 'Online' : 'Offline';
-      return `<li><div><b>${escape(d.name)}</b><small>${status}</small></div></li>`;
+      const desktop = d.online && d.status?.viewer && d.status.shared_assets?.includes('desktop');
+      const link = desktop ? `<a href="/devices/${encodeURIComponent(d.device_id)}/desktop">Open desktop</a>` : '';
+      return `<li><div><b>${escape(d.name)}</b><small>${status}</small></div>${link}</li>`;
     }).join('');
     return reply.headers(headers).type('text/html; charset=utf-8').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
