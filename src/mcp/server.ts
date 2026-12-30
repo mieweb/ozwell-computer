@@ -282,9 +282,32 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       return text({ ok: true, path: p, bytes: Buffer.byteLength(a.content) });
     }));
 
-    // Cookies in the desktop's Chromium (e.g. credentials to sign it in), through its extension.
+    // Shared tabs and cookies in the desktop's Chromium, through its extension.
     const bridge = () => needBridge(ctx.browser);
     const running = 'Chromium must be running (launch_app "chromium"; a call waits up to 10 s for it to start). ';
+    mcp.registerTool('browser_tab', {
+      description: 'Work in the shared Chromium profile without selecting a tab. ' + running +
+        'Open creates a background tab labelled with the agent name. List returns tab IDs and loading status. ' +
+        'Wait for complete before read, click or fill. Target an explicit tab_id for all actions except list and open. ' +
+        'Read returns up to 16,000 characters. Click and fill use DOM events in the main frame.',
+      inputSchema: {
+        action: z.enum(['list', 'open', 'navigate', 'read', 'click', 'fill', 'close']),
+        tab_id: z.string().min(1).max(64).optional(),
+        url: z.string().max(8192).optional().describe('HTTP(S) URL for open or navigate'),
+        selector: z.string().trim().min(1).max(4096).optional().describe('CSS selector for click or fill, optional for read'),
+        value: z.string().max(65536).optional().describe('Text for fill'),
+      },
+    }, async (a) => wrap(async () => {
+      if (a.action !== 'list' && a.action !== 'open' && !a.tab_id) throw new ApiError('invalid_request', 'tab_id is required');
+      if (a.action === 'open' || a.action === 'navigate') {
+        const url = a.url && URL.parse(a.url);
+        if (!url || !['http:', 'https:'].includes(url.protocol)) throw new ApiError('invalid_request', 'An HTTP(S) URL is required');
+        a.url = url.href;
+      }
+      if (['click', 'fill'].includes(a.action) && !a.selector) throw new ApiError('invalid_request', 'selector is required');
+      if (a.action === 'fill' && a.value === undefined) throw new ApiError('invalid_request', 'value is required');
+      return text(await bridge().call('browser.tab', { ...a, agent: principal().name }));
+    }));
     const domain = z.string().min(1).describe('".example.com" for a domain cookie (also sent to subdomains), "example.com" for a host-only cookie');
     mcp.registerTool('set_cookie', {
       description: 'Set a cookie in the desktop\'s Chromium, e.g. a session credential so its pages are signed in. Creates or replaces the ' +

@@ -1,0 +1,99 @@
+'use strict';
+
+// Chromium may reuse numeric tab ids after a browser restart. Keep the prefix and
+// attribution across service-worker restarts, but only for this browser session.
+const session = chrome.storage.session;
+const epoch = session.get('epoch').then(async ({ epoch }) => {
+  if (epoch) return epoch;
+  const fresh = crypto.randomUUID();
+  await session.set({ epoch: fresh });
+  return fresh;
+});
+const label = id => 'agent:' + id;
+chrome.tabs.onRemoved.addListener(id => { void session.remove(label(id)); });
+
+function describeTab(tab, prefix, labels) {
+  return {
+    tab_id: prefix + tab.id, agent: labels[label(tab.id)] ?? null,
+    title: (tab.title || '').slice(0, 512), url: (tab.pendingUrl || tab.url || '').slice(0, 4096),
+    active: tab.active, status: tab.status,
+  };
+}
+
+async function openTab(url, agent, prefix) {
+  const tab = await chrome.tabs.create({ url, active: false });
+  const key = label(tab.id);
+  await session.set({ [key]: agent });
+  // Groups are visual labels only. A human can rename or remove them without
+  // interrupting a running agent. Never adopt a group just because its title matches.
+  try {
+    const siblings = await chrome.tabs.query({ windowId: tab.windowId });
+    const labels = await session.get(siblings.map(t => label(t.id)));
+    const group = siblings.find(t => t.groupId >= 0 && labels[label(t.id)] === agent);
+    if (group) await chrome.tabs.group({ groupId: group.groupId, tabIds: tab.id });
+    else {
+      const id = await chrome.tabs.group({ tabIds: tab.id });
+      await chrome.tabGroups.update(id, { title: agent });
+    }
+  } catch { /* Grouping can be unavailable in a popup or while a tab is being dragged. */ }
+  return describeTab(await chrome.tabs.get(tab.id), prefix, { [key]: agent });
+}
+
+// Serialized by chrome.scripting into the target tab's isolated world. No focus,
+// global input, clipboard or arbitrary script from the caller is involved.
+function interact(action, selector, value) {
+  if (!/^https?:$/.test(location.protocol)) return { error: 'An HTTP(S) page is required.' };
+  let el;
+  try { el = selector ? document.querySelector(selector) : document.body; }
+  catch { return { error: 'Invalid CSS selector.' }; }
+  if (!el) return { error: 'Element not found.' };
+  if (action === 'read') {
+    const text = el.innerText ?? el.textContent ?? '';
+    return { text: text.slice(0, 16000), truncated: text.length > 16000 };
+  }
+  if (el.matches(':disabled')) return { error: 'Element is disabled.' };
+  if (action === 'click' && el instanceof HTMLElement) el.click();
+  else if (action === 'fill' && !el.readOnly && (el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLInputElement && /^(text|email|password|search|tel|url|number)$/.test(el.type)))) {
+    el.value = value;
+    if (el.value !== value) return { error: 'Field does not accept this value.' };
+    for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }));
+  } else return { error: 'Action unsupported for this element.' };
+  return { ok: true };
+}
+
+const tabWork = new Map();
+async function browserTab({ action, tab_id, agent, url, selector, value }) {
+  const prefix = (await epoch) + ':';
+  if (action === 'list') {
+    const tabs = await chrome.tabs.query({});
+    const labels = await session.get(tabs.map(t => label(t.id)));
+    return { tabs: tabs.map(t => describeTab(t, prefix, labels)) };
+  }
+  if (action === 'open') return openTab(url, agent, prefix);
+  const id = Number(tab_id.slice(prefix.length));
+  if (prefix + id !== tab_id || !Number.isSafeInteger(id) || id < 0) throw new Error('Stale tab_id. List tabs again.');
+
+  // Serialize only commands aimed at the same tab, even across MCP connections.
+  const queued = tabWork.get(id);
+  const work = (async () => {
+    if (queued) await queued.catch(() => {});
+    const tab = await chrome.tabs.get(id);
+    if (action === 'close') {
+      await chrome.tabs.remove(id);
+      return { tab_id, closed: true };
+    }
+    if (action === 'navigate') {
+      await chrome.tabs.update(id, { url });
+      return { tab_id, navigating: true };
+    }
+    if (tab.pendingUrl || tab.status !== 'complete') throw new Error('Tab is loading. Check list before retrying.');
+    const [reply] = await chrome.scripting.executeScript({
+      target: { tabId: id }, func: interact, args: [action, selector ?? null, value ?? null],
+    });
+    if (!reply?.result || reply.result.error) throw new Error(reply?.result?.error || 'Tab changed during the action.');
+    return { tab_id, ...reply.result };
+  })();
+  tabWork.set(id, work);
+  try { return await work; } finally { if (tabWork.get(id) === work) tabWork.delete(id); }
+}

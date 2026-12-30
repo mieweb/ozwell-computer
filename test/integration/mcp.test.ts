@@ -38,7 +38,7 @@ describe('MCP tools', () => {
   it('exposes the full tool set', async () => {
     const names = (await client.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      'activate_window', 'click', 'command_output', 'delete_cookie', 'desktop_control', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies',
+      'activate_window', 'browser_tab', 'click', 'command_output', 'delete_cookie', 'desktop_control', 'double_click', 'drag', 'find_element', 'get_clipboard', 'get_cookies',
       'get_ui_tree', 'hotkey', 'launch_app', 'list_windows', 'move', 'press_key', 'read_file', 'run_command', 'screenshot', 'scroll',
       'set_clipboard', 'set_cookie', 'shell_session', 'type_text', 'ui_action', 'update_computer', 'write_file',
     ]);

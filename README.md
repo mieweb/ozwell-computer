@@ -411,11 +411,12 @@ Point any MCP client at `http://host:8080/mcp` with header
 `Authorization: Bearer <token>`. Each session appears as an agent participant in the
 viewer.
 
-The tools are: `screenshot`, `click`, `double_click`, `move`, `drag`, `scroll`,
+The tools include `desktop_control`, `screenshot`, `click`, `double_click`, `move`, `drag`, `scroll`,
 `type_text`, `press_key`, `hotkey`, `list_windows`, `activate_window`, `launch_app`,
 `get_ui_tree`, `find_element`, `ui_action`, `get_clipboard`, `set_clipboard` and
 `update_computer`. When exec is enabled, `run_command`, `command_output`, `read_file`,
-`write_file`, `set_cookie`, `get_cookies` and `delete_cookie` are also available.
+`write_file`, `shell_session`, `browser_tab`, `set_cookie`, `get_cookies` and `delete_cookie`
+are also available.
 
 **Accessibility search:** `find_element` combines all supplied filters with AND.
 `name` and `description` match exactly (case-sensitive); `name_contains`,
@@ -433,6 +434,19 @@ to call `update_computer` before its next turn that uses the computer (it may fi
 current task first). The tool doesn't run a check itself. `update_computer` requests the
 upgrade (like `POST /api/v1/update/apply`) and returns at once; the server restarts once
 the update is installed, so tool calls fail briefly and should be retried.
+
+**Shared browser tabs.** With exec enabled and Chromium running, use
+`browser_tab` with `{"action":"open","url":"https://example.org/"}` to create
+a background tab. Chromium labels each agent's tab group using its MCP client name.
+Use a distinct, stable name for each agent. They share the user's browser profile
+and sign-in. Any agent can use a listed tab.
+
+Use `{"action":"list"}` to see each `tab_id`, opening agent, URL and load status.
+Once the tab is complete, send `read`, `click` or `fill` with that ID and a CSS
+`selector` in the main document. A read without a selector returns the page text.
+Fill takes a text `value`. These operations send DOM events without switching the
+foreground tab. Sites that require native input may need desktop control. Use
+`navigate` with a URL or `close` with the same ID. IDs expire on browser restart.
 
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
 /api/v1/browser/cookies`) read and change the cookies of the desktop's Chromium, so an agent

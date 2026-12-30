@@ -57,7 +57,7 @@ describe('OZWELL_COMPUTER_EXEC=false', () => {
     const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers: auth } });
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ['run_command', 'shell_session', 'read_file', 'write_file', 'set_cookie', 'get_cookies', 'delete_cookie']) expect(names).not.toContain(n);
+    for (const n of ['browser_tab', 'run_command', 'shell_session', 'read_file', 'write_file', 'set_cookie', 'get_cookies', 'delete_cookie']) expect(names).not.toContain(n);
     expect(names).toContain('screenshot');
     const r: any = await client.callTool({ name: 'launch_app', arguments: { command: 'xterm' } });
     expect(r.isError).toBe(true);

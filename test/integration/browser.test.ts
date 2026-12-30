@@ -1,6 +1,5 @@
 /**
- * The cookie API and its MCP tools against the real Chromium in the container: cookies set
- * through it reach the sites Chromium loads, and cookies those sites set can be read back.
+ * Exercise cookies and agent-directed tabs against the real Chromium in the container.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -18,6 +17,10 @@ const KILL_SITE = `pkill -f '^node ${SCRIPT}'`;
 const site = `require('http').createServer((q, r) => {
   if (q.url.startsWith('/page')) require('fs').appendFileSync('${LOG}', q.url + ' ' + (q.headers.cookie || '') + '\\n');
   r.setHeader('set-cookie', 'site_set=from-site; Path=/');
+  if (q.url.startsWith('/tab-')) {
+    r.setHeader('Content-Type', 'text/html');
+    return r.end('<input><button onclick="document.querySelector(&quot;p&quot;).textContent = document.querySelector(&quot;input&quot;).value">Save</button><p></p>');
+  }
   r.end('ok');
 }).listen(${PORT}, '127.0.0.1')`;
 
@@ -100,4 +103,46 @@ describe('browser cookies', () => {
     expect((await tool('delete_cookie', { name: 'oz_mcp', domain: '127.0.0.1' })).deleted.map((x: any) => x.value)).toEqual(['mcp-renewed']);
     expect((await tool('get_cookies', { name: 'oz_mcp' })).cookies).toEqual([]);
   });
+});
+
+it('addresses two agents’ background tabs independently while the user keeps the foreground', async () => {
+  await open('/page-front');
+  await sentFor('/page-front');
+  const second = new Client({ name: 'Tester', version: '1' });
+  const other = new StreamableHTTPClientTransport(new URL(URL_ + '/mcp'), { requestInit: { headers: auth } });
+  await second.connect(other);
+  const call = async (client: Client, action: string, args: Record<string, unknown> = {}) => {
+    const r: any = await client.callTool({ name: 'browser_tab', arguments: { action, ...args } });
+    if (r.isError) throw new Error(r.content[0].text);
+    return JSON.parse(r.content[0].text);
+  };
+  const list = async (): Promise<any[]> => (await call(client, 'list')).tabs;
+  const loaded = (url: string) => waitFor(async () => (await list()).find(t => t.url === url && t.status === 'complete'));
+  try {
+    const front = await loaded(SITE + '/page-front?' + RUN);
+    const [a, b] = await Promise.all([client, second].map(async (peer, i) => {
+      const url = SITE + '/tab-' + i + '?' + RUN;
+      const { tab_id } = await call(peer, 'open', { url });
+      expect(await loaded(url)).toMatchObject({ tab_id, active: false, agent: ['oz-browser-tools', 'Tester'][i] });
+      await call(peer, 'fill', { tab_id, selector: 'input', value: 'result ' + i });
+      await call(peer, 'click', { tab_id, selector: 'button' });
+      expect(await call(peer, 'read', { tab_id, selector: 'p' })).toMatchObject({ text: 'result ' + i });
+      return tab_id;
+    }));
+    expect(a).not.toBe(b);
+    // The other agent can work in a shared tab without changing its attribution.
+    const next = SITE + '/tab-next?' + RUN;
+    await call(client, 'navigate', { tab_id: b, url: next });
+    expect(await loaded(next)).toMatchObject({ tab_id: b, agent: 'Tester', active: false });
+    await call(client, 'close', { tab_id: a });
+    await expect(call(client, 'read', { tab_id: a })).rejects.toThrow();
+    await expect(call(client, 'read', { tab_id: 'stale' })).rejects.toThrow(/Stale tab_id/);
+    await expect(call(client, 'click', { selector: 'button' })).rejects.toThrow(/tab_id/);
+    await expect(call(client, 'open', { url: 'file:///tmp/ignored' })).rejects.toThrow(/HTTP/);
+    expect((await list()).find(t => t.tab_id === front.tab_id)).toMatchObject({ active: true });
+    await call(second, 'close', { tab_id: b });
+  } finally {
+    await other.terminateSession().catch(() => undefined);
+    await second.close();
+  }
 });

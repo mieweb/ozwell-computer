@@ -31,6 +31,7 @@ const cookieTool = (name: string): ToolDef => ({ name, inputSchema: { type: 'obj
 const catalog: ToolDef[] = [
   { name: 'click', inputSchema: { type: 'object', properties: { x: { type: 'number' } } } },
   { name: 'shell_session', inputSchema: { type: 'object' } },
+  { name: 'browser_tab', inputSchema: { type: 'object' } },
   cookieTool('set_cookie'), cookieTool('get_cookies'), cookieTool('delete_cookie'),
 ];
 const logLines: string[] = [];
@@ -170,6 +171,18 @@ describe('tool-call tracing', () => {
     const [span] = byName('mcp.tools/call shell_session');
     expect(JSON.parse(span.attributes['ozwell.tool.arguments'] as string)).toMatchObject({ text: '[REDACTED]' });
     expect(logLines.join('')).not.toContain('sensitive-input');
+  });
+
+  it('redacts form values, selectors and navigation URLs in both logs and spans', async () => {
+    const id = (await tool('create_computer', {})).data.instance_id;
+    const args = { instance_id: id, action: 'fill', value: COOKIE, selector: '#private-field', url: 'https://secret.example' };
+    await tool('browser_tab', args);
+    expect(seen.find((r) => r.method === 'tools/call')?.args).toMatchObject({ value: COOKIE, selector: args.selector, url: args.url });
+    const [span] = byName('mcp.tools/call browser_tab');
+    expect(JSON.parse(span.attributes['ozwell.tool.arguments'] as string)).toMatchObject({
+      action: 'fill', value: '[REDACTED]', selector: '[REDACTED]', url: '[REDACTED]',
+    });
+    for (const secret of [COOKIE, args.selector, args.url]) expect(logLines.join('')).not.toContain(secret);
   });
 
   it('keeps cookie values out of logs and spans', async () => {

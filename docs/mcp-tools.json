@@ -806,6 +806,52 @@
       }
     },
     {
+      "name": "browser_tab",
+      "description": "Work in the shared Chromium profile without selecting a tab. Chromium must be running (launch_app \"chromium\"; a call waits up to 10 s for it to start). Open creates a background tab labelled with the agent name. List returns tab IDs and loading status. Wait for complete before read, click or fill. Target an explicit tab_id for all actions except list and open. Read returns up to 16,000 characters. Click and fill use DOM events in the main frame.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "open",
+              "navigate",
+              "read",
+              "click",
+              "fill",
+              "close"
+            ]
+          },
+          "tab_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "description": "HTTP(S) URL for open or navigate",
+            "type": "string",
+            "maxLength": 8192
+          },
+          "selector": {
+            "description": "CSS selector for click or fill, optional for read",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "value": {
+            "description": "Text for fill",
+            "type": "string",
+            "maxLength": 65536
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
       "name": "set_cookie",
       "description": "Set a cookie in the desktop's Chromium, e.g. a session credential so its pages are signed in. Creates or replaces the cookie with this name, domain and path, and returns it as stored. Chromium must be running (launch_app \"chromium\"; a call waits up to 10 s for it to start). Set it before opening the site, or reload pages that are already open.",
       "inputSchema": {

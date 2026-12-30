@@ -1,4 +1,5 @@
 'use strict';
+importScripts('tabs.js');
 // Answers the ozwell-computer server's requests (src/browser/bridge.ts), which arrive
 // through the native messaging host Chromium starts for us (src/browser/native-host.ts).
 // Requests are {id, method, params}; replies are {id, result} or {id, error}.
@@ -30,6 +31,7 @@ async function browserInfo() {
 
 const METHODS = {
   'browser.info': browserInfo,
+  'browser.tab': browserTab,
   'cookies.getAll': (p) => chrome.cookies.getAll(p),
   'cookies.set': (p) => chrome.cookies.set(p),
   'cookies.remove': (p) => chrome.cookies.remove(p),
