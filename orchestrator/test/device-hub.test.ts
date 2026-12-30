@@ -43,6 +43,21 @@ it('requires key possession, scopes inventory and retires the old socket on reco
   await hub.revoke('owner', device.id);
   await expect(hub.request('owner', device.id, action)).rejects.toMatchObject({ statusCode: 503 });
 });
+it('preserves the live route when a queued handshake disconnects', async () => {
+  const device = await enroll(store, 'owner');
+  const generation = await store.connect(device.id, 'other');
+  const register = store.connect.bind(store);
+  const replacement = vi.spyOn(store, 'connect').mockImplementationOnce((...args) => {
+    const queued = register(...args);
+    [...app.websocketServer.clients][0].terminate();
+    return queued;
+  });
+  await expect(connect(origin, device)).rejects.toThrow('rejected');
+  await expect(replacement.mock.results[0].value).rejects.toMatchObject({ reason: 'target_unavailable' });
+  expect(await store.route(device.id)).toEqual({ node: 'other', generation });
+  expect((await store.get(device.id))?.generation).toBe(generation);
+});
+
 it('does not replay an action when a receipt is lost', async () => {
   const device = await enroll(store, 'owner');
   const execute = vi.fn(() => { socket.terminate(); });

@@ -111,7 +111,9 @@ export class DeviceHub {
         if (!d || d.revoked_at !== null || !verify(null, Buffer.from(`ozwell-device-v1\n${d.device_id}\n${nonce}`),
           d.public_key, Buffer.from(frame.signature, 'base64url'))) throw Error('invalid proof');
         if (this.closing || socket.readyState !== 1) return socket.terminate();
-        const generation = await this.store.connect(d.device_id, this.node);
+        const generation = await this.store.connect(d.device_id, this.node, () => {
+          if (this.closing || socket.readyState !== 1) throw unavailable();
+        });
         const prior = this.channels.get(d.device_id);
         if (this.closing || socket.readyState !== 1 || (prior && prior.generation >= generation)) {
           await this.store.disconnect(d.device_id, generation);

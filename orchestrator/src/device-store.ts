@@ -136,14 +136,17 @@ export class DeviceStore {
     return this.db.use(sql => sql.rows<DeviceRecord>(inventory + ' WHERE d.owner=? ORDER BY d.created_at, d.device_id', this.now(), owner));
   }
 
-  async connect(id: string, node = 'local') {
+  async connect(id: string, node = 'local', assertOpen?: () => void) {
     return this.db.use(async sql => {
+      assertOpen?.();
       const now = this.now();
       if (!await sql.run('UPDATE devices SET generation=generation+1, last_seen=? WHERE device_id=? AND revoked_at IS NULL', now, id))
         throw new DeviceError('permission_denied', 'device registration is revoked', 403);
       const [{ generation }] = await sql.rows<{ generation: number }>('SELECT generation FROM devices WHERE device_id=?', id);
       await sql.run('DELETE FROM device_routes WHERE device_id=?', id);
       await sql.run('INSERT INTO device_routes VALUES (?, ?, ?, ?)', id, generation, node, now + routeTtl);
+      // Roll back both the generation and route if the handshake ended during a database wait.
+      assertOpen?.();
       return generation;
     }, true);
   }
