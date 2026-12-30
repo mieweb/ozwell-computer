@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
 import { expect, it, vi } from 'vitest';
+import { desktopRoutes } from '../src/desktop-viewer.ts';
 import { buildServer } from '../src/server.ts';
 import { DeviceHub, type Command } from '../src/device-hub.ts';
 import { DeviceStore } from '../src/device-store.ts';
@@ -71,3 +73,38 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
     }
   });
 }
+
+it('keeps a viewer reserved while renewal crosses the old expiry', async () => {
+  const app = Fastify(), store = await DeviceStore.open(':memory:');
+  const hub = new DeviceHub(store);
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    const { id } = await enroll(store, 'owner');
+    await store.status(id, await store.connect(id), { name: 'test', platform: 'linux', hostname: 'test',
+      backend: 'x11', tools: ['screenshot'], shared_assets: ['desktop'], viewer: { control: true } });
+    desktopRoutes(app, hub, origin, async () => ({ user: 'owner' }));
+    const post = (action: string, payload: object) => app.inject({ method: 'POST',
+      url: '/devices/' + id + '/desktop/' + action, payload, headers: { origin } });
+    let competingOpen: number | undefined;
+    const requests = vi.spyOn(hub, 'request').mockImplementation(async (_owner, _id, command) => {
+      if (command.action === 'acquire') return { id: 'lease', fence: 1 };
+      if (command.action === 'renew') {
+        await vi.advanceTimersByTimeAsync(5_000);
+        competingOpen = (await post('open', {})).statusCode;
+      }
+      return command.action === 'viewer' ? frame : { ok: true };
+    });
+    const { viewer } = (await post('open', {})).json();
+    vi.advanceTimersByTime(16_000);
+    expect((await post('frame', { viewer })).statusCode).toBe(200);
+    expect(competingOpen).toBe(409);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(requests).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(requests.mock.calls.map(([, , cmd]) => cmd.action)).toEqual(['acquire', 'renew', 'viewer', 'release']);
+  } finally {
+    await app.close();
+    vi.useRealTimers();
+    await store.close();
+  }
+});

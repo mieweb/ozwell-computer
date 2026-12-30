@@ -106,8 +106,10 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
       if (active.get(device) === v) active.delete(device);
     }
   }
+  // A renewal receipt can arrive after the old lease's deadline.
+  const expired = (v: Viewer) => !v.pending && Date.now() - v.renewed >= ttl;
   const reap = setInterval(() => {
-    for (const [device, v] of active) if (Date.now() - v.renewed >= ttl) void close(device, v);
+    for (const [device, v] of active) if (expired(v)) void close(device, v);
   }, 5_000);
   reap.unref();
   app.addHook('onClose', async () => { clearInterval(reap); active.clear(); });
@@ -131,7 +133,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     if (action === 'open') {
       z.strictObject({}).parse(req.body);
       const existing = active.get(device);
-      if (opening.has(device) || (existing && existing.connection === connection && (existing.closing || Date.now() - existing.renewed < ttl)))
+      if (opening.has(device) || (existing && existing.connection === connection && (existing.closing || !expired(existing))))
         throw new DeviceError('busy', 'This desktop is already open. Pause the other viewer before reconnecting.', 409);
       const caller_id = 'browser:' + encodeURIComponent(owner);
       const renewed = Date.now();
@@ -152,7 +154,7 @@ export function desktopRoutes(app: FastifyInstance, hub: DeviceHub, origin: stri
     const command = action === 'input' ? input.parse(req.body) : undefined;
     const body = command ?? handle.parse(req.body);
     const v = active.get(device);
-    if (!v || v.owner !== owner || v.handle !== body.viewer || v.connection !== connection || Date.now() - v.renewed >= ttl ||
+    if (!v || v.owner !== owner || v.handle !== body.viewer || v.connection !== connection || expired(v) ||
         (v.closing && action !== 'release'))
       throw new DeviceError('permission_denied', 'This viewing session ended. Reconnect to continue.', 403);
     if (action === 'release') {
