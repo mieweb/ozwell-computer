@@ -46,8 +46,10 @@ async function openTab(url, agent, agent_id, prefix) {
 
 // Serialized by chrome.scripting into the target tab's isolated world. No focus,
 // global input, clipboard or arbitrary script from the caller is involved.
-function interact(action, selector, value) {
+function interact(action, selector, value, checked) {
   if (!/^https?:$/.test(location.protocol)) return { error: 'An HTTP(S) page is required.' };
+  // The tab may have navigated between the readiness check and this injection.
+  if (location.href !== checked || document.readyState !== 'complete') return { error: 'Tab navigated during the action. List tabs again.' };
   let el;
   try { el = selector ? document.querySelector(selector) : document.body; }
   catch { return { error: 'Invalid CSS selector.' }; }
@@ -94,7 +96,7 @@ async function browserTab({ action, tab_id, agent, agent_id, url, selector, valu
     }
     if (tab.pendingUrl || tab.status !== 'complete') throw new Error('Tab is loading. Check list before retrying.');
     const [reply] = await chrome.scripting.executeScript({
-      target: { tabId: id }, func: interact, args: [action, selector ?? null, value ?? null],
+      target: { tabId: id }, func: interact, args: [action, selector ?? null, value ?? null, tab.url],
     });
     if (!reply?.result || reply.result.error) throw new Error(reply?.result?.error || 'Tab changed during the action.');
     return { tab_id, ...reply.result };
