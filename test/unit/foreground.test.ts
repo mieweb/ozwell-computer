@@ -44,6 +44,40 @@ describe('cooperative desktop input', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('holds off agents without a turn after any human input', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = foreground({});
+      f.interrupt(); // no turn, no earlier cooldown
+      await expect(f.act('legacy', undefined, async () => {})).rejects.toThrow(/in use/);
+      expect(() => acquire(f, 'worker')).toThrow(/in use/);
+      vi.advanceTimersByTime(1500);
+      f.interrupt(); // the person keeps working
+      vi.advanceTimersByTime(1500);
+      expect(() => acquire(f, 'worker')).toThrow(/in use/);
+      vi.advanceTimersByTime(600);
+      expect(acquire(f, 'worker').turn_id).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('holds agents off while human input is delivered, then for the cooldown', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = foreground({});
+      const grant = acquire(f, 'worker');
+      f.humanStart(); // queued VNC input not yet delivered
+      vi.advanceTimersByTime(5000);
+      await expect(f.act('worker', grant.turn_id, async () => {})).rejects.toThrow(/in use/);
+      await expect(f.act('legacy', undefined, async () => {})).rejects.toThrow(/in use/);
+      f.humanEnd();
+      await expect(f.act('worker', grant.turn_id, async () => {})).rejects.toThrow(/changed hands/);
+      vi.advanceTimersByTime(1500);
+      expect(() => acquire(f, 'worker')).toThrow(/in use/);
+      vi.advanceTimersByTime(600);
+      expect(acquire(f, 'worker').turn_id).toBeTruthy();
+    } finally { vi.useRealTimers(); }
+  });
+
   // Intended: a call never waits for the desktop, so no MCP request is held open on a
   // wait that a disconnect or takeover could interrupt. The caller retries instead.
   it('refuses concurrent input instead of waiting for it, with or without a turn', async () => {

@@ -1,4 +1,3 @@
-import { foreground } from './foreground.js';
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { logRoutes } from './routes/logs.js';
@@ -163,12 +162,6 @@ export async function buildServer(ctx: AppContext): Promise<FastifyInstance> {
   await app.register(fastifySwaggerUi, { routePrefix: '/api/docs' });
 
   registerAuth(app, { token: ctx.token });
-  app.addHook('preHandler', async req => {
-    // The viewer also uses the local REST API for native input and clipboard.
-    if ((req.method === 'POST' || req.method === 'PUT') &&
-        /^\/api\/v1\/(input\/|clipboard$|windows\/|a11y\/act$|apps\/launch$|open$)/.test(req.routeOptions.url ?? ''))
-      foreground(ctx.desktop).interrupt();
-  });
 
   const novncDir = dirname(dirname(require.resolve('@novnc/novnc'))); // exports → core/rfb.js
   await app.register(fastifyStatic, { root: novncDir, prefix: '/novnc/', decorateReply: false, index: false });

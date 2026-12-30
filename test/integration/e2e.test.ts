@@ -213,6 +213,7 @@ describe('MCP', () => {
     const tools = (await client.listTools()).tools.map((t) => t.name);
     expect(tools).toEqual(expect.arrayContaining(['screenshot', 'click', 'type_text', 'press_key', 'list_windows', 'run_command', 'get_ui_tree']));
 
+    await sleep(2100); // the VNC test's input holds agents off for 2 s
     await client.callTool({ name: 'launch_app', arguments: { command: 'xterm', args: ['-xrm', 'XTerm*allowTitleOps: false', '-T', 'oz-mcp', '-geometry', '80x20+300+200'] } });
     const win = await waitFor(async () => {
       const r: any = await client.callTool({ name: 'list_windows', arguments: {} });
