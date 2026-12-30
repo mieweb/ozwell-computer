@@ -208,6 +208,15 @@ describe('job events and the output stream route', () => {  const events = (stre
     await app.close();
   });
 
+  it('labels no agent on a job started without X-Principal, or by a person', async () => {
+    const { app } = await makeApp({ exec: true, tokenFile: join(root, 'anon', 'token') });
+    for (const extra of [{}, { 'x-principal': JSON.stringify({ kind: 'human', name: 'Ann' }) }]) {
+      const r = await app.inject({ method: 'POST', url: '/api/v1/exec', headers: { authorization: 'Bearer secret-token', ...extra }, payload: { cmd: 'true', wait_ms: 5000 } });
+      expect(r.json()).toMatchObject({ agent: null, state: 'exited' });
+    }
+    await app.close();
+  });
+
   it('carries one job\'s output at a time on the shared event stream', async () => {
     const { app } = await makeApp({ exec: true, tokenFile: join(root, 'shared', 'token') });
     await app.listen({ port: 0, host: '127.0.0.1' });
