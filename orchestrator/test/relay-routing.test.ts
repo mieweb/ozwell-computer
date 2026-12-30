@@ -21,6 +21,25 @@ it('keeps SQLite local and requires unambiguous, authenticated cluster peers', (
     expect(() => cluster({ ...cfg, ...override })).toThrow();
 });
 
+it('distinguishes a refused peer connection from losing a reply after dispatch', async () => {
+  let requests = 0;
+  const peer = http.createServer((req, res) => {
+    req.resume();
+    if (++requests === 1) res.end('{"result":"ok"}');
+    else req.socket.destroy();
+  });
+  peer.listen(0, '127.0.0.1');
+  await once(peer, 'listening');
+  const origin = 'http://127.0.0.1:' + (peer.address() as { port: number }).port;
+  const peers = { origins: new Map([['b', origin]]), token: randomUUID() };
+  const call = () => forward(peers, 'b', 'owner', 'device', 1, { action: 'call', caller_id: 'helper' }, 5000);
+  try {
+    expect(await call()).toBe('ok');
+    await expect(call()).rejects.toMatchObject({ reason: 'completion_unknown', statusCode: 409 });
+  } finally { await new Promise<void>(resolve => peer.close(() => resolve())); }
+  await expect(call()).rejects.toMatchObject({ reason: 'target_unavailable', statusCode: 503 });
+});
+
 it('passes the remaining time to the peer and cancels its stalled lookup on shutdown', async () => {
   const peers = { origins: new Map<string, string>(), token: randomUUID() };
   const store = await DeviceStore.open(':memory:');

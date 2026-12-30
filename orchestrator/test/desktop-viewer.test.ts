@@ -109,6 +109,13 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
       await connect(peers.origins.get('c')!, device, responder);
       expect((await post(a, 'input', { ...input, viewer: next })).statusCode).toBe(403);
       expect(calls.filter(c => c.name === 'type_text')).toHaveLength(2);
+      // Simulate an unreachable peer while its device route is still live.
+      const offline = Fastify();
+      peers.origins.set('c', await offline.listen({ host: '127.0.0.1', port: 0 }));
+      await offline.close();
+      const refused = await post(a, 'open', {});
+      expect(refused.statusCode).toBe(503);
+      expect(refused.json().error.reason).toBe('target_unavailable');
     } finally {
       await Promise.all([a.close(), b.close(), c.close()]);
       if (kind === 'memory') await close();

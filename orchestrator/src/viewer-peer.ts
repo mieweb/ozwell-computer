@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sessionId } from './device-browser.ts';
 import { type DeviceHub, uncertain } from './device-hub.ts';
 import { DeviceError } from './device-store.ts';
+import { NOT_SENT } from './instance-client.ts';
 
 // Keep the viewer sequence, input queue and screen geometry on the socket
 // owner. Only this session cookie crosses the private hop. Never retry input.
@@ -28,5 +29,9 @@ export async function routeViewer(req: FastifyRequest, reply: FastifyReply, hub:
     if (type !== 'image/jpeg' && type !== 'application/json') throw uncertain();
     reply.code(response.status).type(type).send(Buffer.from(await response.arrayBuffer()));
     return true;
-  } catch { throw uncertain(); }
+  } catch (error) {
+    const cause = error instanceof TypeError ? error.cause as NodeJS.ErrnoException : undefined;
+    if (NOT_SENT.has(cause?.code ?? '')) throw new DeviceError('target_unavailable', 'Desktop peer unavailable.', 503);
+    throw uncertain();
+  }
 }

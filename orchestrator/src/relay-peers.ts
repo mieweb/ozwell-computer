@@ -62,11 +62,18 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
     // A peer can wait eleven minutes for a result. fetch limits the header wait to five.
     const transport = origin.startsWith('https:') ? https : http;
     const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
-      transport.request(origin + peerPath, {
+      const request = transport.request(origin + peerPath, {
         method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token,
           'x-request-deadline-ms': deadline },
         timeout, signal,
-      }, resolve).on('error', reject).end(body);
+      }, resolve);
+      let connected = false;
+      request.once('socket', socket => {
+        if (request.reusedSocket || !socket.connecting) connected = true;
+        else socket.once(transport === https ? 'secureConnect' : 'connect', () => { connected = true; });
+      });
+      request.on('error', error => reject(connected ? error :
+        new DeviceError('target_unavailable', 'Could not connect to the device peer', 503))).end(body);
     });
     const status = response.statusCode ?? 500;
     const data = await json(response) as { result?: unknown; error?: { reason: string; message: string } };
