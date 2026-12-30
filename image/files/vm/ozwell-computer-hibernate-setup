@@ -1,0 +1,41 @@
+#!/bin/sh
+# Keep a swap file at least as large as RAM and point the next boot at it, so the
+# computer can hibernate (EC2 StopInstances --hibernate sends the ACPI sleep button;
+# logind turns it into `systemctl hibernate`). Runs at every boot: a larger instance
+# type gets a larger swap file, which only becomes resumable after the next boot,
+# because the kernel command line (resume=, resume_offset=) changes with it.
+#
+# OZC_SWAP_GIB overrides the size (the image build sizes it for the usual instance
+# type, so instances launched from the image already have a matching command line).
+set -eu
+SWAP=/swapfile
+GRUB_CFG=/etc/default/grub.d/ozwell-computer-hibernate.cfg
+
+mem_bytes=$(( $(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) * 1024 ))
+gib=$(( 1024 * 1024 * 1024 ))
+want_gib=${OZC_SWAP_GIB:-$(( (mem_bytes + gib - 1) / gib ))}
+have=0
+[ -f "$SWAP" ] && have=$(stat -c %s "$SWAP")
+if [ "$have" -lt "$mem_bytes" ] || [ "$have" -lt $(( want_gib * gib )) ]; then
+  echo "creating ${want_gib} GiB $SWAP"
+  swapoff "$SWAP" 2>/dev/null || true
+  rm -f "$SWAP"
+  fallocate -l "${want_gib}G" "$SWAP"
+  chmod 0600 "$SWAP"
+  mkswap "$SWAP" >/dev/null
+fi
+swapon --show=NAME --noheadings | grep -qx "$SWAP" || swapon "$SWAP"
+
+# resume_offset is in pages; ext4's 4 KiB blocks are pages, so filefrag's first
+# physical block is the offset.
+[ "$(stat -f -c %S "$SWAP")" = "$(getconf PAGESIZE)" ] || { echo "block size isn't the page size" >&2; exit 1; }
+offset=$(filefrag -v "$SWAP" | awk '$1 == "0:" { sub(/\.\.$/, "", $4); print $4 }')
+uuid=$(findmnt -no UUID -T "$SWAP")
+cfg="# Written by ozwell-computer-hibernate-setup: resume from $SWAP.
+GRUB_CMDLINE_LINUX=\"\$GRUB_CMDLINE_LINUX resume=UUID=$uuid resume_offset=$offset\""
+if [ "$(cat "$GRUB_CFG" 2>/dev/null)" != "$cfg" ]; then
+  echo "resume=UUID=$uuid resume_offset=$offset (effective after the next boot)"
+  mkdir -p "$(dirname "$GRUB_CFG")"
+  printf '%s\n' "$cfg" > "$GRUB_CFG"
+  update-grub
+fi

@@ -9,3 +9,4 @@ coverage/
 /bin/*
 !/bin/*.in
 !/bin/Makefile
+/image/out/
