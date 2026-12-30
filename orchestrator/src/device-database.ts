@@ -113,7 +113,11 @@ async function openChimera(url: string): Promise<DeviceDatabase> {
     async use(work, transaction) {
       const connection = await pool.getConnection();
       try {
-        if (transaction === true) await connection.beginTransaction();
+        if (transaction === true) {
+          // Enrollment must see a concurrent insert after waiting on its unique key.
+          await connection.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+          await connection.beginTransaction();
+        }
         const result = await work({
           rows<T>(query: string, ...args: Bind[]) { return connection.query<T[]>(query, args); },
           async run(query, ...args) {

@@ -64,6 +64,13 @@ describe.each(backends)('%s device registry', (_backend, url) => {
     await expect(a.enroll(next.token, pub(), 'Late')).rejects.toMatchObject({ statusCode: 401 });
   });
 
+  it('converges on one device for concurrent grants to the same owner and key', async () => {
+    const key = pub();
+    const first = await a.issueEnrollment(owner), second = await b.issueEnrollment(owner);
+    const [one, two] = await Promise.all([a.enroll(first.token, key, 'One'), b.enroll(second.token, key, 'Two')]);
+    expect(one.device_id).toBe(two.device_id);
+  });
+
   it('only lets the current generation publish status, renew or disconnect', async () => {
     const { device_id: id } = await a.enroll((await a.issueEnrollment(owner)).token, pub(), '💻');
     const generations = await Promise.all([a.connect(id, 'a'), b.connect(id, 'b')]);
