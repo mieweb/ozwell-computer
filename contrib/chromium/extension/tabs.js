@@ -62,8 +62,11 @@ function interact(action, selector, value, checked) {
   if (action === 'click' && el instanceof HTMLElement) el.click();
   else if (action === 'fill' && !el.readOnly && (el instanceof HTMLTextAreaElement ||
       (el instanceof HTMLInputElement && /^(text|email|password|search|tel|url|number)$/.test(el.type)))) {
+    // Check how the field sanitizes the value on a detached copy, so a refusal leaves it unchanged.
+    const probe = el.cloneNode();
+    probe.value = value;
+    if (probe.value !== value) return { error: 'Field does not accept this value.' };
     el.value = value;
-    if (el.value !== value) return { error: 'Field does not accept this value.' };
     for (const type of ['input', 'change']) el.dispatchEvent(new Event(type, { bubbles: true }));
   } else return { error: 'Action unsupported for this element.' };
   return { ok: true };
