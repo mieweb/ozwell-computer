@@ -30,6 +30,7 @@ const COOKIE = 'synthetic-session-value-7f3a';
 const cookieTool = (name: string): ToolDef => ({ name, inputSchema: { type: 'object' } });
 const catalog: ToolDef[] = [
   { name: 'click', inputSchema: { type: 'object', properties: { x: { type: 'number' } } } },
+  { name: 'shell_session', inputSchema: { type: 'object' } },
   cookieTool('set_cookie'), cookieTool('get_cookies'), cookieTool('delete_cookie'),
 ];
 const logLines: string[] = [];
@@ -158,6 +159,17 @@ describe('tool-call tracing', () => {
     expect(s.spanContext().traceId).toBe('0af7651916cd43dd8448eb211c80319c');
     expect(s.status.code).toBe(2);
     expect(s.attributes['error.type']).toBe('target_unavailable');
+  });
+
+  it('forwards terminal input without including it in logs or spans', async () => {
+    const id = (await tool('create_computer', {})).data.instance_id;
+    logLines.length = 0;
+    exporter.reset();
+    await tool('shell_session', { instance_id: id, action: 'write', text: 'sensitive-input' });
+    expect(seen.find(r => r.method === 'tools/call')?.args).toMatchObject({ text: 'sensitive-input' });
+    const [span] = byName('mcp.tools/call shell_session');
+    expect(JSON.parse(span.attributes['ozwell.tool.arguments'] as string)).toMatchObject({ text: '[REDACTED]' });
+    expect(logLines.join('')).not.toContain('sensitive-input');
   });
 
   it('keeps cookie values out of logs and spans', async () => {

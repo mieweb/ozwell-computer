@@ -9,6 +9,7 @@ import { z } from 'zod';
 import type { AppContext } from '../server.js';
 import { ApiError, toApiError } from '../errors.js';
 import type { Principal } from '../presence/index.js';
+import { shellsFor } from '../process/shells.js';
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, jobsFor, present } from '../process/jobs.js';
 import { safePath } from '../fs/index.js';
 import { launchDetached } from '../routes/windows.js';
@@ -250,6 +251,18 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       if (a.cancel) return text(present(await jobs.cancel(a.job_id)));
       return text(present(await jobs.wait(a.job_id, a.wait_ms ?? DEFAULT_WAIT_MS, { stdout: a.stdout_offset, stderr: a.stderr_offset })));
     }));
+    mcp.registerTool('shell_session', {
+      description: 'Open a persistent interactive shell or list shared shells. Use shell_id to read, write or close one. ' +
+        'Each shell keeps its own environment and working directory. All agents share the account and files. ' +
+        'Pass the returned offset to read newer output. Close when done. Idle shells expire after 30 minutes.',
+      inputSchema: {
+        action: z.enum(['open', 'list', 'read', 'write', 'close']),
+        shell_id: z.string().optional(), name: z.string().trim().min(1).max(64).optional(), cwd: z.string().optional(),
+        text: z.string().min(1).max(16384).optional().describe('Terminal input. Include a newline to submit a command or send Ctrl+C to interrupt.'),
+        offset: z.number().int().nonnegative().optional(),
+        wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Wait for new output, not command completion (default 0)'),
+      },
+    }, async (a) => wrap(async () => text(await shellsFor(desktop).call(principal().name || 'agent', a))));
     mcp.registerTool('read_file', {
       description: 'Read a text file (up to 1 MiB).',
       inputSchema: { path: z.string() },

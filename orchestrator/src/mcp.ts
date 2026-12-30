@@ -151,7 +151,7 @@ const stoppedError = (c: Computer) => settling(c)
   : fail('computer_stopped', `computer ${c.id} is stopped (status: ${c.status}); call start_computer with instance_id "${c.id}", then retry`);
 
 /** Arguments that are credentials, per tool: kept out of logs and spans. */
-const SECRET_ARGS = new Map<string, string[]>([['set_cookie', ['value']]]);
+const SECRET_ARGS = new Map<string, string[]>([['set_cookie', ['value']], ['shell_session', ['text']]]);
 
 /** Tool arguments as logged and traced, with credentials replaced. */
 export function observedArgs(name: string, args: Record<string, unknown>): Record<string, unknown> {

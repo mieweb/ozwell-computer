@@ -17,3 +17,12 @@ export async function loadPty(): Promise<any | null> {
 export async function ptyAvailable(): Promise<boolean> {
   return (await loadPty()) !== null;
 }
+
+/** The viewer and MCP both run the desktop user's normal interactive shell. */
+export function spawnTerminal(pty: any, display: string, options: { shell?: string; cwd?: string; cols?: string; rows?: string }) {
+  const shell = options.shell || process.env.SHELL || '/bin/bash';
+  return pty.spawn(shell, [], {
+    name: 'xterm-256color', cols: Number(options.cols) || 80, rows: Number(options.rows) || 24,
+    cwd: options.cwd || process.env.HOME || '/', env: { ...process.env, DISPLAY: display, TERM: 'xterm-256color' },
+  });
+}

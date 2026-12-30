@@ -29,6 +29,7 @@ describe('OZWELL_COMPUTER_EXEC=false', () => {
     ['POST', '/api/v1/fs/mkdir', { path: '/tmp/a' }],
     ['POST', '/api/v1/fs/sign', { path: '/tmp/a' }],
     ['GET', '/api/v1/exec/jobs', undefined],
+    ['GET', '/api/v1/exec/shells', undefined],
     ['GET', '/api/v1/exec/jobs/j-000000000000', undefined],
     ['GET', '/api/v1/exec/jobs/j-000000000000/stream', undefined],
     ['DELETE', '/api/v1/exec/jobs/j-000000000000', undefined],
@@ -56,7 +57,7 @@ describe('OZWELL_COMPUTER_EXEC=false', () => {
     const transport = new StreamableHTTPClientTransport(new URL(base + '/mcp'), { requestInit: { headers: auth } });
     await client.connect(transport);
     const names = (await client.listTools()).tools.map((t) => t.name);
-    for (const n of ['run_command', 'read_file', 'write_file', 'set_cookie', 'get_cookies', 'delete_cookie']) expect(names).not.toContain(n);
+    for (const n of ['run_command', 'shell_session', 'read_file', 'write_file', 'set_cookie', 'get_cookies', 'delete_cookie']) expect(names).not.toContain(n);
     expect(names).toContain('screenshot');
     const r: any = await client.callTool({ name: 'launch_app', arguments: { command: 'xterm' } });
     expect(r.isError).toBe(true);

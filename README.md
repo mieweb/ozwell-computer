@@ -492,6 +492,22 @@ Firefox ESR to Chromium, and the package does the same for a kept copy of
 `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`; launchers someone edited
 are left alone.
 
+### Shared terminal sessions
+
+For a persistent shell, call `shell_session` with `{"action":"open","name":"build"}`.
+Keep the returned `shell_id`. Call `write` with that ID and a `text` value ending in
+`\n` to submit a command. Send `\u0003` to interrupt a foreground command. Pass
+the last `offset` to `read` or `write` for just the new output. An optional
+`wait_ms` waits for output, which may include a prompt or echoed input before the
+command finishes. A shell retains the last 32,768 UTF-16 code units. A stale
+offset returns `truncated: true`.
+
+Use `list` or `GET /api/v1/exec/shells` to see the names, originating agents and IDs.
+Each terminal keeps its own working directory and environment. Agents share the
+same OS account and can hand a terminal to another agent by ID. The computer
+keeps up to 16 shells across MCP reconnects. Use `close` to discard a terminal.
+A server restart or 30 minutes without a read or write ends the session.
+
 **Long-running commands:** `run_command` waits up to `wait_ms` (default 25 s, max 50 s,
 under typical 60 s MCP client timeouts). If the command finishes, it returns the result.
 Otherwise it returns `state: "running"` with a `job_id` and the command keeps going;
