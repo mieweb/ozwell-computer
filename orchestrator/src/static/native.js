@@ -21,10 +21,11 @@ const viewport = setupViewport({
   zoomLevel: el('zoomLevel'), pan: el('pan'), isControlling: () => controlling, focusInput: keyboard.focus,
 });
 
-async function relay(action, body, { keepalive = false, timeout = 12000 } = {}) {
+// Leave a delivery margin beyond the peer's 28-second request deadline.
+async function relay(action, body, { keepalive = false } = {}) {
   const response = await fetch(location.pathname + '/' + action, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
-    redirect: 'error', keepalive, signal: AbortSignal.timeout(timeout),
+    redirect: 'error', keepalive, signal: AbortSignal.timeout(30_000),
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   if (!response.ok) {
@@ -59,7 +60,7 @@ function release(s) {
   // A tab can be hidden before open returns its handle. Resume must wait for
   // that reservation too. Allow time for renewal, an operation and teardown.
   releasing = s.opening.then(({ viewer }) =>
-    relay('release', { viewer }, { keepalive: true, timeout: 30000 })).catch(() => {});
+    relay('release', { viewer }, { keepalive: true })).catch(() => {});
 }
 
 // Never leave a stale desktop visible, or dispatch queued keys into a new login.
