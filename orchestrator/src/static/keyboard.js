@@ -139,8 +139,9 @@ function setupKeyboard({ el, screen, isControlling, backend, send, available, re
     if (tray.hidden || !review.hidden || composing || e.isComposing || !isControlling()) return;
     const key = { deleteContentBackward: 'Backspace', deleteContentForward: 'Delete',
       insertLineBreak: 'Enter', insertParagraph: 'Enter' }[e.inputType];
-    if (!key || !e.cancelable) return;
-    e.preventDefault();
+    // A line break can also arrive as text. Deletion leaves the field empty.
+    if (!key || (key === 'Enter' && !e.cancelable)) return;
+    if (e.cancelable) e.preventDefault();
     send({ action: 'press', key });
   });
   input.addEventListener('input', e => {
