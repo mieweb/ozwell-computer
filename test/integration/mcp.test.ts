@@ -55,6 +55,22 @@ describe('MCP tools', () => {
     } finally { expect((await control('release', turn_id)).isError).toBeFalsy(); }
   });
 
+  it('keys desktop turns and job labels by the per-call agent identity', async () => {
+    const as = (agent_id: string) => ({ agent_id, agent_name: 'Builder' });
+    const grant: any = await client.callTool({ name: 'desktop_control', arguments: { action: 'acquire' }, _meta: as('worker-a') });
+    const { turn_id } = JSON.parse(grant.content[0].text);
+    try {
+      // Same connection and name, different agent: the turn isn't theirs.
+      const other: any = await client.callTool({ name: 'press_key', arguments: { key: 'Escape', turn_id }, _meta: as('worker-b') });
+      expect(other.content[0].text).toMatch(/changed hands/);
+      expect((await client.callTool({ name: 'press_key', arguments: { key: 'Escape', turn_id }, _meta: as('worker-a') })).isError).toBeFalsy();
+    } finally {
+      expect((await client.callTool({ name: 'desktop_control', arguments: { action: 'release', turn_id }, _meta: as('worker-a') })).isError).toBeFalsy();
+    }
+    const job: any = await client.callTool({ name: 'run_command', arguments: { command: 'true' }, _meta: as('worker-a') });
+    expect(JSON.parse(job.content[0].text)).toMatchObject({ agent: 'Builder', state: 'exited' });
+  });
+
   it('update_computer installs an announced update, or says why it cannot', async () => {
     const s = (await api('GET', '/api/v1/update')).body;
     const r: any = await client.callTool({ name: 'update_computer', arguments: {} });
