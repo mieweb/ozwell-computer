@@ -20,6 +20,15 @@ describe('background jobs (wait, then hand off)', () => {
     expect(v).toMatchObject({ state: 'exited', exit_code: 3, stdout: 'hi\n', stderr: 'err\n' });
   });
 
+  it('keeps the originating agent on disk after the caller disconnects', async () => {
+    const dir = join(root, 'labels');
+    const a = new Jobs(dir, ':0');
+    const ids = await Promise.all(['builder-1', 'builder-2', undefined].map(agent => a.start({ agent, command: 'echo ok' })));
+    const restarted = new Jobs(dir, ':0');
+    const views = await Promise.all(ids.map(id => restarted.wait(id, 5000)));
+    expect(views.map(v => v.agent)).toEqual(['builder-1', 'builder-2', null]);
+  });
+
   it('hands off a long command, then reports new output by offset and the final result', async () => {
     const id = await jobs.start({ command: 'echo one; sleep 1.5; echo two' });
     const first = await jobs.wait(id, 300);
@@ -179,10 +188,11 @@ describe('job events and the output stream route', () => {  const events = (stre
     const { app, desktop } = await makeApp({ exec: true, tokenFile: join(root, 'app', 'token') });
     const bus: BusEvent[] = [];
     desktop.bus.subscribe((ev) => bus.push(ev));
-    const headers = { authorization: 'Bearer secret-token' };
+    const headers = { authorization: 'Bearer secret-token', 'x-principal': JSON.stringify({ kind: 'agent', name: 'builder' }) };
     const start = await app.inject({ method: 'POST', url: '/api/v1/exec', headers, payload: { cmd: 'echo one; sleep 0.4; echo two >&2', wait_ms: 0 } });
     const id = start.json().job_id;
-    expect(bus.filter((e) => e.type === 'job')[0].data).toMatchObject({ job_id: id, state: 'running' });
+    expect(start.json().agent).toBe('builder');
+    expect(bus.filter((e) => e.type === 'job')[0].data).toMatchObject({ job_id: id, state: 'running', agent: 'builder' });
     const r = await app.inject({ url: `/api/v1/exec/jobs/${id}/stream`, headers });
     expect(r.headers['content-type']).toBe('text/event-stream');
     const evs = events(r.payload);

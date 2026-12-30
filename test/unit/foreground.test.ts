@@ -1,0 +1,46 @@
+import { describe, expect, it, vi } from 'vitest';
+import { foreground, foregroundTools } from '../../src/foreground.js';
+
+function acquire(f: ReturnType<typeof foreground>, name: string) {
+  const grant = f.control(name, 'acquire');
+  if (!('turn_id' in grant)) throw new Error('Expected an input turn');
+  return grant;
+}
+
+describe('cooperative desktop input', () => {
+  it('keeps click and type together, allows handoff and rejects late input', async () => {
+    const computer = {}, a = foreground(computer), b = foreground(computer);
+    const { turn_id } = acquire(a, 'Alice');
+    const calls: string[] = [];
+    await a.act('Alice', turn_id, async () => calls.push('click'));
+    expect(() => b.control('Bob', 'acquire')).toThrow(/in use/);
+    await expect(b.act('Bob', undefined, async () => calls.push('steal'))).rejects.toThrow(/in use/);
+    await a.act('Alice', turn_id, async () => calls.push('type'));
+    a.control('Alice', 'release', turn_id);
+    b.control('Bob', 'acquire');
+    await expect(a.act('Alice', turn_id, async () => calls.push('late'))).rejects.toThrow(/changed hands/);
+    expect(calls).toEqual(['click', 'type']);
+    for (const name of ['shell_session', 'browser_tab', 'command_output', 'screenshot']) expect(foregroundTools.has(name)).toBe(false);
+  });
+
+  it('honors human takeover, handles expiry and waits for admitted work', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = foreground({});
+      const grant = acquire(f, 'worker');
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      const inFlight = f.act('worker', grant.turn_id, () => pending);
+      f.interrupt();
+      vi.advanceTimersByTime(3000);
+      expect(() => acquire(f, 'worker')).toThrow(/in progress/);
+      finish();
+      await inFlight;
+      expect(() => f.control('worker', 'renew', grant.turn_id)).toThrow(/ended/);
+      const { turn_id } = acquire(f, 'worker');
+      vi.advanceTimersByTime(30000);
+      await expect(f.act('worker', turn_id, async () => {})).rejects.toThrow(/changed hands/);
+      await f.act('legacy', undefined, async () => {});
+    } finally { vi.useRealTimers(); }
+  });
+});

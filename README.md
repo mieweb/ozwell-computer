@@ -411,11 +411,12 @@ Point any MCP client at `http://host:8080/mcp` with header
 `Authorization: Bearer <token>`. Each session appears as an agent participant in the
 viewer.
 
-The tools are: `screenshot`, `click`, `double_click`, `move`, `drag`, `scroll`,
+The tools include `desktop_control`, `screenshot`, `click`, `double_click`, `move`, `drag`, `scroll`,
 `type_text`, `press_key`, `hotkey`, `list_windows`, `activate_window`, `launch_app`,
 `get_ui_tree`, `find_element`, `ui_action`, `get_clipboard`, `set_clipboard` and
 `update_computer`. When exec is enabled, `run_command`, `command_output`, `read_file`,
-`write_file`, `set_cookie`, `get_cookies` and `delete_cookie` are also available.
+`write_file`, `shell_session`, `browser_tab`, `set_cookie`, `get_cookies` and `delete_cookie`
+are also available.
 
 **Accessibility search:** `find_element` combines all supplied filters with AND.
 `name` and `description` match exactly (case-sensitive); `name_contains`,
@@ -433,6 +434,24 @@ to call `update_computer` before its next turn that uses the computer (it may fi
 current task first). The tool doesn't run a check itself. `update_computer` requests the
 upgrade (like `POST /api/v1/update/apply`) and returns at once; the server restarts once
 the update is installed, so tool calls fail briefly and should be retried.
+
+**Agent attribution.** On each MCP tool call, supply a stable `_meta.agent_id`
+(such as a UUID) and optional `_meta.agent_name` (defaults to the client name).
+The `browser_tab` and `shell_session` listings include the creator’s `agent` and
+`agent_id`. Only matching, nonempty IDs yield `mine: true`, even after reconnecting.
+Agents can still use each other’s tabs and shells by ID.
+
+**Shared browser tabs.** With exec enabled and Chromium running, use
+`browser_tab` with `{"action":"open","url":"https://example.org/"}` to create
+a background tab. Chromium labels each agent's tab group with its display name.
+Agents share the user's browser profile and sign-in.
+
+Use `{"action":"list"}` to see each `tab_id`, opening agent, URL and load status.
+Once the tab is complete, send `read`, `click` or `fill` with that ID and a CSS
+`selector` in the main document. A read without a selector returns the page text.
+Fill takes a text `value`. These operations send DOM events without switching the
+foreground tab. Sites that require native input may need desktop control. Use
+`navigate` with a URL or `close` with the same ID. IDs expire on browser restart.
 
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
 /api/v1/browser/cookies`) read and change the cookies of the desktop's Chromium, so an agent
@@ -492,11 +511,32 @@ Firefox ESR to Chromium, and the package does the same for a kept copy of
 `/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`; launchers someone edited
 are left alone.
 
+### Shared terminal sessions
+
+For a persistent shell, call `shell_session` with `{"action":"open","name":"build"}`.
+Keep the returned `shell_id`. Call `write` with that ID and a `text` value ending in
+`\n` to submit a command. Send `\u0003` to interrupt a foreground command. Pass
+the last `offset` to `read` or `write` for just the new output. An optional
+`wait_ms` waits for output, which may include a prompt or echoed input before the
+command finishes. A shell retains the last 32,768 UTF-16 code units. A stale
+offset returns `truncated: true`.
+
+The viewer’s **Jobs** tab shows shell names, originating agents and status. Use
+`list` or `GET /api/v1/exec/shells` to see the full IDs.
+Each terminal keeps its own working directory and environment. Agents share the
+same OS account and can hand a terminal to another agent by ID. The computer
+keeps up to 16 shells across MCP reconnects. Use `close` to discard a terminal.
+A server restart or 30 minutes without a read or write ends the session.
+
 **Long-running commands:** `run_command` waits up to `wait_ms` (default 25 s, max 50 s,
 under typical 60 s MCP client timeouts). If the command finishes, it returns the result.
 Otherwise it returns `state: "running"` with a `job_id` and the command keeps going;
 `command_output(job_id)` waits again and returns new output (pass the returned offsets)
 or the final result, and `cancel: true` stops it. `timeout_ms` (default 1 h) kills it.
+The Jobs panel, job results and events show the initiating `agent` when known. MCP
+uses the client name (`X-Ozwell-Agent-Name` through Orchestrator). HTTP callers can
+supply `X-Principal` with `kind` set to `agent` and a `name`. Give concurrent workers
+distinct names. The label is for attribution only. All agents share the computer.
 Jobs run detached under `/var/lib/ozwell-computer/jobs/`, survive server restarts, and
 are removed 24 h after finishing. Over HTTP, `POST /api/v1/exec` with `wait_ms` returns
 `202` and a `job_id` for `GET`/`DELETE /api/v1/exec/jobs/:id`; `GET /api/v1/exec/jobs`

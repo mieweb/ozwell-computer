@@ -5,11 +5,13 @@ import { dirname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { parsePrincipal } from '../presence/index.js';
 import { ApiError } from '../errors.js';
 import type { AppContext } from '../server.js';
 import { runCommand, type ExecRequest } from '../process/exec.js';
 import { MAX_WAIT_MS, jobsFor, summarize, type JobOffsets, type JobView } from '../process/jobs.js';
-import { loadPty } from '../process/pty.js';
+import { shellsFor } from '../process/shells.js';
+import { loadPty, spawnTerminal } from '../process/pty.js';
 import { parseRange, safePath, signedUrl, verifySignature, type SignMethod } from '../fs/index.js';
 import { deriveKey, generateToken } from '../auth/token.js';
 import { closeIfUnresponsive } from '../liveness.js';
@@ -118,7 +120,9 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     if (body.wait_ms !== undefined && !stream) {
       // Wait, then hand off: 200 with the result if it finished, else 202 with a job to poll.
       const shell = body.shell ?? !body.args?.length;
-      const id = await jobs.start({ command: body.cmd, args: shell ? undefined : body.args ?? [], cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
+      const caller = parsePrincipal(req.headers['x-principal']);
+      const agent = caller?.kind === 'agent' ? caller.name : undefined;
+      const id = await jobs.start({ agent, command: body.cmd, args: shell ? undefined : body.args ?? [], cwd: body.cwd, env: body.env, timeout_ms: body.timeout_ms, stdin: body.stdin });
       const v = await jobs.wait(id, body.wait_ms);
       return reply.code(v.state === 'running' ? 202 : 200).send(v);
     }
@@ -263,6 +267,21 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
     },
   }, async (req) => jobs.cancel((req.params as any).id));
 
+  const shells = shellsFor(desktop);
+  app.addHook('onClose', async () => shells.dispose());
+  app.get('/api/v1/exec/shells', {
+    preHandler: gate,
+    schema: {
+      tags: ['exec'], summary: 'List agent terminals without their output',
+      response: { 200: record('Open and recently exited terminals', {
+        shells: prop('array', 'Terminal sessions', { items: record('A terminal', {
+          shell_id: prop('string', 'Terminal ID'), name: prop('string', 'Terminal name'), agent: prop('string', 'Agent that opened it'),
+          state: prop('string', 'running or exited'), exit_code: prop(['integer', 'null'], 'Exit status when available'),
+        }) }),
+      }), ...errors },
+    },
+  }, async () => ({ shells: shells.list() }));
+
   app.get('/api/v1/pty', { websocket: true, preHandler: gate, schema: { hide: true } }, async (socket, req) => {
     const pty = await loadPty();
     if (!pty) {
@@ -271,13 +290,9 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
       return;
     }
     const q = req.query as Record<string, string>;
-    const shell = q.shell || process.env.SHELL || '/bin/bash';
     // A client that vanished without closing would otherwise keep its shell running.
     closeIfUnresponsive(socket);
-    const term = pty.spawn(shell, [], {
-      name: 'xterm-256color', cols: Number(q.cols) || 80, rows: Number(q.rows) || 24,
-      cwd: q.cwd || process.env.HOME || '/', env: { ...process.env, DISPLAY: desktop.x.displayName, TERM: 'xterm-256color' },
-    });
+    const term = spawnTerminal(pty, desktop.x.displayName, q);
     term.onData((d: string) => { if (socket.readyState === 1) socket.send(d); });
     term.onExit(({ exitCode }: { exitCode: number }) => {
       if (socket.readyState === 1) { socket.send(JSON.stringify({ exit: exitCode })); socket.close(1000); }

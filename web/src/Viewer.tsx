@@ -282,7 +282,7 @@ export function Viewer({ serverViewOnly, exec }: { serverViewOnly: boolean; exec
         {exec && (
           <TabsList aria-label="View" className="shrink-0 p-0.5">
             <TabsTrigger value="desktop" className="px-2 py-0.5">Desktop</TabsTrigger>
-            <TabsTrigger value="jobs" className="px-2 py-0.5" title="Background commands started through the API or MCP">
+            <TabsTrigger value="jobs" className="px-2 py-0.5" title="Background commands and agent shells">
               {running ? `Jobs (${running})` : 'Jobs'}
             </TabsTrigger>
           </TabsList>

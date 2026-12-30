@@ -1,3 +1,4 @@
+import { foreground, foregroundTools } from '../foreground.js';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -8,6 +9,7 @@ import { z } from 'zod';
 import type { AppContext } from '../server.js';
 import { ApiError, toApiError } from '../errors.js';
 import type { Principal } from '../presence/index.js';
+import { shellsFor } from '../process/shells.js';
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS, jobsFor, present } from '../process/jobs.js';
 import { safePath } from '../fs/index.js';
 import { launchDetached } from '../routes/windows.js';
@@ -68,10 +70,20 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       'When a tool result says an update is available, call update_computer at the next break in your work.',
   });
 
+  // Agents can share a connection. The session ID and display name are not agent IDs.
+  const caller = (meta?: Record<string, unknown>) => {
+    const id = typeof meta?.agent_id === 'string' ? meta.agent_id.trim() : '';
+    const name = typeof meta?.agent_name === 'string' ? meta.agent_name.trim().slice(0, 64) : '';
+    return { agent: name || principal().name || 'agent', agent_id: id && id.length <= 256 ? id : null };
+  };
+
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
   (mcp as any).registerTool = (name: string, config: unknown, cb: (...a: any[]) => Promise<ToolResult>) =>
-    register(name, config, async (...a: any[]) => {
+    register(name, foregroundTools.has(name) ? {
+      ...(config as object),
+      inputSchema: { ...(config as { inputSchema: object }).inputSchema, turn_id: z.uuid().optional().describe('Current desktop_control turn_id for shared interactions.') },
+    } : config, async (...a: any[]) => {
       const p = principal();
       // The callback's last argument is the request context (params._meta, HTTP headers).
       const extra = a.at(-1) as { _meta?: unknown; requestInfo?: { headers?: Record<string, unknown> } } | undefined;
@@ -81,7 +93,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       // instance.callTool span) or the HTTP request's span.
       const meta = extra?._meta as { traceparent?: unknown } | undefined;
       const r = await tracer.withSpan(`mcp.tool ${name}`, { 'mcp.tool.name': name }, async (span) => {
-        const res = await cb(...a);
+        let res: ToolResult;
+        if (foregroundTools.has(name)) {
+          const { turn_id, ...input } = a[0];
+          res = await wrap(() => foreground(desktop).act(p.name ?? 'agent', turn_id, () => cb(input, ...a.slice(1))));
+        } else res = await cb(...a);
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
         return res;
@@ -90,6 +106,11 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       const notice = updateNotice(ctx.updater?.cached() ?? null);
       return notice ? { ...r, content: [...r.content, { type: 'text', text: notice }] } : r;
     });
+
+  mcp.registerTool('desktop_control', {
+    description: 'Reserve shared mouse, keyboard and focus before a multi-step task. Acquire, observe, pass turn_id to every input, verify and release. Renew before 30 seconds. Human input interrupts. Shells and background tabs work independently.',
+    inputSchema: { action: z.enum(['status', 'acquire', 'renew', 'release']), turn_id: z.uuid().optional() },
+  }, async a => wrap(async () => text(foreground(desktop).control(principal().name ?? 'agent', a.action, a.turn_id))));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +
@@ -221,7 +242,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe(`How long to wait before handing off (default ${DEFAULT_WAIT_MS}, max ${MAX_WAIT_MS})`),
       },
     }, async (a) => wrap(async () => {
-      const id = await jobs.start({ command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
+      const id = await jobs.start({ agent: principal().name, command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
       return text(present(await jobs.wait(id, a.wait_ms ?? DEFAULT_WAIT_MS)));
     }));
     mcp.registerTool('command_output', {
@@ -236,6 +257,21 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
     }, async (a) => wrap(async () => {
       if (a.cancel) return text(present(await jobs.cancel(a.job_id)));
       return text(present(await jobs.wait(a.job_id, a.wait_ms ?? DEFAULT_WAIT_MS, { stdout: a.stdout_offset, stderr: a.stderr_offset })));
+    }));
+    mcp.registerTool('shell_session', {
+      description: 'Open a persistent interactive shell or list shared shells. Use shell_id to read, write or close one. ' +
+        'Each shell keeps its own environment and working directory. All agents share the account and files. ' +
+        'Pass the returned offset to read newer output. Close when done. Idle shells expire after 30 minutes.',
+      inputSchema: {
+        action: z.enum(['open', 'list', 'read', 'write', 'close']),
+        shell_id: z.string().optional(), name: z.string().trim().min(1).max(64).optional(), cwd: z.string().optional(),
+        text: z.string().min(1).max(16384).optional().describe('Terminal input. Include a newline to submit a command or send Ctrl+C to interrupt.'),
+        offset: z.number().int().nonnegative().optional(),
+        wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('Wait for new output, not command completion (default 0)'),
+      },
+    }, async (a, { _meta }) => wrap(async () => {
+      const { agent, agent_id } = caller(_meta);
+      return text(await shellsFor(desktop).call(agent, a, agent_id));
     }));
     mcp.registerTool('read_file', {
       description: 'Read a text file (up to 1 MiB).',
@@ -256,9 +292,32 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
       return text({ ok: true, path: p, bytes: Buffer.byteLength(a.content) });
     }));
 
-    // Cookies in the desktop's Chromium (e.g. credentials to sign it in), through its extension.
+    // Shared tabs and cookies in the desktop's Chromium, through its extension.
     const bridge = () => needBridge(ctx.browser);
     const running = 'Chromium must be running (launch_app "chromium"; a call waits up to 10 s for it to start). ';
+    mcp.registerTool('browser_tab', {
+      description: 'Work in the shared Chromium profile without selecting a tab. ' + running +
+        'Open creates a background tab labelled with the agent name. List returns tab IDs and loading status. ' +
+        'Wait for complete before read, click or fill. Target an explicit tab_id for all actions except list and open. ' +
+        'Read returns up to 16,000 characters. Click and fill use DOM events in the main frame.',
+      inputSchema: {
+        action: z.enum(['list', 'open', 'navigate', 'read', 'click', 'fill', 'close']),
+        tab_id: z.string().min(1).max(64).optional(),
+        url: z.string().max(8192).optional().describe('HTTP(S) URL for open or navigate'),
+        selector: z.string().trim().min(1).max(4096).optional().describe('CSS selector for click or fill, optional for read'),
+        value: z.string().max(65536).optional().describe('Text for fill'),
+      },
+    }, async (a, { _meta }) => wrap(async () => {
+      if (a.action !== 'list' && a.action !== 'open' && !a.tab_id) throw new ApiError('invalid_request', 'tab_id is required');
+      if (a.action === 'open' || a.action === 'navigate') {
+        const url = a.url && URL.parse(a.url);
+        if (!url || !['http:', 'https:'].includes(url.protocol)) throw new ApiError('invalid_request', 'An HTTP(S) URL is required');
+        a.url = url.href;
+      }
+      if (['click', 'fill'].includes(a.action) && !a.selector) throw new ApiError('invalid_request', 'selector is required');
+      if (a.action === 'fill' && a.value === undefined) throw new ApiError('invalid_request', 'value is required');
+      return text(await bridge().call('browser.tab', { ...a, ...caller(_meta) }));
+    }));
     const domain = z.string().min(1).describe('".example.com" for a domain cookie (also sent to subdomains), "example.com" for a host-only cookie');
     mcp.registerTool('set_cookie', {
       description: 'Set a cookie in the desktop\'s Chromium, e.g. a session credential so its pages are signed in. Creates or replaces the ' +

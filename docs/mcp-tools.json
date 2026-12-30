@@ -1,6 +1,33 @@
 {
   "tools": [
     {
+      "name": "desktop_control",
+      "description": "Reserve shared mouse, keyboard and focus before a multi-step task. Acquire, observe, pass turn_id to every input, verify and release. Renew before 30 seconds. Human input interrupts. Shells and background tabs work independently.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "acquire",
+              "renew",
+              "release"
+            ]
+          },
+          "turn_id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
       "name": "screenshot",
       "description": "Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. Set ocr to also get the text in the image as an extra text item.",
       "inputSchema": {
@@ -85,6 +112,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -131,6 +164,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -170,6 +209,12 @@
           "window": {
             "description": "Window id for space=window|normalized",
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -235,6 +280,12 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 5000
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -289,6 +340,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -313,6 +370,12 @@
               "keystrokes",
               "paste"
             ]
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -341,6 +404,12 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 50
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -362,6 +431,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -387,6 +462,12 @@
         "properties": {
           "window": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -409,6 +490,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -510,6 +597,12 @@
           },
           "value": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -537,6 +630,12 @@
         "properties": {
           "text": {
             "type": "string"
+          },
+          "turn_id": {
+            "description": "Current desktop_control turn_id for shared interactions.",
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
           }
         },
         "required": [
@@ -620,6 +719,57 @@
       }
     },
     {
+      "name": "shell_session",
+      "description": "Open a persistent interactive shell or list shared shells. Use shell_id to read, write or close one. Each shell keeps its own environment and working directory. All agents share the account and files. Pass the returned offset to read newer output. Close when done. Idle shells expire after 30 minutes.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "open",
+              "list",
+              "read",
+              "write",
+              "close"
+            ]
+          },
+          "shell_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "text": {
+            "description": "Terminal input. Include a newline to submit a command or send Ctrl+C to interrupt.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "wait_ms": {
+            "description": "Wait for new output, not command completion (default 0)",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 50000
+          }
+        },
+        "required": [
+          "action"
+        ]
+      }
+    },
+    {
       "name": "read_file",
       "description": "Read a text file (up to 1 MiB).",
       "inputSchema": {
@@ -652,6 +802,52 @@
         "required": [
           "path",
           "content"
+        ]
+      }
+    },
+    {
+      "name": "browser_tab",
+      "description": "Work in the shared Chromium profile without selecting a tab. Chromium must be running (launch_app \"chromium\"; a call waits up to 10 s for it to start). Open creates a background tab labelled with the agent name. List returns tab IDs and loading status. Wait for complete before read, click or fill. Target an explicit tab_id for all actions except list and open. Read returns up to 16,000 characters. Click and fill use DOM events in the main frame.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "list",
+              "open",
+              "navigate",
+              "read",
+              "click",
+              "fill",
+              "close"
+            ]
+          },
+          "tab_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "description": "HTTP(S) URL for open or navigate",
+            "type": "string",
+            "maxLength": 8192
+          },
+          "selector": {
+            "description": "CSS selector for click or fill, optional for read",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "value": {
+            "description": "Text for fill",
+            "type": "string",
+            "maxLength": 65536
+          }
+        },
+        "required": [
+          "action"
         ]
       }
     },

@@ -240,6 +240,19 @@ describe('noVNC viewer', () => {
     await exec('rm -f ~/.config/ozwell-computer/color-scheme');
   });
 
+  it('the jobs tab identifies agent shells and removes closed sessions', async () => {
+    const page = await openViewer();
+    const shells = [{ shell_id: '12345678-9abc', name: 'build', agent: 'builder', state: 'running', exit_code: null }];
+    await page.route('**/api/v1/exec/shells', route => route.fulfill({ json: { shells } }));
+    await page.click('#tab-jobs');
+    const row = page.locator('#jobs-list li[title="12345678-9abc"]');
+    await row.waitFor({ timeout: 5000 });
+    expect(await row.innerText()).toMatch(/running\s*builder\s*build\s*12345678/);
+    shells.pop();
+    await row.waitFor({ state: 'detached', timeout: 5000 });
+    await page.context().close();
+  });
+
   it('the jobs tab streams a background command\'s output and cancels it', async () => {
     const start = await (await fetch(`${URL_}/api/v1/exec`, {
       method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
