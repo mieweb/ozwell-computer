@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import { expect, it, vi } from 'vitest';
 import { buildServer } from '../src/server.ts';
 import { DeviceHub } from '../src/device-hub.ts';
@@ -51,7 +52,13 @@ for (const [kind, url] of Object.entries({ memory: ':memory:', postgres: process
         headers: { authorization: 'Bearer ' + token } });
       expect((await dispatch('fixture')).statusCode).toBe(401);
       await expect(c.hub.request('other', d.id, cmd)).rejects.toMatchObject({ statusCode: 404 });
-      expect(await c.hub.request(owner, d.id, cmd)).toBe('helper');
+      const outbound = vi.spyOn(http, 'request');
+      try {
+        expect(await c.hub.request(owner, d.id, cmd)).toBe('helper');
+        expect(outbound).toHaveBeenCalledWith(b.origin + peerPath, expect.objectContaining({
+          timeout: 663_000, signal: expect.any(AbortSignal),
+        }), expect.any(Function));
+      } finally { outbound.mockRestore(); }
       await expect(c.hub.request(owner, d.id, { ...cmd, name: 'click' })).rejects.toMatchObject({ reason: 'completion_unknown' });
       await connect(a.origin, d);
       await vi.waitFor(async () => expect(await c.hub.request(owner, d.id, cmd)).toBe('run_command'));

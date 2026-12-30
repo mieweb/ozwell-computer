@@ -1,3 +1,6 @@
+import http from 'node:http';
+import https from 'node:https';
+import { json } from 'node:stream/consumers';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { type Command, type DeviceHub, uncertain, maxFrame } from './device-hub.ts';
@@ -47,13 +50,19 @@ export async function forward(peers: Peers, node: string, owner: string, id: str
   const body = JSON.stringify({ owner, id, generation, command, timeout });
   if (Buffer.byteLength(body) > maxFrame) throw new DeviceError('limit_exceeded', 'Device command too large', 413);
   try {
-    const r = await fetch(origin + peerPath, {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token },
-      body, signal: AbortSignal.timeout(timeout + 3000), redirect: 'error',
+    // A peer can wait eleven minutes for a result. fetch limits the header wait to five.
+    const transport = origin.startsWith('https:') ? https : http;
+    const deadline = timeout + 3000;
+    const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      transport.request(origin + peerPath, {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + peers.token },
+        timeout: deadline, signal: AbortSignal.timeout(deadline),
+      }, resolve).on('error', reject).end(body);
     });
-    const data = await r.json() as { result?: unknown; error?: { reason: string; message: string } };
-    if (r.ok && Object.hasOwn(data, 'result')) return data.result;
-    if (r.status < 500 && data.error?.reason) throw new DeviceError(data.error.reason, data.error.message, r.status);
+    const status = response.statusCode ?? 500;
+    const data = await json(response) as { result?: unknown; error?: { reason: string; message: string } };
+    if (status === 200 && Object.hasOwn(data, 'result')) return data.result;
+    if (status >= 400 && status < 500 && data.error?.reason) throw new DeviceError(data.error.reason, data.error.message, status);
   } catch (error) {
     if (error instanceof DeviceError) throw error;
   }
