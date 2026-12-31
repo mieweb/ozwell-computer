@@ -393,6 +393,14 @@ describe('browser cookie API', () => {
     expect(r.json().error).toEqual({ reason: 'invalid_request', message: 'Chromium: Permission denied to set cookie' });
   });
 
+  it('says to restart Chromium when its extension predates a method', async () => {
+    await connected();
+    cr.fail = 'unknown method cookies.set';
+    const r = await req('PUT', '/api/v1/browser/cookies', { name: 'a', value: 'b', domain: 'example.com' });
+    expect(r.statusCode).toBe(404);
+    expect(r.json().error).toMatchObject({ reason: 'target_unavailable', message: expect.stringMatching(/older ozwell-computer extension.*Restart Chromium/) });
+  });
+
   it('fails calls that Chromium does not answer, or drops', async () => {
     await connected();
     cr.silent = true;

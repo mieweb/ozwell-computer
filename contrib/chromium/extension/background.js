@@ -1,4 +1,8 @@
 'use strict';
+// make install stamps a hash of the extension's files here and into the manifest's
+// version_name. browser.info reports it, so the server can tell when Chromium is still
+// running a cached older copy (see /etc/chromium.d/ozwell-computer).
+const BUILD = '@BUILD@';
 importScripts('tabs.js');
 // Answers the ozwell-computer server's requests (src/browser/bridge.ts), which arrive
 // through the native messaging host Chromium starts for us (src/browser/native-host.ts).
@@ -26,7 +30,7 @@ async function browserInfo() {
     const brand = fullVersionList.find((b) => b.brand === 'Chromium') || fullVersionList.find((b) => /Chrome/.test(b.brand));
     if (brand) ({ brand: name, version } = brand);
   }
-  return { name, version, profile: await profileId() };
+  return { name, version, profile: await profileId(), build: BUILD };
 }
 
 const METHODS = {
