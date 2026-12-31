@@ -35,6 +35,11 @@ register without advertising this capability. The browser starts in view
 mode. **Enable control** sends input if the computer allows it. Press Escape
 to stop input, or pause to hide the image and release the reservation.
 
+On a phone or tablet, enable control and use the desktop like a trackpad.
+Drag one finger to move the ring. Lift and drag again to move farther. Tap
+anywhere in the viewer to click at the center of the ring. Pinch to zoom or
+slide two fingers to pan without sending input. A mouse still clicks directly.
+
 Any replica can serve the page. Requests go to the replica holding the
 connector, which validates the signed-in owner, viewer handle, sequence and
 screen geometry. A reconnect ends that viewing session. Reopen the desktop
