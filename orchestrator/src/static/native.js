@@ -10,6 +10,7 @@ const maxPending = 24;
 let session;
 let releasing;
 let controlling = false;
+let touchControl = navigator.maxTouchPoints > 0;
 const keyboard = setupKeyboard({
   el, screen, isControlling: () => controlling, backend: () => session?.backend,
   batchSize: textBatch, available: () => maxPending - session.queue.length,
@@ -17,7 +18,8 @@ const keyboard = setupKeyboard({
   release: releaseControl,
 });
 const viewport = setupViewport({
-  viewport: el('viewport'), screen, fit: el('fit'), zoomIn: el('zoomIn'), zoomOut: el('zoomOut'),
+  viewport: el('viewport'), screen, cursor: el('cursor'), fit: el('fit'), zoomIn: el('zoomIn'), zoomOut: el('zoomOut'),
+  sendPointer,
   zoomLevel: el('zoomLevel'), pan: el('pan'), isControlling: () => controlling, focusInput: keyboard.focus,
 });
 
@@ -43,10 +45,12 @@ function setControl(on) {
   document.body.classList.toggle('controlling', on);
   control.setAttribute('aria-pressed', String(on));
   control.querySelector('span').textContent = on ? 'Release control' : session?.canControl === false ? 'View only' : 'Enable control';
-  el('status').textContent = on ? 'Open Keyboard to paste. Pinch to zoom. Esc to release.' :
+  const touch = on && touchControl;
+  el('status').textContent = touch ? 'Drag to move the pointer. Tap to click there. Pinch to zoom.' :
+    on ? 'Open Keyboard to paste. Pinch to zoom. Esc to release.' :
     session?.canControl ? 'Viewing only. Enable control to use your mouse and keyboard.' : 'View only';
   keyboard.setControl(on);
-  viewport.refresh();
+  viewport.setControl(touch);
 }
 
 function releaseControl() {
@@ -187,6 +191,10 @@ function pointer(e, event) {
   const box = screen.getBoundingClientRect();
   const x = clamp(Math.floor((e.clientX - box.left) * screen.width / box.width), 0, screen.width - 1);
   const y = clamp(Math.floor((e.clientY - box.top) * screen.height / box.height), 0, screen.height - 1);
+  viewport.mouse(x, y);
+  sendPointer(x, y, event);
+}
+function sendPointer(x, y, event) {
   enqueue('pointer', { ...event, x, y, space: 'screenshot', screenshot_id: session.image });
 }
 
@@ -211,6 +219,7 @@ screen.addEventListener('wheel', e => {
   const lines = delta => Math.sign(delta) * clamp(Math.round(Math.abs(delta) / (e.deltaMode ? 1 : 45)), 1, 20);
   pointer(e, { action: 'scroll', dx: lines(e.deltaX), dy: lines(e.deltaY) });
 }, { passive: false });
+control.onpointerdown = e => { touchControl = e.pointerType === 'touch'; };
 control.onclick = () => controlling ? releaseControl() : setControl(true);
 pause.onclick = () => stop();
 retry.onclick = start;

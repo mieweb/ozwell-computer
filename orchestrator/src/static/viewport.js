@@ -1,6 +1,6 @@
 // Only the canvas's presentation changes. Its pixel buffer and the screenshot
 // ID used for remote input stay intact while the user navigates the image.
-function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan, isControlling, focusInput }) {
+function setupViewport({ viewport, screen, cursor, fit, zoomIn, zoomOut, zoomLevel, pan, isControlling, focusInput, sendPointer }) {
   const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
   const pointers = new Map();
   let width = 0, height = 0, imageWidth = 0, imageHeight = 0;
@@ -12,6 +12,30 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
   const atFit = () => Math.abs(scale - fitted) < 0.00001;
   const canPan = () => scale > fitted + 0.00001;
 
+  // Keep fractional screenshot coordinates between strokes. The dot and the
+  // command use the same rounded pixel, even after a zoom or rotation.
+  let target;
+  function placeCursor() {
+    if (cursor.hidden || !width) return;
+    target ??= { x: (width / 2 - left) / scale, y: (height / 2 - top) / scale };
+    const bound = (v, offset, size, pixels) => clamp(v, Math.max(0, Math.ceil(-offset / scale - 0.5)),
+      Math.min(pixels - 1, Math.floor((size - offset) / scale - 0.5)));
+    target.x = bound(target.x, left, width, imageWidth);
+    target.y = bound(target.y, top, height, imageHeight);
+    cursor.style.left = (left + (Math.round(target.x) + 0.5) * scale) + 'px';
+    cursor.style.top = (top + (Math.round(target.y) + 0.5) * scale) + 'px';
+  }
+  function setControl(touch) {
+    cancelGesture();
+    target = undefined;
+    cursor.hidden = !touch;
+    refresh();
+    placeCursor();
+  }
+  function mouse(x, y) {
+    target = { x, y };
+    cursor.hidden = true;
+  }
   function paint() {
     const edge = (offset, space) => space > 0 ? space / 2 : clamp(offset, space, 0);
     left = edge(left, width - imageWidth * scale);
@@ -28,6 +52,7 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
     if (pan.disabled) panMode = false;
     pan.setAttribute('aria-pressed', String(panMode));
     viewport.classList.toggle('panning', panMode);
+    placeCursor();
   }
 
   function draggingState(value) {
@@ -65,6 +90,7 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
     const wasFit = !width || atFit();
     width = w;
     height = h;
+    if (screen.width !== imageWidth || screen.height !== imageHeight) target = undefined;
     imageWidth = screen.width;
     imageHeight = screen.height;
     fitted = Math.min(width / imageWidth, height / imageHeight);
@@ -105,7 +131,7 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
   fit.onclick = button(() => zoom(atFit() ? 1 : fitted));
   zoomIn.onclick = button(() => zoom(scale * 1.25));
   zoomOut.onclick = button(() => zoom(scale / 1.25));
-  pan.onclick = button(() => { panMode = !panMode; paint(); });
+  pan.onclick = button(() => { cancelGesture(); panMode = !panMode; paint(); });
 
   const listen = (type, listener) => viewport.addEventListener(type, listener, { capture: true, passive: false });
   function consume(e) {
@@ -143,40 +169,51 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
   });
   listen('gestureend', e => { consume(e); safariScale = 0; });
 
-  // Cancel the mouse focus change, including one synthesized from a tap.
-  // Canceling the first touch's pointerdown would also lose clicks in WebKit.
+  // Handle touch taps here and suppress the browser's follow-up click at the finger.
   listen('mousedown', e => { if (isControlling()) e.preventDefault(); });
   listen('pointerdown', e => {
     if (!width) return;
-    if (!pointers.size) suppressClick = false;
     const touch = e.pointerType === 'touch';
+    if (!pointers.size) suppressClick = touch;
     const hand = panMode || e.button === 1 || !isControlling();
     if (!touch && !hand) return;
-    if (hand || pointers.size) consume(e);
-    else e.stopPropagation();
+    consume(e);
     const { x, y } = location(e);
-    pointers.set(e.pointerId, { x, y, startX: x, startY: y });
+    const trackpad = !hand && !pointers.size;
+    if (trackpad) {
+      cursor.hidden = false;
+      placeCursor();
+    }
+    // A remaining finger after a pinch continues to pan until all fingers lift.
+    for (const point of pointers.values()) point.trackpad = false;
+    pointers.set(e.pointerId, { x, y, startX: x, startY: y, trackpad, down: e.timeStamp });
     e.target.setPointerCapture(e.pointerId);
     if (pointers.size === 2) startPinch();
     if (hand || pointers.size > 1) draggingState(true);
   });
-  listen('pointermove', e => {
+  function move(e) {
     const point = pointers.get(e.pointerId);
     if (!point) {
-      if (panMode || dragging) consume(e);
+      if (panMode || pointers.size) consume(e);
       return;
     }
     const { x, y } = location(e);
-    if (!dragging && Math.hypot(x - point.startX, y - point.startY) < 6) {
+    if (!dragging && Math.hypot(x - point.startX, y - point.startY) < 4) {
       e.stopPropagation();
       return;
     }
     consume(e);
     draggingState(true);
     const dx = x - point.x, dy = y - point.y;
+    if (!dx && !dy) return;
     point.x = x;
     point.y = y;
-    if (pinch) {
+    if (point.trackpad) {
+      target.x += dx / scale;
+      target.y += dy / scale;
+      placeCursor();
+      sendPointer(Math.round(target.x), Math.round(target.y), { action: 'move' });
+    } else if (pinch) {
       const center = pair();
       zoom(pinch.ratio * center.distance, center.x, center.y, pinch.x, pinch.y);
     } else {
@@ -184,9 +221,19 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
       top += dy;
       paint();
     }
-  });
+  }
+  listen('pointermove', move);
   function end(e) {
-    if (!pointers.delete(e.pointerId)) return;
+    const point = pointers.get(e.pointerId);
+    if (!point) return;
+    if (point.trackpad && e.type === 'pointerup' && isControlling()) {
+      move(e);
+      if (!dragging && target && e.timeStamp - point.down < 500) {
+        focusInput();
+        sendPointer(Math.round(target.x), Math.round(target.y), { action: 'click', button: 'left' });
+      }
+    }
+    pointers.delete(e.pointerId);
     if (e.type !== 'pointerup') suppressClick = true;
     if (pointers.size >= 2) startPinch();
     else pinch = undefined;
@@ -194,10 +241,10 @@ function setupViewport({ viewport, screen, fit, zoomIn, zoomOut, zoomLevel, pan,
   }
   for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) listen(type, end);
   for (const type of ['click', 'auxclick', 'contextmenu']) listen(type, e => {
-    if (panMode || suppressClick) consume(e);
+    if (panMode || suppressClick || e.pointerType === 'touch') consume(e);
   });
   window.addEventListener('blur', cancelGesture);
   new ResizeObserver(refresh).observe(viewport);
   reset();
-  return { refresh, reset, isPanning: () => panMode || dragging };
+  return { refresh, reset, setControl, mouse, isPanning: () => panMode || dragging };
 }

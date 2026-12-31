@@ -41,7 +41,10 @@ export function viewerHtml() {
   </nav>
 </header>
 <main>
-  <div id="viewport" hidden><canvas id="screen" tabindex="-1" aria-label="Shared desktop" aria-describedby="status"></canvas></div>
+  <div id="viewport" hidden>
+    <canvas id="screen" tabindex="-1" aria-label="Shared desktop" aria-describedby="status"></canvas>
+    <span id="cursor" aria-hidden="true" hidden></span>
+  </div>
   <section id="notice">
     <h2 id="title">Connecting to desktop…</h2>
     <p id="message"></p>

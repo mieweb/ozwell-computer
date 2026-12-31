@@ -36,6 +36,12 @@ main { overflow: auto; }
 #viewport { position: relative; overflow: hidden; overflow: clip; touch-action: none; }
 #screen { position: absolute; top: 0; left: 0; transform-origin: 0 0; display: block; outline: 0; touch-action: none; }
 .controlling #screen { touch-action: none; cursor: crosshair; box-shadow: inset 0 0 0 2px var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
+#cursor {
+  position: absolute; pointer-events: none; transform: translate(-50%, -50%);
+  display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  border: 2px solid var(--accent); box-shadow: 0 0 0 1px #0b1014, inset 0 0 0 1px #0b1014;
+}
+#cursor::after { content: ""; width: 4px; height: 4px; border-radius: 50%; background: white; box-shadow: 0 0 0 1px #0b1014; }
 #viewport.panning, #viewport.panning #screen { cursor: grab; }
 #viewport.dragging, #viewport.dragging #screen { cursor: grabbing; }
 .zoom, .keyrow, .keygroup, #review { display: flex; align-items: center; gap: 6px; }
