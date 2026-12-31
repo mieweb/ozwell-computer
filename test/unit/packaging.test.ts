@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -303,6 +303,32 @@ describe('desktop session', () => {
     expect(mk).toContain('$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer\n');
     expect(read('contrib/chromium/flags')).toMatch(/^export CHROMIUM_FLAGS="\$CHROMIUM_FLAGS --no-first-run --password-store=basic --hide-crash-restore-bubble"$/m);
     expect(read('Dockerfile')).not.toMatch(/chromium/i);
+    // The extension carries a hash of itself, so the server and the start hook can tell a
+    // cached older copy from the installed one.
+    expect(read('contrib/chromium/extension/background.js')).toContain("const BUILD = '@BUILD@';");
+    expect(read('contrib/chromium/extension/manifest.json')).toContain('"version_name": "@BUILD@"');
+    expect(mk).toContain('sed -i "s|@BUILD@|$$(cat contrib/chromium/extension/* | sha256sum | cut -c1-12)|" $(CR_EXT)/background.js $(CR_EXT)/manifest.json\n');
+  });
+
+  it('the Chromium start hook drops cached service workers on a cold start after the extension changed', () => {
+    const home = mkdtempSync(join(tmpdir(), 'oz-crhook-'));
+    try {
+      const ext = join(home, 'manifest.json');
+      const sw = join(home, '.config/chromium/Default/Service Worker');
+      const hook = (binary = '/usr/lib/chromium/chromium') => {
+        mkdirSync(sw, { recursive: true });
+        writeFileSync(join(home, 'hook'), read('contrib/chromium/flags').replace('/usr/share/chromium/extensions/ozwell-computer/manifest.json', ext).replace('/usr/lib/chromium/chromium', binary));
+        const r = spawnSync('sh', ['-c', `. "$HOME/hook"; [ -d "${sw}" ] && echo kept || echo dropped`], { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
+        return r.stdout.trim() + r.stderr;
+      };
+      writeFileSync(ext, '{"version_name":"a"}');
+      expect(hook()).toBe('dropped'); // first start with this hook, e.g. stuck on 2.0
+      expect(hook()).toBe('kept'); // unchanged
+      writeFileSync(ext, '{"version_name":"b"}');
+      expect(hook(realpathSync(process.execPath))).toBe('kept'); // changed, but "Chromium" (this process) runs
+      expect(hook()).toBe('dropped'); // changed, cold start
+      expect(hook()).toBe('kept');
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it('Chromium is the browser: a package dependency, in the dock, and exposing AT-SPI', () => {

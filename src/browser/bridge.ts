@@ -11,6 +11,8 @@ export interface BrowserInfo {
   version: string;
   /** Random id the extension keeps in the profile's storage: one per Chromium profile. */
   profile: string;
+  /** Hash make install stamps into the extension; absent before 2.2. */
+  build?: string;
 }
 
 interface Conn { socket: Socket; info: BrowserInfo | null }
@@ -256,7 +258,8 @@ export class BrowserBridge {
     // The extension proves itself by answering; a host whose browser went away never does.
     this.send<BrowserInfo>(conn, 'browser.info', {}).then((info) => {
       if (!this.conns.has(conn)) return;
-      conn.info = { name: String(info?.name ?? 'unknown'), version: String(info?.version ?? ''), profile: String(info?.profile ?? '') };
+      conn.info = { name: String(info?.name ?? 'unknown'), version: String(info?.version ?? ''), profile: String(info?.profile ?? ''),
+        ...(typeof info?.build === 'string' && { build: info.build }) };
       if (conn.info.name === 'Firefox') {
         // The Firefox extension of an earlier version, whose native host was still running
         // when the package was upgraded: it reconnects after server restarts until Firefox
@@ -285,6 +288,8 @@ export class BrowserBridge {
     clearTimeout(p.timer);
     this.pending.delete(id as string);
     if (error === undefined) p.resolve(result);
+    // An upgrade replaces the extension's files, but Chromium runs the old ones until it restarts.
+    else if (typeof error === 'string' && error.startsWith('unknown method ')) p.reject(new ApiError('target_unavailable', `Chromium is running an older ozwell-computer extension (${error}). Restart Chromium to load the updated one.`));
     else p.reject(new ApiError('invalid_request', `Chromium: ${typeof error === 'string' ? error : JSON.stringify(error)}`));
   }
 }

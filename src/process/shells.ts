@@ -25,6 +25,8 @@ const wake = (s: Shell) => { for (const finish of s.readers) finish(); };
 /** The terminal outlives MCP connections. The creator label shows who opened it. */
 export class Shells {
   private sessions = new Map<string, Shell>();
+  /** Hung-up terminals that haven't exited yet. */
+  private dying = new Set<Promise<void>>();
   private stopped = false;
   constructor(private display: string) {}
 
@@ -67,7 +69,9 @@ export class Shells {
     clearTimeout(s.timer);
     if (s.state === 'running') {
       const force = setTimeout(() => s.term.kill('SIGKILL'), 1500).unref();
-      s.term.onExit(() => clearTimeout(force));
+      const exited = new Promise<void>(resolve => s.term.onExit(() => { clearTimeout(force); resolve(); }));
+      this.dying.add(exited);
+      void exited.then(() => this.dying.delete(exited));
       s.term.kill('SIGHUP');
     }
     s.state = 'closed';
@@ -75,9 +79,14 @@ export class Shells {
     return summary(s);
   }
 
-  dispose() {
+  /** Hang up every shell and wait for all of them, including ones closed earlier, to exit. */
+  async dispose() {
     this.stopped = true;
     for (const s of this.sessions.values()) this.close(s);
+    // A referenced timer keeps the process alive until the unref'd SIGKILLs fire.
+    let hold!: NodeJS.Timeout;
+    await Promise.race([Promise.all(this.dying), new Promise(resolve => { hold = setTimeout(resolve, 3000); })]);
+    clearTimeout(hold);
   }
 
   async call(agent: string, a: {

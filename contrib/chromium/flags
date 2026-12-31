@@ -14,3 +14,20 @@ export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-first-run --password-store=basic --h
 # the units, so it also reaches a Chromium that a desktop started by an older version
 # launches from the dock.
 export ACCESSIBILITY_ENABLED=1
+
+# Chromium keeps running its cached copy of the ozwell-computer extension after an upgrade
+# replaces its files, even across restarts. On the first cold start after the extension
+# changed, drop the profile's service workers so it loads the new files. Websites' service
+# workers and their caches go too, but only then. Never while Chromium runs: this file is
+# also sourced when a URL is handed to a running Chromium (the server restarts a stale one).
+ozwell_ext=/usr/share/chromium/extensions/ozwell-computer/manifest.json
+ozwell_seen=${XDG_CONFIG_HOME:-$HOME/.config}/chromium/ozwell-computer-extension.json
+if [ -r "$ozwell_ext" ] && ! cmp -s "$ozwell_ext" "$ozwell_seen"; then
+  ozwell_running=
+  for p in /proc/[0-9]*/exe; do [ "$(readlink "$p" 2>/dev/null)" = /usr/lib/chromium/chromium ] && ozwell_running=1 && break; done
+  if [ -z "$ozwell_running" ]; then
+    rm -rf "${ozwell_seen%/*}/Default/Service Worker"
+    cp "$ozwell_ext" "$ozwell_seen" 2>/dev/null || true
+  fi
+fi
+unset ozwell_ext ozwell_seen ozwell_running p

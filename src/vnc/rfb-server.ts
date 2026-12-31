@@ -279,8 +279,12 @@ export class RfbSession {
   // ------------------------------------------------------------ input
 
   private queueInput(fn: () => Promise<unknown>) {
-    foreground(this.desktop).interrupt();
-    this.inputChain = this.inputChain.then(fn).catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'));
+    // Agents wait until the queued events reach the display, then for the cooldown.
+    const f = foreground(this.desktop);
+    f.humanStart();
+    this.inputChain = this.inputChain.then(fn)
+      .catch((e) => this.log.debug({ err: (e as Error).message }, 'rfb input failed'))
+      .finally(() => f.humanEnd());
   }
 
   private onKey(down: boolean, keysym: number) {

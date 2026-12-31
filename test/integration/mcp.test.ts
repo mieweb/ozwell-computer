@@ -55,6 +55,22 @@ describe('MCP tools', () => {
     } finally { expect((await control('release', turn_id)).isError).toBeFalsy(); }
   });
 
+  it('keys desktop turns and job labels by the per-call agent identity', async () => {
+    const as = (agent_id: string) => ({ agent_id, agent_name: 'Builder' });
+    const grant: any = await client.callTool({ name: 'desktop_control', arguments: { action: 'acquire' }, _meta: as('worker-a') });
+    const { turn_id } = JSON.parse(grant.content[0].text);
+    try {
+      // Same connection and name, different agent: the turn isn't theirs.
+      const other: any = await client.callTool({ name: 'press_key', arguments: { key: 'Escape', turn_id }, _meta: as('worker-b') });
+      expect(other.content[0].text).toMatch(/changed hands/);
+      expect((await client.callTool({ name: 'press_key', arguments: { key: 'Escape', turn_id }, _meta: as('worker-a') })).isError).toBeFalsy();
+    } finally {
+      expect((await client.callTool({ name: 'desktop_control', arguments: { action: 'release', turn_id }, _meta: as('worker-a') })).isError).toBeFalsy();
+    }
+    const job: any = await client.callTool({ name: 'run_command', arguments: { command: 'true' }, _meta: as('worker-a') });
+    expect(JSON.parse(job.content[0].text)).toMatchObject({ agent: 'Builder', state: 'exited' });
+  });
+
   it('update_computer installs an announced update, or says why it cannot', async () => {
     const s = (await api('GET', '/api/v1/update')).body;
     const r: any = await client.callTool({ name: 'update_computer', arguments: {} });
@@ -126,7 +142,11 @@ describe('MCP tools', () => {
     expect(tree.nodes.every((n: any) => !('description' in n) || n.description.length > 0)).toBe(true);
     const field = await tool('find_element', { role: 'text_field', window: id });
     expect(field.matches).toHaveLength(1);
-    expect((await tool('ui_action', { snapshot_id: field.snapshot_id, element_id: field.matches[0].element_id, action: 'set_value', value: 'via mcp ✓' })).ok).toBe(true);
+    // set_value needs no desktop turn, even while one is held.
+    const { turn_id } = await tool('desktop_control', { action: 'acquire' });
+    try {
+      expect((await tool('ui_action', { snapshot_id: field.snapshot_id, element_id: field.matches[0].element_id, action: 'set_value', value: 'via mcp ✓' })).ok).toBe(true);
+    } finally { await tool('desktop_control', { action: 'release', turn_id }); }
     const ok = await tool('find_element', { role: 'button', name: 'OK', window: id });
     const substring = await tool('find_element', { role: 'button', name: '', name_contains: 'ok', window: id });
     expect(substring.matches.map((n: any) => n.name)).toContain('OK');

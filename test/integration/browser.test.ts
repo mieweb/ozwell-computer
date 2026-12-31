@@ -19,7 +19,8 @@ const site = `require('http').createServer((q, r) => {
   r.setHeader('set-cookie', 'site_set=from-site; Path=/');
   if (q.url.startsWith('/tab-')) {
     r.setHeader('Content-Type', 'text/html');
-    return r.end('<input><button onclick="document.querySelector(&quot;p&quot;).textContent = document.querySelector(&quot;input&quot;).value">Save</button><p></p>');
+    return r.end('<input><button onclick="document.querySelector(&quot;p&quot;).textContent = document.querySelector(&quot;input&quot;).value">Save</button><p></p>' +
+      '<input type="number" value="5"><button id="num" onclick="document.querySelector(&quot;p&quot;).textContent = this.previousElementSibling.value">Copy</button>');
   }
   r.end('ok');
 }).listen(${PORT}, '127.0.0.1')`;
@@ -129,9 +130,17 @@ it('addresses two agents’ background tabs independently while the user keeps t
       await call(peer, 'fill', { tab_id, selector: 'input', value: 'result ' + i });
       await call(peer, 'click', { tab_id, selector: 'button' });
       expect(await call(peer, 'read', { tab_id, selector: 'p' })).toMatchObject({ text: 'result ' + i });
+      // A refused fill leaves the field as it was.
+      await expect(call(peer, 'fill', { tab_id, selector: 'input[type=number]', value: 'abc' })).rejects.toThrow(/does not accept/);
+      await call(peer, 'click', { tab_id, selector: '#num' });
+      expect(await call(peer, 'read', { tab_id, selector: 'p' })).toMatchObject({ text: '5' });
       return tab_id;
     }));
     expect(a).not.toBe(b);
+    // A second command for a busy tab is refused rather than queued.
+    const both = await Promise.allSettled([call(client, 'read', { tab_id: a }), call(second, 'read', { tab_id: a })]);
+    expect(both.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(String((both.find(r => r.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/busy/);
     const { tabs } = await call(client, 'list', {}, { agent_id: 'worker-1', agent_name: 'Renamed' });
     expect(tabs).toContainEqual(expect.objectContaining({ tab_id: a, mine: false }));
     expect(tabs).toContainEqual(expect.objectContaining({ tab_id: b, mine: true }));
@@ -144,6 +153,7 @@ it('addresses two agents’ background tabs independently while the user keeps t
     await expect(call(client, 'read', { tab_id: 'stale' })).rejects.toThrow(/Stale tab_id/);
     await expect(call(client, 'click', { selector: 'button' })).rejects.toThrow(/tab_id/);
     await expect(call(client, 'open', { url: 'file:///tmp/ignored' })).rejects.toThrow(/HTTP/);
+    await expect(call(client, 'close', { tab_id: front.tab_id })).rejects.toThrow(/selected/);
     expect((await list()).find(t => t.tab_id === front.tab_id)).toMatchObject({ active: true });
     await call(second, 'close', { tab_id: b });
   } finally {

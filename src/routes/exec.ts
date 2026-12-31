@@ -268,7 +268,9 @@ export default async function execRoutes(app: FastifyInstance, ctx: AppContext) 
   }, async (req) => jobs.cancel((req.params as any).id));
 
   const shells = shellsFor(desktop);
-  app.addHook('onClose', async () => shells.dispose());
+  // preClose, not onClose: onClose waits for open MCP and viewer streams, and the CLI
+  // exits after 5 s, so with a client connected the shells would outlive the server.
+  app.addHook('preClose', async () => shells.dispose());
   app.get('/api/v1/exec/shells', {
     preHandler: gate,
     schema: {

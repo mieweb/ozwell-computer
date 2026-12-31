@@ -76,6 +76,8 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
     const name = typeof meta?.agent_name === 'string' ? meta.agent_name.trim().slice(0, 64) : '';
     return { agent: name || principal().name || 'agent', agent_id: id && id.length <= 256 ? id : null };
   };
+  /** Who holds a desktop turn: the agent ID when the client sends one, else its name. */
+  const turnOwner = (meta?: Record<string, unknown>) => { const c = caller(meta); return c.agent_id ?? c.agent; };
 
   // Log every tool call by name (operational visibility; also used by the test-coverage check).
   const register = mcp.registerTool.bind(mcp) as (...a: any[]) => unknown;
@@ -96,7 +98,9 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         let res: ToolResult;
         if (foregroundTools.has(name)) {
           const { turn_id, ...input } = a[0];
-          res = await wrap(() => foreground(desktop).act(p.name ?? 'agent', turn_id, () => cb(input, ...a.slice(1))));
+          const run = () => cb(input, ...a.slice(1));
+          // set_value edits the element through AT-SPI without focus or input, so it needs no turn.
+          res = await wrap(() => name === 'ui_action' && input.action === 'set_value' ? run() : foreground(desktop).act(turnOwner(extra?._meta as Record<string, unknown> | undefined), turn_id, run));
         } else res = await cb(...a);
         // Only the error's reason: its message can quote tool arguments (a path, a command).
         if (res.isError) span?.failRedacted({ reason: errorReason(res) }, `tool ${name}`);
@@ -110,7 +114,7 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
   mcp.registerTool('desktop_control', {
     description: 'Reserve shared mouse, keyboard and focus before a multi-step task. Acquire, observe, pass turn_id to every input, verify and release. Renew before 30 seconds. Human input interrupts. Shells and background tabs work independently.',
     inputSchema: { action: z.enum(['status', 'acquire', 'renew', 'release']), turn_id: z.uuid().optional() },
-  }, async a => wrap(async () => text(foreground(desktop).control(principal().name ?? 'agent', a.action, a.turn_id))));
+  }, async (a, { _meta }) => wrap(async () => text(foreground(desktop).control(turnOwner(_meta), a.action, a.turn_id))));
 
   mcp.registerTool('screenshot', {
     description: 'Capture the screen (or one window). Returns an image plus screenshot_id; pass that id with coordinates taken from this image. ' +
@@ -241,8 +245,8 @@ function buildMcp(ctx: AppContext, principal: () => Principal): McpServer {
         timeout_ms: z.number().int().min(1000).max(24 * 3_600_000).optional().describe('Kill the command after this long (default 1 h)'),
         wait_ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe(`How long to wait before handing off (default ${DEFAULT_WAIT_MS}, max ${MAX_WAIT_MS})`),
       },
-    }, async (a) => wrap(async () => {
-      const id = await jobs.start({ agent: principal().name, command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
+    }, async (a, { _meta }) => wrap(async () => {
+      const id = await jobs.start({ agent: caller(_meta).agent, command: a.command, cwd: a.cwd, timeout_ms: a.timeout_ms });
       return text(present(await jobs.wait(id, a.wait_ms ?? DEFAULT_WAIT_MS)));
     }));
     mcp.registerTool('command_output', {

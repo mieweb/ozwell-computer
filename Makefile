@@ -99,6 +99,9 @@ install: build $(BIN) $(if $(filter /,$(DESTDIR)),system-deps)
 	# conffiles: replaced on upgrade, like the extension.
 	$(INSTALL) -d $(CR_EXT) $(DESTDIR)/etc/chromium/native-messaging-hosts $(DESTDIR)/etc/chromium/policies/managed $(DESTDIR)/etc/chromium.d
 	$(INSTALL_DATA) contrib/chromium/extension/* $(CR_EXT)/
+	# A hash of the extension: it changes only when the extension does. /etc/chromium.d/ozwell-computer
+	# and the server compare it to tell whether Chromium still runs a cached older copy.
+	sed -i "s|@BUILD@|$$(cat contrib/chromium/extension/* | sha256sum | cut -c1-12)|" $(CR_EXT)/background.js $(CR_EXT)/manifest.json
 	sed 's|@PREFIX@|$(PREFIX)|g' contrib/chromium/native-messaging-host.json > $(DESTDIR)/etc/chromium/native-messaging-hosts/ozwell_computer.json
 	$(INSTALL_DATA) contrib/chromium/policies.json $(DESTDIR)/etc/chromium/policies/managed/ozwell-computer.json
 	$(INSTALL_DATA) contrib/chromium/flags $(DESTDIR)/etc/chromium.d/ozwell-computer
