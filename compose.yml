@@ -63,6 +63,12 @@ services:
     cgroup: host
     stop_signal: SIGRTMIN+3
     shm_size: 1gb
+    # Chromium's sandbox creates namespaces, which Docker's default seccomp profile refuses
+    # (Chromium then doesn't start). Production's Proxmox LXC profile only denies a few calls
+    # (kernel modules, kexec, ...), so this is close to it. The one value Docker and Podman
+    # both accept here: Compose inlines a profile file, which Podman reads as a path.
+    security_opt:
+      - seccomp=unconfined
 
 volumes:
   state:

@@ -113,6 +113,10 @@ jobs:
       - name: Logs on failure
         if: failure()
         run: docker compose exec -T ozwell-computer journalctl --no-pager -n 300
+      # The server starts Chromium detached, so its own errors (e.g. no usable sandbox) are lost.
+      - name: Chromium's output on failure
+        if: failure()
+        run: docker compose exec -T ozwell-computer runuser -u desktop -- env DISPLAY=:0 timeout 15 chromium --headless=new --dump-dom about:blank 2>&1 | tail -40 || true
       - name: Stop the test container
         if: always()
         run: docker compose down -v
