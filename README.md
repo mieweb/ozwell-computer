@@ -453,6 +453,11 @@ Fill takes a text `value`. These operations send DOM events without switching th
 foreground tab. Sites that require native input may need desktop control. Use
 `navigate` with a URL or `close` with the same ID. IDs expire on browser restart.
 
+**Extension upgrades:** Chromium keeps running a cached copy of the ozwell-computer
+extension until it restarts. When the server starts and finds a running Chromium with an
+older extension than the installed one, it restarts Chromium once, which reopens the
+open tabs (the `RestoreOnStartup` policy) with new tab IDs and no opening agent.
+
 **Browser cookies:** `set_cookie`, `get_cookies` and `delete_cookie` (and `GET`/`PUT`/`DELETE
 /api/v1/browser/cookies`) read and change the cookies of the desktop's Chromium, so an agent
 can sign the browser in with a session cookie it got elsewhere, and later see whether the

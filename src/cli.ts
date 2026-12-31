@@ -14,6 +14,7 @@ import { ensureSettingsDaemon } from './theme.js';
 import { BrowserBridge } from './browser/bridge.js';
 import { browserSocketPath } from './browser/protocol.js';
 import { importFirefoxSession } from './browser/firefox-import.js';
+import { restartStaleChromium } from './browser/refresh.js';
 import { launchDetached } from './routes/windows.js';
 import { parseWindowId } from './x11/windows.js';
 
@@ -210,6 +211,11 @@ async function main() {
     log.info(`viewer: ${base}?token=<OZWELL_COMPUTER_TOKEN>`);
   }
   if (config.open) openInBrowser(openUrl, log);
+  // After an upgrade, a running Chromium keeps the old extension until it restarts.
+  if (browser) {
+    void restartStaleChromium({ bridge: browser, log, launch: () => launchDetached(desktop.x.displayName, 'chromium') })
+      .catch((e) => log.warn({ err: (e as Error).message }, 'could not restart Chromium for the updated extension'));
+  }
   // Earlier versions drove Firefox: bring its tabs and cookies over to Chromium, once.
   if (browser && config.firefoxImport) {
     const windows = {
