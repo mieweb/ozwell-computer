@@ -59,8 +59,6 @@ jobs:
   image:
     env:
       OZWELL_COMPUTER_HOST_PORT: '18080'
-      # The runner uses Docker Engine, whose default seccomp profile stops Chromium (#133).
-      COMPOSE_FILE: compose.yml:compose.docker.yml
       # Release images update from releases with apt; :main images (nightly / manual
       # runs) build each new commit on main from git.
       UPDATE_CHANNEL: ${{ github.event_name == 'release' && 'release' || 'main' }}

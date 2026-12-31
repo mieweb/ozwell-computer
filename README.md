@@ -82,6 +82,7 @@ For local macOS development, see [macOS with OrbStack](#macos-with-orbstack).
 ```bash
 docker run -d -p 8080:8080 \
   --tmpfs /run --tmpfs /run/lock -v /sys/fs/cgroup:/sys/fs/cgroup:rw --cgroupns=host \
+  --security-opt seccomp=unconfined \
   -e OZWELL_COMPUTER_TOKEN=$(openssl rand -hex 24) \
   ghcr.io/mieweb/ozwell-computer:latest
 ```
@@ -90,10 +91,12 @@ Inside the container, the `desktop` user has passwordless sudo. Prefer Podman wi
 `--userns=auto` so container root isn't host root; see
 [Security: sudo and user namespaces](#security-sudo-and-user-namespaces).
 
-With Docker Engine rather than Podman, add `--security-opt seccomp=docker/seccomp-chromium.json`
-(from this repository), or `COMPOSE_FILE=compose.yml:compose.docker.yml` with Compose.
-It is Docker's default seccomp profile, except that it lets Chromium's sandbox create
-namespaces. Docker's default doesn't, and Chromium then doesn't start.
+`seccomp=unconfined` (also in compose.yml) is needed with Docker Engine: Chromium's sandbox
+creates namespaces, which Docker's default seccomp profile refuses, and Chromium then
+doesn't start. Production runs in Proxmox LXC containers, whose seccomp profile only denies
+a few calls (kernel modules, kexec and the like), so this is close to production. Without
+Podman's `--userns=auto` or an unprivileged LXC's user namespace, though, container root is
+host root, and seccomp was one of the layers in between.
 
 Open `http://localhost:8080/?token=<token>`. The server sets an HttpOnly cookie and
 redirects, which removes the token from the address bar.
