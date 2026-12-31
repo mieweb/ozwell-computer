@@ -90,6 +90,11 @@ Inside the container, the `desktop` user has passwordless sudo. Prefer Podman wi
 `--userns=auto` so container root isn't host root; see
 [Security: sudo and user namespaces](#security-sudo-and-user-namespaces).
 
+With Docker Engine rather than Podman, add `--security-opt seccomp=docker/seccomp-chromium.json`
+(from this repository), or `COMPOSE_FILE=compose.yml:compose.docker.yml` with Compose.
+It is Docker's default seccomp profile, except that it lets Chromium's sandbox create
+namespaces. Docker's default doesn't, and Chromium then doesn't start.
+
 Open `http://localhost:8080/?token=<token>`. The server sets an HttpOnly cookie and
 redirects, which removes the token from the address bar.
 
